@@ -1,13 +1,13 @@
 # End-to-end tests
 
-The M0 exit criteria (PLAN.md §14) are checked here against a real SFTP server, with a real network cable to pull. Everything runs in two headless VirtualBox VMs (`bento/fedora-43`), never on the developer's machine:
+The M0 and M1 exit criteria (PLAN.md §14) are checked here against a real SFTP server, with a real network cable to pull. Everything runs in two headless VirtualBox VMs (`bento/fedora-43`), never on the developer's machine:
 
 | VM | Role |
 |---|---|
-| `server` (`192.168.77.10`) | `sshd`. User `remote` owns `~/data`, a fixture tree with ~1,000 files: a 64 MiB random file, a deep tree of small files, an empty directory, and names with spaces and Unicode. Provisioning also writes the manifests `manifest.sha256` and `manifest.tree`. |
+| `server` (`192.168.77.10`) | `sshd`. User `remote` owns `~/data`. Before every run, `run.sh` recreates it with `provision/fixture.sh`: ~1,000 files, including 64 MiB and 32 MiB random files, a deep tree of small files, an empty directory, names with spaces and Unicode, and a `Work/` directory for the write tests. It also writes the manifests `manifest.sha256` and `manifest.tree` (everything except `Work/`). |
 | `client` (`192.168.77.11`) | Runs `cloudfsd@e2e` as a systemd user service, mounting `srv:data` (rclone `sftp`) at `~/Cloud`. It uses the binaries from the host's `bin/`. |
 
-The VMs share a VirtualBox internal network on adapter 2. To unplug the network, `run.sh` sets the client's adapter-2 link down (`VBoxManage controlvm … setlinkstate2 off`). The NAT adapter that `vagrant ssh` uses stays up.
+The VMs share a VirtualBox internal network on adapter 2. `vagrant ssh` uses the NAT adapter, which no fault touches.
 
 ## Running
 
@@ -19,15 +19,35 @@ cd test/e2e && vagrant destroy -f   # clean up
 
 Output goes to `artifacts/e2e.log` (PASS/FAIL per check) and `artifacts/daemon.log` (the daemon's journal).
 
+## Faults
+
+Each failure mode in PLAN.md §8.9 is produced for real:
+
+| §8.9 | Fault | How |
+|---|---|---|
+| 1 | Remote silently unreachable | The client's adapter-2 link is set down (`VBoxManage controlvm … setlinkstate2 off`), then the daemon restarts, so its new connections go nowhere. |
+| 2 | Connection dies mid-session | The same link-down, while the daemon has an SFTP session open. |
+| 3 | No network at all | Inside the client: `nmcli device disconnect enp0s8` plus an `unreachable` route for the subnet, so connecting fails at once. |
+| 4 | Server up, nothing listening | On the server (`provision/fault.sh refuse`): an nftables rule resets connections from the client to port 22, and the client's SFTP sessions are killed. |
+| 5 | Server accepts but never answers | On the server (`provision/fault.sh tarpit`): connections from the client to port 22 are redirected to a listener that accepts and never writes, and the client's sessions are killed. |
+
+For every fault, `fault_checks` in `scenario.sh` checks that the first stub read fails with `EIO` within `probe_timeout` + 3 s (well under `hydrate_timeout`), that the root's `user.cloudfs.connectivity` xattr says `offline`, that later stub reads fail in under a second, and that hydrated files, writes and listings still work. After the fault is cleared, `recovered_checks` checks that the monitor says `online` again, that the first stub read succeeds without a retry, and that the write made during the fault reaches the server.
+
 ## Phases (`scenario.sh`)
 
 | Phase | Network | Checks |
 |---|---|---|
-| `fuse-tests` | — | The FUSE package's mount tests (`go test -tags fuse`) against an in-memory remote with fault injection: tree/stat from the DB, hydration on read (not on open), mmap, read-only errors, offline and hung-remote latency, browsing before the walk finishes. |
-| `setup` | up | `cloudfs init` (checks the remote is reachable), then `systemctl --user start` (returns once mounted, `Type=notify`). |
-| `online` | up | Tree, sizes and count match the server; every file starts cloud-only, with `du` ≈ 0. `open()`+`close()` doesn't download. **`cat`, `vim` and `xdg-open` on stubs open the real content.** 64 MiB sha256 matches. Status flips to `local`. (`xdg-open` runs headless with `DISPLAY` set and a stand-in handler, `viewer.sh`, registered for `text/plain`. MIME sniffing and handler lookup are the real ones. Graphical sessions are covered by the desktop VMs, §13.1.) |
-| `offline` | **down** | **`ls -R` is identical to the online listing and fast**. Hydrated files (incl. 64 MiB) are readable and `vim` works. A stub read fails with `EIO` within the hydrate timeout (10 s here). |
-| `offline-restart` | **down** | The daemon restarts and mounts without the network. Listing and hydrated files are still there. |
-| `reconnect` | up | Stubs hydrate again. `grep -r` over a subtree. |
+| `fuse-tests` | — | The FUSE package's mount tests (`go test -tags fuse`) against an in-memory remote with fault injection: tree/stat from the DB, hydration on read (not on open), mmap, offline and hung-remote latency, browsing before the walk finishes, writes and structural changes reaching the remote, editor save sequences, offline writes, POSIX errors. |
+| `setup` | up | `cloudfs init` (checks the remote is reachable), then `systemctl --user start` (returns once mounted, `Type=notify`). `probe_timeout` 3 s, `hydrate_timeout` 10 s, `upload_delay` 1 s. |
+| `online` | up | Tree, sizes and count match the server; every file starts cloud-only, with `du` ≈ 0. `open()`+`close()` doesn't download. **`cat`, `vim` and `xdg-open` on stubs open the real content.** 64 MiB sha256 matches. Status flips to `local`. (`xdg-open` runs headless with `DISPLAY` set and a stand-in handler, `viewer.sh`, registered for `text/plain`. MIME detection and handler lookup are the real ones.) |
+| `writes` | up | A new file, new directories, an append to a stub, **a real `vim` save**, a gedit-style atomic save, a rename, a delete and a 16 MiB file all reach the server; editor temporaries (swap, backup, `4913`, `.goutputstream-*`) never do; the server's `Work/` ends up identical to the local one. |
+| `offline` | **link down** (§8.9 case 2) | **`ls -R` is identical to the online listing and fast**. Hydrated files (incl. 64 MiB) are readable and `vim` works. `fault_checks`. Then **edits offline**: create, overwrite a stub (no download needed), `vim` save, `mkdir`, move, delete, all at local speed and pending upload. |
+| `offline-restart` | **link down** (§8.9 case 1) | The daemon restarts and mounts without the network. Listing, hydrated files and the pending offline edits are all still there. `fault_checks`. |
+| `reconnect` | up | The monitor says online; the first stub read succeeds. **Every offline edit appears on the server** and `Work/` matches. `grep -r` over a subtree. |
+| `nonet` | **no route** (§8.9 case 3) | `fault_checks`, then the network comes back: `recovered_checks`. |
+| `fault-refuse`, `recovered-refuse` | **refused** (§8.9 case 4) | `fault_checks`; `recovered_checks` after `run.sh` clears the fault. |
+| `fault-tarpit`, `recovered-tarpit` | **never answers** (§8.9 case 5) | The same. |
 | `crash` | up | `kill -9`: systemd restarts the daemon, it clears the dead mount and the content survives. |
-| `stop` | up | Clean unmount on stop. |
+| `crash-upload` | up | `kill -9` with a change still in its debounce, during a 128 MiB upload, and during a download. Each time the daemon comes back, the change or upload completes with the right content, and the download works. |
+| `final-tree` | up | No loss or duplication: the server's `Work/` is exactly the local `Work/`, and nothing is left pending. |
+| `stop` | up | Clean unmount on stop. Afterwards the plain directory holds the downloaded files, and stubs can't be read by mistake. |
