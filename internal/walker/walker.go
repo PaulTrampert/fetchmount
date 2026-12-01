@@ -1,0 +1,294 @@
+// Package walker builds the stub tree: a parallel breadth-first listing of
+// the remote written into the metadata DB (PLAN.md §8.1).
+//
+// Every directory has a "listed" flag in the DB, so the walk is resumable:
+// on start-up all unlisted directories are queued again. Directories that a
+// user looks into before the walk reaches them are moved to the front of the
+// queue (WaitListed), so browsing works while the first sync is running.
+package walker
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"sync"
+	"time"
+
+	"cloudfs/internal/remote"
+	"cloudfs/internal/store"
+)
+
+// MetaWalkDone is the meta key set when the initial walk has completed.
+const MetaWalkDone = "initial_walk_done"
+
+// Walker lists remote directories into the DB.
+type Walker struct {
+	db      *store.DB
+	r       remote.Remote
+	workers int
+	log     *slog.Logger
+
+	// Retry policy for background listings that fail.
+	MaxAttempts int
+	Backoff     func(attempt int) time.Duration
+
+	mu       sync.Mutex
+	cond     *sync.Cond
+	urgent   []int64 // LIFO: most recent request first
+	normal   []int64 // FIFO: breadth-first
+	queued   map[int64]bool
+	inflight map[int64]bool
+	attempts map[int64]int
+	waiters  map[int64][]chan error
+	pending  int // queued + in flight + waiting to retry
+	failed   int
+	done     chan struct{}
+	doneSet  bool
+	stopped  bool
+}
+
+// New returns a walker; call Start to begin.
+func New(db *store.DB, r remote.Remote, workers int, log *slog.Logger) *Walker {
+	if workers <= 0 {
+		workers = 1
+	}
+	w := &Walker{
+		db: db, r: r, workers: workers, log: log,
+		MaxAttempts: 5,
+		Backoff: func(a int) time.Duration {
+			return min(time.Second<<a, time.Minute)
+		},
+		queued:   map[int64]bool{},
+		inflight: map[int64]bool{},
+		attempts: map[int64]int{},
+		waiters:  map[int64][]chan error{},
+		done:     make(chan struct{}),
+	}
+	w.cond = sync.NewCond(&w.mu)
+	return w
+}
+
+// Start queues every unlisted directory and starts the workers. Workers run
+// until ctx is cancelled; Done is closed once the queue first drains.
+func (w *Walker) Start(ctx context.Context) error {
+	ids, err := w.db.UnlistedDirs(ctx)
+	if err != nil {
+		return err
+	}
+	w.mu.Lock()
+	for _, id := range ids {
+		w.enqueueLocked(id, false)
+	}
+	w.checkDoneLocked(ctx)
+	w.mu.Unlock()
+	w.log.Info("walk starting", "unlisted_dirs", len(ids))
+
+	for range w.workers {
+		go w.worker(ctx)
+	}
+	go func() {
+		<-ctx.Done()
+		w.mu.Lock()
+		w.stopped = true
+		for id, ws := range w.waiters {
+			for _, c := range ws {
+				c <- ctx.Err()
+			}
+			delete(w.waiters, id)
+		}
+		w.cond.Broadcast()
+		w.mu.Unlock()
+	}()
+	return nil
+}
+
+// Done is closed when the walk has gone through every directory it knows of
+// (some may have failed; see Failed).
+func (w *Walker) Done() <-chan struct{} { return w.done }
+
+// Failed returns how many directories could not be listed in the background.
+func (w *Walker) Failed() int {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.failed
+}
+
+// WaitListed makes sure directory id is listed, moving it to the front of
+// the queue if necessary, and waits until it is or ctx ends.
+func (w *Walker) WaitListed(ctx context.Context, id int64) error {
+	n, err := w.db.Get(ctx, id)
+	if err != nil {
+		return err
+	}
+	if n.Listed {
+		return nil
+	}
+	if !n.IsDir() {
+		return fmt.Errorf("walker: node %d is not a directory", id)
+	}
+	c := make(chan error, 1)
+	w.mu.Lock()
+	if w.stopped {
+		w.mu.Unlock()
+		return errors.New("walker: stopped")
+	}
+	w.waiters[id] = append(w.waiters[id], c)
+	if !w.inflight[id] {
+		w.enqueueLocked(id, true)
+	}
+	w.mu.Unlock()
+
+	select {
+	case err := <-c:
+		return err
+	case <-ctx.Done():
+		w.mu.Lock()
+		ws := w.waiters[id]
+		for i, x := range ws {
+			if x == c {
+				w.waiters[id] = append(ws[:i], ws[i+1:]...)
+				break
+			}
+		}
+		w.mu.Unlock()
+		return ctx.Err()
+	}
+}
+
+// enqueueLocked adds id to a queue. urgent requests jump the queue even if
+// id is already queued normally.
+func (w *Walker) enqueueLocked(id int64, urgent bool) {
+	if urgent {
+		w.urgent = append(w.urgent, id)
+	} else {
+		w.normal = append(w.normal, id)
+	}
+	if !w.queued[id] {
+		w.queued[id] = true
+		w.pending++
+	}
+	w.cond.Signal()
+}
+
+// nextLocked pops the next directory to list, skipping stale queue entries.
+func (w *Walker) nextLocked() (int64, bool) {
+	for {
+		var id int64
+		switch {
+		case len(w.urgent) > 0:
+			id = w.urgent[len(w.urgent)-1]
+			w.urgent = w.urgent[:len(w.urgent)-1]
+		case len(w.normal) > 0:
+			id = w.normal[0]
+			w.normal = w.normal[1:]
+		default:
+			return 0, false
+		}
+		if w.queued[id] && !w.inflight[id] {
+			delete(w.queued, id)
+			w.inflight[id] = true
+			return id, true
+		}
+	}
+}
+
+func (w *Walker) worker(ctx context.Context) {
+	for {
+		w.mu.Lock()
+		var id int64
+		var ok bool
+		for !w.stopped {
+			if id, ok = w.nextLocked(); ok {
+				break
+			}
+			w.cond.Wait()
+		}
+		if w.stopped {
+			w.mu.Unlock()
+			return
+		}
+		w.mu.Unlock()
+
+		err := w.listDir(ctx, id)
+
+		w.mu.Lock()
+		delete(w.inflight, id)
+		for _, c := range w.waiters[id] {
+			c <- err
+		}
+		delete(w.waiters, id)
+		switch {
+		case err == nil, ctx.Err() != nil:
+			delete(w.attempts, id)
+			w.pending--
+		default:
+			w.attempts[id]++
+			a := w.attempts[id]
+			if a >= w.MaxAttempts || errors.Is(err, remote.ErrNotFound) || errors.Is(err, store.ErrNotFound) {
+				w.log.Warn("listing failed; giving up until next start or access", "node", id, "attempts", a, "err", err)
+				w.failed++
+				w.pending--
+			} else {
+				d := w.Backoff(a)
+				w.log.Info("listing failed; will retry", "node", id, "attempt", a, "in", d, "err", err)
+				time.AfterFunc(d, func() {
+					w.mu.Lock()
+					defer w.mu.Unlock()
+					w.pending-- // re-counted by enqueue (unless already queued)
+					if !w.queued[id] && !w.inflight[id] {
+						w.enqueueLocked(id, false)
+					}
+					w.checkDoneLocked(ctx)
+				})
+			}
+		}
+		w.checkDoneLocked(ctx)
+		w.mu.Unlock()
+	}
+}
+
+func (w *Walker) checkDoneLocked(ctx context.Context) {
+	if w.pending > 0 || w.doneSet {
+		return
+	}
+	w.doneSet = true
+	close(w.done)
+	if w.failed == 0 && ctx.Err() == nil {
+		// Recorded for status reporting; M2 stores the change token here too.
+		go func() {
+			if err := w.db.SetMeta(context.WithoutCancel(ctx), MetaWalkDone, time.Now().UTC().Format(time.RFC3339)); err != nil {
+				w.log.Error("recording walk completion", "err", err)
+			}
+		}()
+	}
+	w.log.Info("walk finished", "failed_dirs", w.failed)
+}
+
+// listDir lists one directory and queues its unlisted subdirectories.
+func (w *Walker) listDir(ctx context.Context, id int64) error {
+	p, err := w.db.RemotePath(ctx, id)
+	if err != nil {
+		return err
+	}
+	entries, err := w.r.List(ctx, p)
+	if err != nil {
+		return err
+	}
+	if err := w.db.ApplyListing(ctx, id, entries); err != nil {
+		return err
+	}
+	kids, err := w.db.Children(ctx, id)
+	if err != nil {
+		return err
+	}
+	w.mu.Lock()
+	for _, k := range kids {
+		if k.IsDir() && !k.Listed && !w.queued[k.ID] && !w.inflight[k.ID] {
+			w.enqueueLocked(k.ID, false)
+		}
+	}
+	w.mu.Unlock()
+	w.log.Debug("listed", "path", p, "entries", len(entries))
+	return nil
+}

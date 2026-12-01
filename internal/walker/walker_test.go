@@ -1,0 +1,303 @@
+package walker
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"cloudfs/internal/remote/remotetest"
+	"cloudfs/internal/store"
+)
+
+var quiet = slog.New(slog.NewTextHandler(io.Discard, nil))
+
+func setup(t *testing.T) (*store.DB, *remotetest.Fake) {
+	t.Helper()
+	db, err := store.Open(filepath.Join(t.TempDir(), "meta.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	if err := db.EnsureRoot(context.Background(), time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	r := remotetest.New()
+	r.AddFile("a.txt", "a")
+	r.AddFile("d1/b.txt", "bb")
+	r.AddFile("d1/d2/c.txt", "ccc")
+	r.AddDir("empty")
+	for i := range 20 {
+		r.AddFile(fmt.Sprintf("many/f%02d", i), "x")
+	}
+	return db, r
+}
+
+func waitDone(t *testing.T, w *Walker) {
+	t.Helper()
+	select {
+	case <-w.Done():
+	case <-time.After(10 * time.Second):
+		t.Fatal("walk did not finish")
+	}
+}
+
+// lookupPath resolves a slash path in the DB.
+func lookupPath(t *testing.T, db *store.DB, p string) *store.Node {
+	t.Helper()
+	ctx := context.Background()
+	n, err := db.Get(ctx, store.RootID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cur := n
+	for _, name := range strings.Split(p, "/") {
+		cur, err = db.Lookup(ctx, cur.ID, name)
+		if err != nil {
+			t.Fatalf("lookup %s: %v", p, err)
+		}
+	}
+	return cur
+}
+
+func TestFullWalk(t *testing.T) {
+	db, r := setup(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	w := New(db, r, 4, quiet)
+	if err := w.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	waitDone(t, w)
+
+	st, _ := db.Stats(ctx)
+	if st.Files != 23 || st.Dirs != 5 || st.Unlisted != 0 || st.Stubs != 23 {
+		t.Errorf("stats = %+v", st)
+	}
+	c := lookupPath(t, db, "d1/d2/c.txt")
+	if c.Size != 3 || c.State != store.StateStub || c.Remote.Hash != remotetest.MD5("ccc") {
+		t.Errorf("c.txt = %+v", c)
+	}
+	if w.Failed() != 0 {
+		t.Errorf("failed = %d", w.Failed())
+	}
+	// Completion is recorded asynchronously.
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		v, _ := db.GetMeta(ctx, MetaWalkDone)
+		if v != "" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("walk completion not recorded")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	// Each directory is listed exactly once.
+	for _, d := range []string{"", "d1", "d1/d2", "empty", "many"} {
+		if n := r.Calls(remotetest.OpList, d); n != 1 {
+			t.Errorf("List(%q) called %d times", d, n)
+		}
+	}
+}
+
+func TestResumeListsOnlyUnlisted(t *testing.T) {
+	db, r := setup(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	// Simulate an interrupted walk: root listed, nothing else.
+	es, _ := r.List(ctx, "")
+	if err := db.ApplyListing(ctx, store.RootID, es); err != nil {
+		t.Fatal(err)
+	}
+	w := New(db, r, 2, quiet)
+	w.Start(ctx)
+	waitDone(t, w)
+	if n := r.Calls(remotetest.OpList, ""); n != 1 {
+		t.Errorf("root listed %d times (want only the setup call)", n)
+	}
+	lookupPath(t, db, "d1/d2/c.txt")
+}
+
+func TestPriorityBump(t *testing.T) {
+	db, r := setup(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	// One worker; every listing except the root waits for a token.
+	tokens := make(chan struct{})
+	blocked := make(chan string, 10)
+	var mu sync.Mutex
+	var order []string
+	r.Fault = func(ctx context.Context, op, p string) error {
+		if op != remotetest.OpList {
+			return nil
+		}
+		if p != "" {
+			blocked <- p
+			select {
+			case <-tokens:
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
+		mu.Lock()
+		order = append(order, p)
+		mu.Unlock()
+		return nil
+	}
+	w := New(db, r, 1, quiet)
+	w.Start(ctx)
+
+	// Wait until the worker is blocked on "d1" (first in BFS order), then
+	// ask for "many" while it waits.
+	if p := <-blocked; p != "d1" {
+		t.Fatalf("first blocked listing = %q", p)
+	}
+	many, err := db.Lookup(ctx, store.RootID, "many")
+	if err != nil {
+		t.Fatal(err)
+	}
+	errc := make(chan error, 1)
+	go func() { errc <- w.WaitListed(ctx, many.ID) }()
+	for {
+		w.mu.Lock()
+		n := len(w.urgent)
+		w.mu.Unlock()
+		if n > 0 {
+			break
+		}
+		time.Sleep(time.Millisecond)
+	}
+	tokens <- struct{}{} // d1
+	tokens <- struct{}{} // next: must be "many"
+	if err := <-errc; err != nil {
+		t.Fatal(err)
+	}
+	close(tokens) // let the rest run
+	waitDone(t, w)
+	mu.Lock()
+	defer mu.Unlock()
+	if len(order) < 3 || order[2] != "many" {
+		t.Errorf("listing order = %v, want many third", order)
+	}
+	if n, _ := db.Get(ctx, many.ID); !n.Listed {
+		t.Error("many not listed")
+	}
+}
+
+func TestRetryThenSucceed(t *testing.T) {
+	db, r := setup(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var mu sync.Mutex
+	fails := 2
+	r.Fault = func(ctx context.Context, op, p string) error {
+		mu.Lock()
+		defer mu.Unlock()
+		if op == remotetest.OpList && p == "d1" && fails > 0 {
+			fails--
+			return errors.New("network down")
+		}
+		return nil
+	}
+	w := New(db, r, 2, quiet)
+	w.Backoff = func(int) time.Duration { return time.Millisecond }
+	w.Start(ctx)
+	waitDone(t, w)
+	if w.Failed() != 0 {
+		t.Errorf("failed = %d", w.Failed())
+	}
+	lookupPath(t, db, "d1/d2/c.txt")
+	if n := r.Calls(remotetest.OpList, "d1"); n != 3 {
+		t.Errorf("d1 listed %d times, want 3", n)
+	}
+}
+
+func TestGiveUpThenOnDemand(t *testing.T) {
+	db, r := setup(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var mu sync.Mutex
+	offline := true
+	r.Fault = func(ctx context.Context, op, p string) error {
+		mu.Lock()
+		defer mu.Unlock()
+		if op == remotetest.OpList && p == "d1" && offline {
+			return errors.New("network down")
+		}
+		return nil
+	}
+	w := New(db, r, 2, quiet)
+	w.MaxAttempts = 2
+	w.Backoff = func(int) time.Duration { return time.Millisecond }
+	w.Start(ctx)
+	waitDone(t, w)
+	if w.Failed() != 1 {
+		t.Errorf("failed = %d, want 1", w.Failed())
+	}
+	if v, _ := db.GetMeta(ctx, MetaWalkDone); v != "" {
+		t.Error("walk recorded as complete despite a failure")
+	}
+	d1 := lookupPath(t, db, "d1")
+	if err := w.WaitListed(ctx, d1.ID); err == nil {
+		t.Error("WaitListed succeeded while offline")
+	}
+	mu.Lock()
+	offline = false
+	mu.Unlock()
+	if err := w.WaitListed(ctx, d1.ID); err != nil {
+		t.Fatal(err)
+	}
+	// d2 is picked up in the background after an on-demand listing.
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		st, _ := db.Stats(ctx)
+		if st.Unlisted == 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("unlisted dirs remain: %+v", st)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+func TestWaitListedTimeout(t *testing.T) {
+	db, r := setup(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	r.Fault = func(ctx context.Context, op, p string) error {
+		if op == remotetest.OpList && p != "" {
+			<-ctx.Done() // hang
+			return ctx.Err()
+		}
+		return nil
+	}
+	w := New(db, r, 1, quiet)
+	w.Start(ctx)
+	var d1 *store.Node
+	for d1 == nil {
+		d1, _ = db.Lookup(ctx, store.RootID, "d1")
+		time.Sleep(time.Millisecond)
+	}
+	wctx, wcancel := context.WithTimeout(ctx, 50*time.Millisecond)
+	defer wcancel()
+	start := time.Now()
+	if err := w.WaitListed(wctx, d1.ID); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("err = %v", err)
+	}
+	if time.Since(start) > 2*time.Second {
+		t.Error("WaitListed did not honour its context")
+	}
+	// Listed directories return at once, even while the remote hangs.
+	if err := w.WaitListed(ctx, store.RootID); err != nil {
+		t.Error(err)
+	}
+}
