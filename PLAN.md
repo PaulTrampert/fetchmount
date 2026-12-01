@@ -1,6 +1,6 @@
 # cloud-fs: On-Demand Sync for Linux — Design & Implementation Plan
 
-Status: **Proposal / Draft 1** · 2026-11-30
+Status: **Proposal / Draft 2** · 2026-12-01
 
 ---
 
@@ -389,7 +389,7 @@ Google-native files have no downloadable bytes; they only exist in Google's web 
 - **Structural operations follow the normal rules (§8.6):** renaming the link renames the document on Drive (the suffix is removed from the new title). Moving it moves the document. **Deleting it moves the document to Drive's trash.** A remote rename or move regenerates the file.
 - **Status badge:** a distinct "online-only document" emblem (§10.2).
 - **Copies:** copying a link file *into* another mounted folder creates an ordinary `.desktop` file there; it doesn't duplicate the Google Doc. Copying one *out of* the mount gives a working browser shortcut.
-- **To check in an early spike:** GNOME Files may refuse to launch `.desktop` files it considers untrusted. The daemon may need to set gvfs `metadata::trusted` or report the exec bit on these files. Confirm how both Nautilus and Dolphin behave before M4.
+- **To check in an early spike:** GNOME Files may refuse to launch `.desktop` files it considers untrusted. The daemon may need to set gvfs `metadata::trusted` or report the exec bit on these files. Confirm how both Nautilus and Dolphin behave in the S0 desktop spike (§14).
 - **Per-profile option** (only for Drive profiles):
   ```toml
   gdocs_mode = "link"            # default | "export" | "skip"
@@ -426,6 +426,25 @@ Google-native files have no downloadable bytes; they only exist in Google's web 
 - **Latency SLO tests for R8**: with a hung backend, check the p99 for metadata ops and hydrated-file I/O.
 - **Backend smoke tests** (manual or nightly) against real OneDrive, Google Drive, an SMB container (Samba) and an SFTP container.
 - **Crash tests**: kill -9 the daemon during hydration, upload and rename, then restart and verify no loss or duplication.
+- **Desktop integration**: run in VMs, never on the developer's own session (§13.1).
+
+### 13.1 Desktop test VMs
+
+The badges, context menus, tray, notifications and `.desktop` links depend on the desktop environment, so they are tested in **Vagrant + VirtualBox** VMs with one VM per desktop. That keeps the host session clean and covers GNOME and KDE the same way.
+
+- **Location:** `test/desktop/Vagrantfile`, a multi-machine file:
+  - `fedora-gnome`: Fedora gets new GNOME (and Nautilus) releases first, which is where the emblem risk is (§15.4).
+  - `plasma`: KDE Neon or Arch + Plasma 6, for Dolphin and the KF6 overlay plugin.
+  - Later, if needed: a lighter VM for Nemo/Caja.
+- **Provisioning:** installs `cloudfsd`/`cloudfs` from a build directory shared from the host, the file manager plugins, the tray app, a test remote (rclone `local` on a shared folder, or the Samba/SFTP containers) and the automation tools below. Logs in automatically to a graphical session. If the community base boxes for current GNOME/Plasma aren't good enough, we build our own (Packer or a provisioning script).
+- **Wayland and X11:** both desktops default to Wayland, so that is the main target. X11 sessions are tested too where the distro still ships them.
+- **Driving the desktop:** scenario scripts run in the guest over `vagrant ssh`:
+  - **Input:** `ydotool` (Wayland) / `xdotool` (X11), or `VBoxManage controlvm <vm> keyboardputstring` from outside the guest when the compositor blocks in-guest input.
+  - **Assertions:** use AT-SPI (`dogtail`/`pyatspi`) wherever possible, e.g. "this file's item has emblem X", "context menu has *Free up space*", "a notification with these actions appeared". These are repeatable regression tests.
+  - **Screenshots:** `VBoxManage controlvm <vm> screenshotpng` from the host captures exactly what's on screen whatever the compositor allows. They're used for things AT-SPI can't see (is the overlay actually drawn?) and are kept as artefacts.
+- **Scenario example:** mount → screenshot of stubs with cloud-only badges → `cat` a stub → wait for `StatusChanged` → check the badge is now "available locally" → make a remote change to a dirty file → check the conflict notification and the tray's warning state.
+- **Output:** pass/fail per scenario plus a folder of screenshots per VM. A person reviews the screenshots for anything that needs judgment (theme fit, HiDPI scaling, whether it looks right for the platform) rather than clicking through by hand.
+- **Not covered by VMs:** real OneDrive/Google Drive accounts (§13 backend smoke tests) need a one-off interactive OAuth login to a test account.
 
 ---
 
@@ -433,6 +452,7 @@ Google-native files have no downloadable bytes; they only exist in Google's web 
 
 | Milestone | Scope | Exit criteria |
 |---|---|---|
+| **S0: Desktop spike** (alongside M0) | Bring up the §13.1 VMs. In a throwaway FUSE mount (or `rclone mount`), check: Nautilus emblems through `nautilus-python` on the current GNOME; a minimal Dolphin `KOverlayIconPlugin`; whether Nautilus and Dolphin launch `.desktop` link files from inside a FUSE mount, and what's needed if not (gvfs `metadata::trusted`, exec bit); freedesktop notification actions on both desktops; SNI tray availability on GNOME. | A short written report with screenshots. Any finding that changes §10.2 or §11.1 is put into the plan before M3/M4 starts |
 | **M0: Read-only prototype** | Config, DB, first-walk stubs, FUSE metadata from DB, whole-file hydration on read, `local` + `sftp` backends | `vim`/`cat`/`xdg-open` on a stub opens the real content; `ls -R` works with the network unplugged |
 | **M1: Writes & offline** | Writes, debounce, outbox, structural ops, editor save patterns, ignore list, connectivity monitor, crash recovery, shadowed-dir backing store | Edit offline → reconnect → changes appear on the remote; kill -9 safety tests pass |
 | **M2: Remote changes & conflicts** | ChangeNotify + polling, re-download of CLEAN files, conflict detection and keep-both, D-Bus API, notifications, `cloudfs` CLI | Concurrent edit on two machines raises a notification and loses no data |
@@ -447,7 +467,7 @@ Google-native files have no downloadable bytes; they only exist in Google's web 
 1. **The FUSE mount is a single point of failure.** Mitigated by the shadowed-dir backing store, `auto_unmount` and systemd restart. Still needs care with programs holding fds across a restart (they get `ENOTCONN`).
 2. **Unwanted hydration** by indexers, thumbnailers, `grep -r`, backup tools. The process deny-list is a heuristic. *Should hydration by unknown background processes ask for confirmation above a size threshold?*
 3. **Accuracy of change detection** on backends without hashes or change feeds (SMB): mtime granularity and clock skew can hide changes. *Decided:* poll every 5 min by default, configurable per profile; backends with change notifications are not polled (§8.7).
-4. **Nautilus emblem support** changes between GNOME releases. Check against the current version early (M0 spike).
+4. **Nautilus emblem support** changes between GNOME releases. Checked against the current version early, in the S0 desktop spike (§14), using the `fedora-gnome` VM (§13.1).
 5. **Google Drive quirks.** *Decided:* native documents appear as read-only `.desktop` link files by default, with export/skip as per-profile options (§11.1). Still open: duplicate names (handled with suffixes, §6) and Drive shortcuts (follow them like rclone does by default, or show them as links?). Also need to check that GNOME Files and Dolphin will launch `.desktop` files from inside the mount.
 6. **Delete propagation.** *Decided:* a local delete always deletes on the remote (using the remote's trash where it has one). Unsyncing is only the explicit "free up space" action, from the context menu or the CLI (§8.6, §8.8).
 7. **Multiple profiles** sharing one tray, and nested or overlapping mounts (refuse at `init`).
@@ -476,5 +496,6 @@ cloud-fs/
   packaging/systemd/       # cloudfsd@.service
   packaging/arch/          # PKGBUILD
   test/integration/ test/apps/ test/posix/
+  test/desktop/            # Vagrantfile + per-DE provisioning and scenario scripts (§13.1)
   docs/
 ```
