@@ -279,24 +279,24 @@ File indexers and thumbnailers will otherwise download the entire tree. Defences
 - Optional `cache.max_size`: LRU eviction of unpinned, closed, CLEAN files.
 
 ### 8.9 Connectivity and "never block" (R8)
-- Connectivity monitor: `ONLINE` / `DEGRADED` (errors or slow) / `OFFLINE`. Driven by the results of real requests, plus cheap probes (`About`/`List` on the root) with exponential backoff. It also listens to NetworkManager/systemd-networkd over D-Bus for faster detection.
+- Connectivity monitor: `ONLINE` / `DEGRADED` (errors or slow) / `OFFLINE`. Driven by the results of real requests, plus cheap probes (`About`/`List` on the root) with exponential backoff. *As built (M1):* the probe lists the remote root, with `probe_timeout` (default 10 s); a probe still stuck in the backend counts as failed. Network changes come from rtnetlink (link/address/route events, no privileges or D-Bus needed) and only trigger an early probe, since NetworkManager's view can't be trusted (case 1 below). Going offline drops the rclone connection, because a connection that died mid-session can hang for minutes even after the network is back. The state is shown in the root's `user.cloudfs.connectivity` xattr.
 - Rules that enforce R8:
   1. FUSE handler goroutines **never** make a network call except the hydration wait in §8.3, which has a timeout and fails fast when offline.
   2. The DB is local. SQLite runs in WAL mode with short transactions, and the network is never called while a DB transaction is open.
   3. Per-node locks are held only for local work. Uploads work from snapshots, so they never hold a lock that a reader or writer needs.
   4. The outbox retries with backoff and survives restarts.
 - Tests check latency limits (e.g. p99 `stat`/`read` of a hydrated file < 5 ms) while a fault-injecting backend hangs every call.
-- Failure modes the monitor must tell apart, each covered by an e2e phase (lessons from M0):
+- Failure modes the monitor must tell apart, each covered by an e2e phase ([test/e2e](test/e2e/README.md#faults)):
 
-  | # | Failure | What the client sees | M0 e2e |
+  | # | Failure | What the client sees | e2e phase |
   |---|---|---|---|
-  | 1 | Remote silently unreachable (server dead, VPN down, firewall drops) | Connects and requests hang. **NetworkManager still says `connected`**, so D-Bus alone cannot detect this; probes and request results must. | ✅ `setlinkstate2 off` |
-  | 2 | Connection dies mid-session | Calls on the open connection hang; rclone's sftp ignores ctx cancellation | ✅ (found the 5-minute hang) |
-  | 3 | Network completely down (no route, wifi off) | Connect fails at once with `ENETUNREACH`; NM/networkd report it | ❌ add `offline-nonet` (`nmcli device disconnect` on the internal interface) |
-  | 4 | Server up, sshd stopped | Connect refused at once | ❌ add `remote-down` (`systemctl stop sshd` on the server) |
-  | 5 | Server accepts TCP but never answers | Hangs | Fake remote only; add a real-SSH case |
+  | 1 | Remote silently unreachable (server dead, VPN down, firewall drops) | Connects and requests hang. **NetworkManager still says `connected`**, so D-Bus alone cannot detect this; probes and request results must. | ✅ `offline-restart` (link down, fresh connections) |
+  | 2 | Connection dies mid-session | Calls on the open connection hang; rclone's sftp ignores ctx cancellation | ✅ `offline` (link down under an open session) |
+  | 3 | Network completely down (no route, wifi off) | Connect fails at once with `ENETUNREACH`; NM/networkd report it | ✅ `nonet` (`nmcli device disconnect` + unreachable route) |
+  | 4 | Server up, sshd stopped | Connect refused at once | ✅ `fault-refuse` (nftables reset on port 22, sessions killed) |
+  | 5 | Server accepts TCP but never answers | Hangs | ✅ `fault-tarpit` (port 22 redirected to a listener that never answers) |
 
-  The goal in every case: once the monitor knows the remote is down, stub reads fail at once instead of each waiting `hydrate_timeout`. The first read after reconnect must succeed. In M0 it sometimes fails once, and `scenario.sh` retries it.
+  The goal in every case: once the monitor knows the remote is down, stub reads fail at once instead of each waiting `hydrate_timeout`. The first read after reconnect must succeed. *As built (M1):* a request that fails, or gets no data for 2 s, triggers a probe; reads already waiting give up as soon as the monitor goes offline, so even the first read fails within about 2 s + `probe_timeout` (e2e: 0–5.1 s with a 3 s probe timeout, against a 10 s `hydrate_timeout`), and later ones fail in milliseconds. The e2e checks both, and that the first read after recovery succeeds with no retry.
 
 ### 8.10 Crash recovery
 - Start-up order: open DB → reconcile backing store against DB (§6) → clean up `.cloudfs/tmp` → mount → resume outbox → resume remote watching from the stored token.
@@ -468,7 +468,7 @@ The badges, context menus, tray, notifications and Google-doc link files depend 
 |---|---|---|
 | **S0: Desktop spike** (alongside M0) ✅ done 2026-12-01, [report](docs/spikes/S0-desktop.md) | Bring up the §13.1 VMs. In a throwaway FUSE mount (or `rclone mount`), check: Nautilus emblems through `nautilus-python` on the current GNOME; a minimal Dolphin `KOverlayIconPlugin`; whether Nautilus and Dolphin launch `.desktop` link files from inside a FUSE mount, and what's needed if not (gvfs `metadata::trusted`, exec bit); freedesktop notification actions on both desktops; SNI tray availability on GNOME. | A short written report with screenshots. Any finding that changes §10.2 or §11.1 is put into the plan before M3/M4 starts |
 | **M0: Read-only prototype** ✅ done 2026-12-01, e2e: [test/e2e](test/e2e/README.md) | Config, DB, first-walk stubs, FUSE metadata from DB, whole-file hydration on read, `local` + `sftp` backends. *As built:* content is kept in a node-ID cache under the state dir (the shadowed-dir store is M1). The first walk is a parallel BFS over `List` (no `ListR` yet). Until M1's connectivity monitor exists, an offline stub read fails after `hydrate_timeout` (default 30 s) rather than immediately. | `vim`/`cat`/`xdg-open` on a stub opens the real content; `ls -R` works with the network unplugged |
-| **M1: Writes & offline** | Writes, debounce, outbox, structural ops, editor save patterns, ignore list, connectivity monitor (all failure modes in §8.9), crash recovery, shadowed-dir backing store | Edit offline → reconnect → changes appear on the remote; kill -9 safety tests pass; offline stub reads fail immediately in every §8.9 failure mode |
+| **M1: Writes & offline** ✅ done 2026-12-01, e2e: [test/e2e](test/e2e/README.md) | Writes, debounce, outbox, structural ops, editor save patterns, ignore list, connectivity monitor (all failure modes in §8.9), crash recovery, shadowed-dir backing store. *As built:* conflict detection is M2, so for now an upload replaces whatever the remote has. Uploads go through a reflinked or copied snapshot and use `Update` on existing objects (keeping their identity). Deletes made in the plain directory while the daemon is down aren't sent to the remote: the files come back as stubs (a missing file can't be told apart from one never created); edits and new files are. `utimes` and `chmod` are local only. `RENAME_EXCHANGE` and hard links are refused. `.cloudfs` is reserved at the root. | Edit offline → reconnect → changes appear on the remote; kill -9 safety tests pass; offline stub reads fail immediately in every §8.9 failure mode |
 | **M2: Remote changes & conflicts** | ChangeNotify + polling, re-download of CLEAN files, conflict detection and keep-both, D-Bus API, notifications, `cloudfs` CLI | Concurrent edit on two machines raises a notification and loses no data |
 | **M3: Desktop integration** | Tray app, Dolphin overlay plugin, Nautilus/Nemo/Caja extensions, context menu actions, indexer protection | Badges update live in Dolphin and GNOME Files |
 | **M4: Space management & cloud hardening** | Pin/free, LRU limit, OneDrive + Google Drive specifics (native-doc link files §11.1, case-insensitivity), conditional uploads | Daily-driver quality on OneDrive and Google Drive |
