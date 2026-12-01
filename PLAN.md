@@ -286,6 +286,17 @@ File indexers and thumbnailers will otherwise download the entire tree. Defences
   3. Per-node locks are held only for local work. Uploads work from snapshots, so they never hold a lock that a reader or writer needs.
   4. The outbox retries with backoff and survives restarts.
 - Tests check latency limits (e.g. p99 `stat`/`read` of a hydrated file < 5 ms) while a fault-injecting backend hangs every call.
+- Failure modes the monitor must tell apart, each covered by an e2e phase (lessons from M0):
+
+  | # | Failure | What the client sees | M0 e2e |
+  |---|---|---|---|
+  | 1 | Remote silently unreachable (server dead, VPN down, firewall drops) | Connects and requests hang. **NetworkManager still says `connected`**, so D-Bus alone cannot detect this; probes and request results must. | ✅ `setlinkstate2 off` |
+  | 2 | Connection dies mid-session | Calls on the open connection hang; rclone's sftp ignores ctx cancellation | ✅ (found the 5-minute hang) |
+  | 3 | Network completely down (no route, wifi off) | Connect fails at once with `ENETUNREACH`; NM/networkd report it | ❌ add `offline-nonet` (`nmcli device disconnect` on the internal interface) |
+  | 4 | Server up, sshd stopped | Connect refused at once | ❌ add `remote-down` (`systemctl stop sshd` on the server) |
+  | 5 | Server accepts TCP but never answers | Hangs | Fake remote only; add a real-SSH case |
+
+  The goal in every case: once the monitor knows the remote is down, stub reads fail at once instead of each waiting `hydrate_timeout`. The first read after reconnect must succeed. In M0 it sometimes fails once, and `scenario.sh` retries it.
 
 ### 8.10 Crash recovery
 - Start-up order: open DB → reconcile backing store against DB (§6) → clean up `.cloudfs/tmp` → mount → resume outbox → resume remote watching from the stored token.
@@ -457,7 +468,7 @@ The badges, context menus, tray, notifications and Google-doc link files depend 
 |---|---|---|
 | **S0: Desktop spike** (alongside M0) ✅ done 2026-12-01, [report](docs/spikes/S0-desktop.md) | Bring up the §13.1 VMs. In a throwaway FUSE mount (or `rclone mount`), check: Nautilus emblems through `nautilus-python` on the current GNOME; a minimal Dolphin `KOverlayIconPlugin`; whether Nautilus and Dolphin launch `.desktop` link files from inside a FUSE mount, and what's needed if not (gvfs `metadata::trusted`, exec bit); freedesktop notification actions on both desktops; SNI tray availability on GNOME. | A short written report with screenshots. Any finding that changes §10.2 or §11.1 is put into the plan before M3/M4 starts |
 | **M0: Read-only prototype** ✅ done 2026-12-01, e2e: [test/e2e](test/e2e/README.md) | Config, DB, first-walk stubs, FUSE metadata from DB, whole-file hydration on read, `local` + `sftp` backends. *As built:* content is kept in a node-ID cache under the state dir (the shadowed-dir store is M1). The first walk is a parallel BFS over `List` (no `ListR` yet). Until M1's connectivity monitor exists, an offline stub read fails after `hydrate_timeout` (default 30 s) rather than immediately. | `vim`/`cat`/`xdg-open` on a stub opens the real content; `ls -R` works with the network unplugged |
-| **M1: Writes & offline** | Writes, debounce, outbox, structural ops, editor save patterns, ignore list, connectivity monitor, crash recovery, shadowed-dir backing store | Edit offline → reconnect → changes appear on the remote; kill -9 safety tests pass |
+| **M1: Writes & offline** | Writes, debounce, outbox, structural ops, editor save patterns, ignore list, connectivity monitor (all failure modes in §8.9), crash recovery, shadowed-dir backing store | Edit offline → reconnect → changes appear on the remote; kill -9 safety tests pass; offline stub reads fail immediately in every §8.9 failure mode |
 | **M2: Remote changes & conflicts** | ChangeNotify + polling, re-download of CLEAN files, conflict detection and keep-both, D-Bus API, notifications, `cloudfs` CLI | Concurrent edit on two machines raises a notification and loses no data |
 | **M3: Desktop integration** | Tray app, Dolphin overlay plugin, Nautilus/Nemo/Caja extensions, context menu actions, indexer protection | Badges update live in Dolphin and GNOME Files |
 | **M4: Space management & cloud hardening** | Pin/free, LRU limit, OneDrive + Google Drive specifics (native-doc link files §11.1, case-insensitivity), conditional uploads | Daily-driver quality on OneDrive and Google Drive |
