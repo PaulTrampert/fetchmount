@@ -19,6 +19,7 @@ import (
 	"github.com/PaulTrampert/cloud-fs/internal/frontend/fuse"
 	"github.com/PaulTrampert/cloud-fs/internal/hydrate"
 	"github.com/PaulTrampert/cloud-fs/internal/node"
+	"github.com/PaulTrampert/cloud-fs/internal/outbox"
 	"github.com/PaulTrampert/cloud-fs/internal/remote"
 	"github.com/PaulTrampert/cloud-fs/internal/store"
 	"github.com/PaulTrampert/cloud-fs/internal/walker"
@@ -87,7 +88,12 @@ func Run(ctx context.Context, o Options) error {
 		return err
 	}
 	defer back.Close()
+	ignore, err := node.NewIgnore(p.Ignore)
+	if err != nil {
+		return err
+	}
 	nodes := node.New(db, back, log)
+	nodes.SetWriteOptions(node.WriteOptions{Debounce: p.UploadDelay.Duration, MaxDirtyAge: time.Minute, Ignore: ignore})
 	if err := nodes.Recover(ctx); err != nil {
 		return fmt.Errorf("recover: %w", err)
 	}
@@ -103,6 +109,8 @@ func Run(ctx context.Context, o Options) error {
 	mon := newMonitor(r, p, log)
 	h := hydrate.New(db, r, nodes, p.HydrateTimeout.Duration, log)
 	h.Conn = mon
+	ob := outbox.New(db, r, nodes, mon, p.HydrateTimeout.Duration, log)
+	nodes.OnEnqueue = ob.Wake
 
 	w := walker.New(db, r, p.WalkWorkers, log)
 	w.OnListed = nodes.Materialize
@@ -128,6 +136,8 @@ func Run(ctx context.Context, o Options) error {
 		}
 	})
 	go mon.Run(wctx)
+	obDone := make(chan struct{})
+	go func() { ob.Run(wctx); close(obDone) }()
 	go func() {
 		if err := conn.WatchNetwork(wctx, mon.Kick); err != nil {
 			log.Warn("not watching network changes", "err", err)
@@ -140,11 +150,14 @@ func Run(ctx context.Context, o Options) error {
 	case <-ctx.Done():
 	case <-unmounted:
 		log.Warn("filesystem unmounted externally")
+		stopWalk()
+		<-obDone
 		return nil
 	}
 
 	notifySystemd("STOPPING=1")
 	stopWalk()
+	<-obDone
 	for i := 0; ; i++ {
 		err := f.Unmount()
 		if err == nil {

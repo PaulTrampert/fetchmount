@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -21,6 +22,7 @@ const (
 	DefaultPollInterval   = 5 * time.Minute
 	DefaultHydrateTimeout = 30 * time.Second
 	DefaultProbeTimeout   = 10 * time.Second
+	DefaultUploadDelay    = 3 * time.Second
 	DefaultWalkWorkers    = 8
 )
 
@@ -58,6 +60,12 @@ type Profile struct {
 	// ProbeTimeout is how long the connectivity monitor waits for the remote
 	// to answer a probe before declaring it offline.
 	ProbeTimeout Duration `toml:"probe_timeout"`
+	// UploadDelay is the debounce: how long after the last change to a file
+	// its upload (or a delete) waits.
+	UploadDelay Duration `toml:"upload_delay"`
+	// Ignore lists extra glob patterns (matched against file names) for
+	// local-only files, on top of the built-in editor temporaries.
+	Ignore []string `toml:"ignore"`
 	// WalkWorkers is the number of concurrent directory listings in the first walk.
 	WalkWorkers int `toml:"walk_workers"`
 }
@@ -163,6 +171,14 @@ func (p *Profile) normalize() error {
 	}
 	if p.ProbeTimeout.Duration == 0 {
 		p.ProbeTimeout.Duration = DefaultProbeTimeout
+	}
+	if p.UploadDelay.Duration == 0 {
+		p.UploadDelay.Duration = DefaultUploadDelay
+	}
+	for _, g := range p.Ignore {
+		if _, err := path.Match(g, ""); err != nil {
+			return fmt.Errorf("config: profile %q: ignore pattern %q: %w", p.Name, g, err)
+		}
 	}
 	if p.WalkWorkers <= 0 {
 		p.WalkWorkers = DefaultWalkWorkers
