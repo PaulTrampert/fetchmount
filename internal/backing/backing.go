@@ -90,3 +90,6 @@ func (d *Dir) Remove(id int64) error {
 	}
 	return err
 }
+
+// Root returns the store's root directory.
+func (d *Dir) Root() string { return d.root }
