@@ -1,0 +1,42 @@
+#!/bin/bash
+set -euxo pipefail
+
+dnf -y install @workstation-product-environment nautilus-python \
+  gnome-shell-extension-appindicator python3-pyside6 gnome-extensions-app
+
+# Autologin, Wayland.
+cat > /etc/gdm/custom.conf <<'INI'
+[daemon]
+AutomaticLoginEnable=True
+AutomaticLogin=vagrant
+WaylandEnable=true
+INI
+
+# Skip initial setup / tour; no screen lock or blanking; accessibility on (AT-SPI).
+sudo -u vagrant mkdir -p /home/vagrant/.config
+sudo -u vagrant touch /home/vagrant/.config/gnome-initial-setup-done
+mkdir -p /etc/dconf/db/local.d /etc/dconf/profile
+printf 'user-db:user\nsystem-db:local\n' > /etc/dconf/profile/user
+cat > /etc/dconf/db/local.d/00-cloudfs-test <<'INI'
+[org/gnome/desktop/session]
+idle-delay=uint32 0
+[org/gnome/desktop/screensaver]
+lock-enabled=false
+[org/gnome/desktop/interface]
+toolkit-accessibility=true
+enable-hot-corners=false
+[org/gnome/desktop/peripherals/mouse]
+accel-profile='flat'
+[org/gnome/shell]
+welcome-dialog-last-shown-version='999'
+[org/gnome/desktop/notifications]
+show-banners=true
+[org/gnome/software]
+allow-updates=false
+download-updates=false
+download-updates-notify=false
+INI
+dconf update
+
+systemctl enable gdm
+systemctl isolate graphical.target || true

@@ -1,0 +1,40 @@
+# -*- mode: ruby -*-
+# Desktop integration test VMs (PLAN.md §13.1).
+#
+#   vagrant up fedora-gnome     # Fedora 43 Workstation (GNOME 49, Nautilus)
+#   vagrant up plasma           # Fedora 43 + Plasma 6 (Dolphin, KF6)
+#
+# Both log in automatically to a Wayland session as user `vagrant`.
+# Screenshots from the host:  ./shot.sh <vm> <name>
+# Run a command inside the graphical session:  vagrant ssh <vm> -c 'insession <cmd>'
+
+BOX = "bento/fedora-43"
+
+Vagrant.configure("2") do |config|
+  config.vm.box = BOX
+  # rsync: the bento box's Guest Additions (vboxsf) do not load on the Fedora 43 kernel.
+  # Push host changes with `vagrant rsync`.
+  config.vm.synced_folder ".", "/vagrant", type: "rsync", rsync__exclude: [".vagrant/", "artifacts/"]
+
+  def desktop_vm(config, name, script)
+    config.vm.define name do |m|
+      m.vm.hostname = name
+      m.vm.provider "virtualbox" do |vb|
+        vb.name = "cloudfs-#{name}"
+        vb.gui = false            # screenshots via VBoxManage; keeps the host session clean
+        vb.memory = 6144
+        vb.cpus = 4
+        vb.customize ["modifyvm", :id, "--graphicscontroller", "vmsvga"]
+        vb.customize ["modifyvm", :id, "--vram", "128"]
+        vb.customize ["modifyvm", :id, "--accelerate-3d", "off"]
+        vb.customize ["modifyvm", :id, "--audio-enabled", "off"]
+        vb.customize ["modifyvm", :id, "--mouse", "usbtablet"]
+      end
+      m.vm.provision "shell", path: "provision/common.sh"
+      m.vm.provision "shell", path: script
+    end
+  end
+
+  desktop_vm(config, "fedora-gnome", "provision/gnome.sh")
+  desktop_vm(config, "plasma", "provision/plasma.sh")
+end

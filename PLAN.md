@@ -163,7 +163,7 @@ remote = "onedrive:"
 [profiles.gdrive]
 local  = "~/Cloud/GDrive"
 remote = "gdrive:"
-gdocs_mode = "link"               # default; native Docs/Sheets appear as .desktop links (§11.1)
+gdocs_mode = "link"               # default; native Docs/Sheets appear as .gdoc/.gsheet link files (§11.1)
 ```
 
 **Edits made while the daemon is down** (the user writes straight into the unmounted directory): on startup, a reconciliation pass compares each real file's (size, mtime, inode, ctime) with the DB. Differences are treated as local edits, with normal conflict checks.
@@ -328,12 +328,12 @@ Signals:  StatusChanged(as paths)          # batched/coalesced, ≤ 10 Hz
 Status is **also** exposed as the xattr `user.cloudfs.status` on every path (served from the DB by FUSE), so any tool can check it: `getfattr -n user.cloudfs.status file`.
 
 ### 10.2 Status badges
-Badge set: *cloud-only (stub)*, *available locally*, *pinned*, *syncing*, *pending upload (offline)*, *conflict*, *error*. Use standard icon-theme names where they exist, and ship SVGs for the rest.
+Badge set: *cloud-only (stub)*, *available locally*, *pinned*, *syncing*, *pending upload (offline)*, *conflict*, *error*, *online-only document*. **Ship our own `emblem-cloudfs-*` SVGs in `hicolor` for every state and use only those names.** Standard names aren't portable: Breeze has no `emblem-default` or `emblem-synchronizing`, and Dolphin silently drew no overlay for them (S0, [report](docs/spikes/S0-desktop.md)). The tray icon has the same problem (`folder-cloud` is missing from Adwaita).
 
 | File manager | Mechanism | Language |
 |---|---|---|
-| **Dolphin** (KDE) | `KOverlayIconPlugin` (KF6 KIOWidgets); emits `overlaysChanged` on `StatusChanged`. Context menu via `KAbstractFileItemActionPlugin` or a simple service-menu `.desktop`. | C++/Qt6 (~300 LoC) |
-| **GNOME Files** (Nautilus) | `nautilus-python`: `InfoProvider.update_file_info` → `add_emblem`, `MenuProvider` for actions; calls `invalidate_extension_info` on change. *Verify emblem display in the target Nautilus version; it has changed between releases.* | Python |
+| **Dolphin** (KDE) | `KOverlayIconPlugin` (KF6 KIOWidgets); emits `overlaysChanged` on `StatusChanged`. Context menu via `KAbstractFileItemActionPlugin` or a simple service-menu `.desktop`. *S0: works on a FUSE mount, with live updates. Build with `find_package(Qt6)` before `include(KDEInstallDirs)` and `KDE_INSTALL_USE_QT_SYS_PATHS=ON`, or the plugin is installed where Qt never looks.* | C++/Qt6 (~300 LoC) |
+| **GNOME Files** (Nautilus) | `nautilus-python`: `InfoProvider.update_file_info` → `add_emblem`, `MenuProvider` for actions; calls `invalidate_extension_info` on change. *S0: confirmed on Nautilus 49 / nautilus-python 4.1 over FUSE: badges show in grid and list view, update live, and menu items work.* | Python |
 | **Nemo** / **Caja** | Same structure via `nemo-python` / `caja-python`. Shared code with the Nautilus extension. | Python |
 | **Thunar**, others | Generic fallback: set gvfs `metadata::emblems` per file (supported by Thunar and other GIO-based file managers). Best-effort. | via daemon |
 
@@ -341,6 +341,8 @@ Context menu actions in every file manager: *Make available offline (pin)*, *Fre
 
 ### 10.3 Tray / notifier (`cloudfs-tray`)
 - A StatusNotifierItem (native in KDE; needs the AppIndicator extension in GNOME, so notifications must still work without it).
+  - S0 findings: Fedora ships the GNOME AppIndicator extension **disabled** (Ubuntu enables it). With it enabled, left-click opens the menu and `Activate` never reaches the app, so **every tray action must be in the menu**. If `QSystemTrayIcon.isSystemTrayAvailable()` is false, show a one-time notification that suggests the extension.
+- Notifications (§9): both desktops support `actions` and the `default` action. GNOME shows the buttons **only on hover** or when expanded, so the body text and `default` (open the conflict view) have to carry the message. After handling an action, the daemon calls `CloseNotification`, because Plasma keeps `resident` notifications on screen.
 - Shows per-profile status (synced / syncing N / offline / conflicts), pause/resume, recent activity, and the conflict list.
 - Implementation: Qt6 (PySide6 or C++) for good rendering on KDE and GNOME. The Go daemon has no GUI dependencies.
 
@@ -365,31 +367,31 @@ Context menu actions in every file manager: *Make available offline (pin)*, *Fre
   | Server-side move | cheap renames | copy+delete |
   | Trash | safe deletes | `.cloudfs/trash` locally only |
 - **Backend notes**:
-  - *Google Drive native documents* (Docs, Sheets, Slides, Drawings, Forms, …): handled as **link files** by default, like Google's own desktop client (§11.1).
+  - *Google Drive native documents* (Docs, Sheets, Slides, Drawings, Forms, …): handled as MIME-typed **link files** by default, like Google's own desktop client (§11.1).
   - *OneDrive / SharePoint*: case-insensitive. Creating `foo` when `Foo` exists returns `EEXIST`. Path/character limits are handled by rclone encoding.
   - *SMB / SFTP*: no change notifications, so use polling. Hashes on SFTP need `md5sum`/`sha1sum` on the server; otherwise use size+mtime. **Use rclone's `sftp` backend instead of sshfs.**
 
 ### 11.1 Google Drive native documents
 
-Google-native files have no downloadable bytes; they only exist in Google's web apps. Google's own Drive client (on Windows) shows them as small `.gdoc`/`.gsheet` link files. cloud-fs does the same, but uses the freedesktop **`.desktop` link** format, so `xdg-open` and every Linux file manager can open them.
+Google-native files have no downloadable bytes; they only exist in Google's web apps. Google's own Drive client (on Windows) shows them as small `.gdoc`/`.gsheet` link files with a registered handler. cloud-fs does the same on Linux: **MIME-typed link files plus a handler that opens the URL**.
 
-- **Naming:** `<title>.gdoc.desktop`, `<title>.gsheet.desktop`, `<title>.gslides.desktop`, `<title>.gdraw.desktop`, `<title>.gform.desktop` (other types: `.glink.desktop`). The inner extension shows the document kind and avoids clashes with real `.desktop` files. File managers show the `Name=` field, so the display name is just the title.
+*Changed after S0:* freedesktop `.desktop` link files were the original plan. They are **not used**, because Nautilus 49, `gio open` and GNOME's `xdg-open` never launch them (they open in a text editor, whatever the exec bit or `metadata::trusted`), and file managers show the filename rather than `Name=`. See the [S0 report](docs/spikes/S0-desktop.md) §3.
+
+- **Naming:** `<title>.gdoc`, `<title>.gsheet`, `<title>.gslides`, `<title>.gdraw`, `<title>.gform` (other types: `.glink`). The extension shows the document kind.
+- **MIME types and handler (shipped in the package):** a shared-mime-info XML that maps each glob to `application/x-cloudfs-gdoc`, `-gsheet`, … with `generic-icon` set to `x-office-document` / `-spreadsheet` / `-presentation` / …, plus a `NoDisplay=true` handler `cloudfs-open-link.desktop` (`Exec=cloudfs open-link %f`) registered as the default for those types. S0 confirmed this launches from Nautilus, Dolphin, `xdg-open`, `gio open` and `kioclient exec`, on FUSE and local paths, and shows the right document icon.
 - **Contents:** generated by the daemon from metadata it already has, so it needs **no network** and the file always counts as downloaded and available offline:
   ```ini
-  [Desktop Entry]
-  Type=Link
+  [CloudFS Link]
   Name=Quarterly Plan
   URL=https://docs.google.com/document/d/<id>/edit
-  Icon=x-office-document          # x-office-spreadsheet / -presentation / …
-  X-CloudFS-RemoteId=<id>
+  RemoteId=<id>
   ```
-  `cat` shows the URL. `xdg-open` or a double-click opens it in the browser.
+  `cat` shows the URL. `cloudfs open-link` reads `URL=` and calls `xdg-open`. (S0 tested the same content under a `[Desktop Entry]` header. The dedicated header keeps content sniffers from classifying the file as `application/x-desktop`; check this again in M4.)
 - **Size and stat:** the real size of the generated file, so there's none of rclone's "unknown size" problem. Mode is `0444`.
 - **Writes:** read-only. Opening one for writing fails with `EACCES`, so these links are never uploaded over a Google Doc.
-- **Structural operations follow the normal rules (§8.6):** renaming the link renames the document on Drive (the suffix is removed from the new title). Moving it moves the document. **Deleting it moves the document to Drive's trash.** A remote rename or move regenerates the file.
+- **Structural operations follow the normal rules (§8.6):** renaming the link renames the document on Drive (the extension is removed from the new title). Moving it moves the document. **Deleting it moves the document to Drive's trash.** A remote rename or move regenerates the file.
 - **Status badge:** a distinct "online-only document" emblem (§10.2).
-- **Copies:** copying a link file *into* another mounted folder creates an ordinary `.desktop` file there; it doesn't duplicate the Google Doc. Copying one *out of* the mount gives a working browser shortcut.
-- **To check in an early spike:** GNOME Files may refuse to launch `.desktop` files it considers untrusted. The daemon may need to set gvfs `metadata::trusted` or report the exec bit on these files. Confirm how both Nautilus and Dolphin behave in the S0 desktop spike (§14).
+- **Copies:** copying a link file *into* another mounted folder creates an ordinary file there; it doesn't duplicate the Google Doc. Copying one *out of* the mount gives a link that still opens wherever cloud-fs is installed, and elsewhere it's a small text file that shows the URL.
 - **Per-profile option** (only for Drive profiles):
   ```toml
   gdocs_mode = "link"            # default | "export" | "skip"
@@ -430,17 +432,18 @@ Google-native files have no downloadable bytes; they only exist in Google's web 
 
 ### 13.1 Desktop test VMs
 
-The badges, context menus, tray, notifications and `.desktop` links depend on the desktop environment, so they are tested in **Vagrant + VirtualBox** VMs with one VM per desktop. That keeps the host session clean and covers GNOME and KDE the same way.
+The badges, context menus, tray, notifications and Google-doc link files depend on the desktop environment, so they are tested in **Vagrant + VirtualBox** VMs with one VM per desktop. That keeps the host session clean and covers GNOME and KDE the same way.
 
 - **Location:** `test/desktop/Vagrantfile`, a multi-machine file:
   - `fedora-gnome`: Fedora gets new GNOME (and Nautilus) releases first, which is where the emblem risk is (§15.4).
-  - `plasma`: KDE Neon or Arch + Plasma 6, for Dolphin and the KF6 overlay plugin.
+  - `plasma`: Fedora + `@kde-desktop-environment` (Plasma 6), for Dolphin and the KF6 overlay plugin. (KDE Neon/Arch have no maintained VirtualBox Vagrant box; Fedora gets new Plasma releases just as fast.)
+  - Both use `bento/fedora-43`. Its Guest Additions don't load on the Fedora 43 kernel, so the synced folder uses rsync (`vagrant rsync <vm>`).
   - Later, if needed: a lighter VM for Nemo/Caja.
 - **Provisioning:** installs `cloudfsd`/`cloudfs` from a build directory shared from the host, the file manager plugins, the tray app, a test remote (rclone `local` on a shared folder, or the Samba/SFTP containers) and the automation tools below. Logs in automatically to a graphical session. If the community base boxes for current GNOME/Plasma aren't good enough, we build our own (Packer or a provisioning script).
 - **Wayland and X11:** both desktops default to Wayland, so that is the main target. X11 sessions are tested too where the distro still ships them.
 - **Driving the desktop:** scenario scripts run in the guest over `vagrant ssh`:
-  - **Input:** `ydotool` (Wayland) / `xdotool` (X11), or `VBoxManage controlvm <vm> keyboardputstring` from outside the guest when the compositor blocks in-guest input.
-  - **Assertions:** use AT-SPI (`dogtail`/`pyatspi`) wherever possible, e.g. "this file's item has emblem X", "context menu has *Free up space*", "a notification with these actions appeared". These are repeatable regression tests.
+  - **Input:** `ydotool` (Wayland) / `xdotool` (X11), or `VBoxManage controlvm <vm> keyboardputstring` from outside the guest when the compositor blocks in-guest input. ydotool's absolute move only resets to (0,0), so clicks reset and then move relatively. That needs flat pointer acceleration and GNOME hot corners turned off, and panel menus have to be driven by keyboard (S0 report, "Test-harness lessons").
+  - **Assertions:** D-Bus signals and plugin logs where available (S0 used these for deterministic pass/fail); otherwise AT-SPI (`dogtail`/`pyatspi`) wherever possible, e.g. "this file's item has emblem X", "context menu has *Free up space*", "a notification with these actions appeared". These are repeatable regression tests.
   - **Screenshots:** `VBoxManage controlvm <vm> screenshotpng` from the host captures exactly what's on screen whatever the compositor allows. They're used for things AT-SPI can't see (is the overlay actually drawn?) and are kept as artefacts.
 - **Scenario example:** mount → screenshot of stubs with cloud-only badges → `cat` a stub → wait for `StatusChanged` → check the badge is now "available locally" → make a remote change to a dirty file → check the conflict notification and the tray's warning state.
 - **Output:** pass/fail per scenario plus a folder of screenshots per VM. A person reviews the screenshots for anything that needs judgment (theme fit, HiDPI scaling, whether it looks right for the platform) rather than clicking through by hand.
@@ -452,12 +455,12 @@ The badges, context menus, tray, notifications and `.desktop` links depend on th
 
 | Milestone | Scope | Exit criteria |
 |---|---|---|
-| **S0: Desktop spike** (alongside M0) | Bring up the §13.1 VMs. In a throwaway FUSE mount (or `rclone mount`), check: Nautilus emblems through `nautilus-python` on the current GNOME; a minimal Dolphin `KOverlayIconPlugin`; whether Nautilus and Dolphin launch `.desktop` link files from inside a FUSE mount, and what's needed if not (gvfs `metadata::trusted`, exec bit); freedesktop notification actions on both desktops; SNI tray availability on GNOME. | A short written report with screenshots. Any finding that changes §10.2 or §11.1 is put into the plan before M3/M4 starts |
+| **S0: Desktop spike** (alongside M0) ✅ done 2026-12-01, [report](docs/spikes/S0-desktop.md) | Bring up the §13.1 VMs. In a throwaway FUSE mount (or `rclone mount`), check: Nautilus emblems through `nautilus-python` on the current GNOME; a minimal Dolphin `KOverlayIconPlugin`; whether Nautilus and Dolphin launch `.desktop` link files from inside a FUSE mount, and what's needed if not (gvfs `metadata::trusted`, exec bit); freedesktop notification actions on both desktops; SNI tray availability on GNOME. | A short written report with screenshots. Any finding that changes §10.2 or §11.1 is put into the plan before M3/M4 starts |
 | **M0: Read-only prototype** | Config, DB, first-walk stubs, FUSE metadata from DB, whole-file hydration on read, `local` + `sftp` backends | `vim`/`cat`/`xdg-open` on a stub opens the real content; `ls -R` works with the network unplugged |
 | **M1: Writes & offline** | Writes, debounce, outbox, structural ops, editor save patterns, ignore list, connectivity monitor, crash recovery, shadowed-dir backing store | Edit offline → reconnect → changes appear on the remote; kill -9 safety tests pass |
 | **M2: Remote changes & conflicts** | ChangeNotify + polling, re-download of CLEAN files, conflict detection and keep-both, D-Bus API, notifications, `cloudfs` CLI | Concurrent edit on two machines raises a notification and loses no data |
 | **M3: Desktop integration** | Tray app, Dolphin overlay plugin, Nautilus/Nemo/Caja extensions, context menu actions, indexer protection | Badges update live in Dolphin and GNOME Files |
-| **M4: Space management & cloud hardening** | Pin/free, LRU limit, OneDrive + Google Drive specifics (native-doc `.desktop` links §11.1, case-insensitivity), conditional uploads | Daily-driver quality on OneDrive and Google Drive |
+| **M4: Space management & cloud hardening** | Pin/free, LRU limit, OneDrive + Google Drive specifics (native-doc link files §11.1, case-insensitivity), conditional uploads | Daily-driver quality on OneDrive and Google Drive |
 | **M5: Performance & alternative frontend** | Range-based streaming hydration, FUSE passthrough, backend thumbnails; **fanotify HSM frontend** (privileged helper) only if the upstream gate in §15.8 is met, otherwise deferred | `head` of a 10 GB stub returns in < 1 s; native-speed I/O on hydrated files |
 
 ---
@@ -467,8 +470,8 @@ The badges, context menus, tray, notifications and `.desktop` links depend on th
 1. **The FUSE mount is a single point of failure.** Mitigated by the shadowed-dir backing store, `auto_unmount` and systemd restart. Still needs care with programs holding fds across a restart (they get `ENOTCONN`).
 2. **Unwanted hydration** by indexers, thumbnailers, `grep -r`, backup tools. The process deny-list is a heuristic. *Should hydration by unknown background processes ask for confirmation above a size threshold?*
 3. **Accuracy of change detection** on backends without hashes or change feeds (SMB): mtime granularity and clock skew can hide changes. *Decided:* poll every 5 min by default, configurable per profile; backends with change notifications are not polled (§8.7).
-4. **Nautilus emblem support** changes between GNOME releases. Checked against the current version early, in the S0 desktop spike (§14), using the `fedora-gnome` VM (§13.1).
-5. **Google Drive quirks.** *Decided:* native documents appear as read-only `.desktop` link files by default, with export/skip as per-profile options (§11.1). Still open: duplicate names (handled with suffixes, §6) and Drive shortcuts (follow them like rclone does by default, or show them as links?). Also need to check that GNOME Files and Dolphin will launch `.desktop` files from inside the mount.
+4. **Nautilus emblem support** changes between GNOME releases. *S0:* works on Nautilus 49 (grid and list view, live updates). Re-check on each new GNOME release in the `fedora-gnome` VM (§13.1).
+5. **Google Drive quirks.** *Decided:* native documents appear as read-only link files by default, with export/skip as per-profile options (§11.1). Still open: duplicate names (handled with suffixes, §6) and Drive shortcuts (follow them like rclone does by default, or show them as links?). *S0:* GNOME doesn't launch `.desktop` files at all, so links are MIME-typed `.gdoc`/… files with a registered handler (§11.1).
 6. **Delete propagation.** *Decided:* a local delete always deletes on the remote (using the remote's trash where it has one). Unsyncing is only the explicit "free up space" action, from the context menu or the CLI (§8.6, §8.8).
 7. **Multiple profiles** sharing one tray, and nested or overlapping mounts (refuse at `init`).
 8. **fanotify HSM maturity.** *Decided:* the fanotify frontend is gated on **upstream features, not a kernel version**. Do not start it until (a) directory pre-content events are merged and (b) the filesystem-freeze deadlock has a merged fix. Restartable permission events and an `mmap()`-time event are strongly wanted too. Re-check the state of fanotify each kernel cycle (LWN, linux-fsdevel). Once those land, a spike checks: the filesystem list, mmap behaviour, suspend/resume under load, the privilege model, and whether pre-content marks are usable in user namespaces (mount/sb watches were added in 6.16, but pre-content marks were not confirmed). Blockers as of 2026 are listed in §4, Option B.

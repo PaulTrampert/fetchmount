@@ -1,0 +1,3 @@
+.vagrant/
+# raw host screenshots (shot.sh); curated copies go to docs/spikes/
+artifacts/

@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- S0 spike: a MIME type per Google-native document kind, so file managers
+     hand the link file to cloudfs-open-link instead of a text editor. -->
+<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
+  <mime-type type="application/x-cloudfs-gdoc">
+    <comment>Online document (Google Docs)</comment>
+    <generic-icon name="x-office-document"/>
+    <glob pattern="*.gdoc"/>
+  </mime-type>
+  <mime-type type="application/x-cloudfs-gsheet">
+    <comment>Online spreadsheet (Google Sheets)</comment>
+    <generic-icon name="x-office-spreadsheet"/>
+    <glob pattern="*.gsheet"/>
+  </mime-type>
+</mime-info>

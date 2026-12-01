@@ -1,0 +1,15 @@
+cmake_minimum_required(VERSION 3.20)
+project(cloudfsspikeoverlay CXX)
+find_package(ECM REQUIRED NO_MODULE)
+set(CMAKE_MODULE_PATH ${ECM_MODULE_PATH})
+# Qt first, so KDEInstallDirs can use Qt's own plugin dir (/usr/lib64/qt6/plugins
+# on Fedora); otherwise plugins land in ${prefix}/lib64/plugins and are never loaded.
+find_package(Qt6 REQUIRED COMPONENTS Core)
+set(KDE_INSTALL_USE_QT_SYS_PATHS ON CACHE BOOL "")
+include(KDEInstallDirs)
+include(KDECMakeSettings)
+include(KDECompilerSettings NO_POLICY_SCOPE)
+find_package(KF6 REQUIRED COMPONENTS KIO CoreAddons)
+add_library(cloudfsspikeoverlay MODULE overlay.cpp)
+target_link_libraries(cloudfsspikeoverlay KF6::KIOWidgets KF6::CoreAddons Qt6::Core)
+install(TARGETS cloudfsspikeoverlay DESTINATION ${KDE_INSTALL_PLUGINDIR}/kf6/overlayicon)
