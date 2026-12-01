@@ -1,0 +1,138 @@
+package config
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestParseDefaultsAndExpansion(t *testing.T) {
+	home, _ := os.UserHomeDir()
+	c, err := Parse([]byte(`
+[profiles.work]
+local  = "~/Cloud/Work"
+remote = "work-smb:projects"
+poll_interval = "30m"
+
+[profiles.od]
+local = "/data/od/"
+remote = "onedrive:"
+gdocs_mode = "link"
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	w, err := c.Profile("work")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if w.Name != "work" || w.Local != filepath.Join(home, "Cloud/Work") {
+		t.Errorf("work = %+v", w)
+	}
+	if w.PollInterval.Duration != 30*time.Minute {
+		t.Errorf("poll = %v", w.PollInterval)
+	}
+	od := c.Profiles["od"]
+	if od.Local != "/data/od" || od.PollInterval.Duration != DefaultPollInterval ||
+		od.HydrateTimeout.Duration != DefaultHydrateTimeout || od.WalkWorkers != DefaultWalkWorkers {
+		t.Errorf("od = %+v", od)
+	}
+	if len(c.Unknown) != 1 || c.Unknown[0] != "profiles.od.gdocs_mode" {
+		t.Errorf("unknown = %v", c.Unknown)
+	}
+	if _, err := c.Profile("nope"); err == nil {
+		t.Error("expected error for missing profile")
+	}
+}
+
+func TestParseErrors(t *testing.T) {
+	cases := map[string]string{
+		"relative local": `[profiles.a]
+local = "Cloud"
+remote = "x:"`,
+		"missing local": `[profiles.a]
+remote = "x:"`,
+		"bad remote": `[profiles.a]
+local = "/a"
+remote = "/plain/path"`,
+		"bad name": `[profiles."a b"]
+local = "/a"
+remote = "x:"`,
+		"bad duration": `[profiles.a]
+local = "/a"
+remote = "x:"
+poll_interval = "often"`,
+		"nested": `[profiles.a]
+local = "/c"
+remote = "x:"
+[profiles.b]
+local = "/c/sub"
+remote = "y:"`,
+		"same": `[profiles.a]
+local = "/c"
+remote = "x:"
+[profiles.b]
+local = "/c/"
+remote = "y:"`,
+	}
+	for name, in := range cases {
+		if _, err := Parse([]byte(in)); err == nil {
+			t.Errorf("%s: expected error", name)
+		}
+	}
+	// Siblings with a shared prefix are not nested.
+	if _, err := Parse([]byte(`[profiles.a]
+local = "/c/one"
+remote = "x:"
+[profiles.b]
+local = "/c/one-two"
+remote = "y:"`)); err != nil {
+		t.Errorf("siblings: %v", err)
+	}
+}
+
+func TestAddProfileKeepsExistingContent(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "sub", "config.toml")
+	if err := AddProfile(path, Profile{Name: "a", Local: "/a", Remote: `r:with "quote"`}); err != nil {
+		t.Fatal(err)
+	}
+	f, _ := os.ReadFile(path)
+	if err := os.WriteFile(path, append(f, []byte("# keep me")...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := AddProfile(path, Profile{Name: "b", Local: "/b", Remote: "s:"}); err != nil {
+		t.Fatal(err)
+	}
+	data, _ := os.ReadFile(path)
+	if !strings.Contains(string(data), "# keep me") {
+		t.Errorf("comment lost:\n%s", data)
+	}
+	c, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Profiles["a"].Remote != `r:with "quote"` || c.Profiles["b"].Local != "/b" {
+		t.Errorf("profiles = %+v %+v", c.Profiles["a"], c.Profiles["b"])
+	}
+	// Duplicate and overlapping profiles are refused and leave the file alone.
+	if err := AddProfile(path, Profile{Name: "a", Local: "/z", Remote: "s:"}); err == nil {
+		t.Error("duplicate profile accepted")
+	}
+	if err := AddProfile(path, Profile{Name: "c", Local: "/a/in", Remote: "s:"}); err == nil {
+		t.Error("nested profile accepted")
+	}
+	after, _ := os.ReadFile(path)
+	if string(after) != string(data) {
+		t.Error("file changed by a refused AddProfile")
+	}
+}
+
+func TestStateDir(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", "/st")
+	d, err := StateDir("p")
+	if err != nil || d != "/st/cloudfs/p" {
+		t.Errorf("StateDir = %q, %v", d, err)
+	}
+}
