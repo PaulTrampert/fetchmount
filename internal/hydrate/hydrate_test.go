@@ -1,0 +1,288 @@
+package hydrate
+
+import (
+	"context"
+	"errors"
+	"io"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"sync"
+	"testing"
+	"time"
+
+	"cloudfs/internal/backing"
+	"cloudfs/internal/remote/remotetest"
+	"cloudfs/internal/store"
+)
+
+var quiet = slog.New(slog.NewTextHandler(io.Discard, nil))
+
+type env struct {
+	db   *store.DB
+	r    *remotetest.Fake
+	back *backing.Dir
+	h    *Hydrator
+	dir  string
+}
+
+func setup(t *testing.T, timeout time.Duration) *env {
+	t.Helper()
+	dir := t.TempDir()
+	db, err := store.Open(filepath.Join(dir, "meta.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	ctx := context.Background()
+	db.EnsureRoot(ctx, time.Now())
+	r := remotetest.New()
+	r.AddFile("a.txt", "hello world")
+	r.AddFile("d/b.bin", string(make([]byte, 100000)))
+	for _, d := range []string{"", "d"} {
+		es, _ := r.List(ctx, d)
+		id := store.RootID
+		if d != "" {
+			n, _ := db.Lookup(ctx, store.RootID, d)
+			id = n.ID
+		}
+		if err := db.ApplyListing(ctx, id, es); err != nil {
+			t.Fatal(err)
+		}
+	}
+	back, err := backing.Open(filepath.Join(dir, "cache"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &env{db: db, r: r, back: back, h: New(db, r, back, timeout, quiet), dir: dir}
+}
+
+func (e *env) id(t *testing.T, p string) int64 {
+	t.Helper()
+	ctx := context.Background()
+	if p == "a.txt" {
+		n, _ := e.db.Lookup(ctx, store.RootID, "a.txt")
+		return n.ID
+	}
+	d, _ := e.db.Lookup(ctx, store.RootID, "d")
+	n, _ := e.db.Lookup(ctx, d.ID, "b.bin")
+	return n.ID
+}
+
+func (e *env) noTemps(t *testing.T) {
+	t.Helper()
+	ents, _ := os.ReadDir(filepath.Join(e.dir, "cache", "tmp"))
+	if len(ents) != 0 {
+		t.Errorf("temporary files left: %v", ents)
+	}
+}
+
+func TestEnsureDownloads(t *testing.T) {
+	e := setup(t, time.Second)
+	ctx := context.Background()
+	id := e.id(t, "a.txt")
+	if err := e.h.Ensure(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(e.back.Path(id))
+	if err != nil || string(b) != "hello world" {
+		t.Fatalf("content = %q, %v", b, err)
+	}
+	n, _ := e.db.Get(ctx, id)
+	if n.State != store.StateClean || n.Base.Hash != remotetest.MD5("hello world") || n.Base.Size != 11 ||
+		!n.Base.MTime.Equal(e.r.MTime()) {
+		t.Errorf("node = %+v", n)
+	}
+	e.noTemps(t)
+
+	// Hydrated files are served without touching the remote.
+	e.r.Fault = func(context.Context, string, string) error { return errors.New("offline") }
+	if err := e.h.Ensure(ctx, id); err != nil {
+		t.Errorf("Ensure on hydrated file: %v", err)
+	}
+	if err := e.h.Ensure(ctx, store.RootID); !errors.Is(err, ErrNotFile) {
+		t.Errorf("Ensure(dir) = %v", err)
+	}
+}
+
+func TestEnsureSharesOneDownload(t *testing.T) {
+	e := setup(t, 5*time.Second)
+	ctx := context.Background()
+	id := e.id(t, "b")
+	gate := make(chan struct{})
+	e.r.Fault = func(ctx context.Context, op, p string) error {
+		if op == remotetest.OpOpen {
+			<-gate
+		}
+		return nil
+	}
+	e.r.ChunkSize = 1000
+	var wg sync.WaitGroup
+	errs := make(chan error, 10)
+	for range 10 {
+		wg.Go(func() { errs <- e.h.Ensure(ctx, id) })
+	}
+	time.Sleep(50 * time.Millisecond)
+	close(gate)
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Error(err)
+		}
+	}
+	if n := e.r.Calls(remotetest.OpOpen, "d/b.bin"); n != 1 {
+		t.Errorf("Open called %d times", n)
+	}
+	if fi, _ := os.Stat(e.back.Path(id)); fi.Size() != 100000 {
+		t.Errorf("size = %d", fi.Size())
+	}
+}
+
+func TestStallTimesOut(t *testing.T) {
+	e := setup(t, 100*time.Millisecond)
+	ctx := context.Background()
+	id := e.id(t, "b")
+	e.r.ChunkSize = 1000
+	reads := 0
+	e.r.Fault = func(ctx context.Context, op, p string) error {
+		if op == remotetest.OpRead {
+			reads++
+			if reads > 5 { // some progress, then hang
+				<-ctx.Done()
+				return ctx.Err()
+			}
+			time.Sleep(30 * time.Millisecond) // slow but steady: not a stall
+		}
+		return nil
+	}
+	start := time.Now()
+	err := e.h.Ensure(ctx, id)
+	if !errors.Is(err, ErrStalled) {
+		t.Fatalf("err = %v, want ErrStalled", err)
+	}
+	if d := time.Since(start); d > 2*time.Second {
+		t.Errorf("took %v", d)
+	}
+	n, _ := e.db.Get(ctx, id)
+	if n.State != store.StateStub || e.back.Exists(id) {
+		t.Errorf("after stall: state %s, exists %v", n.State, e.back.Exists(id))
+	}
+	e.noTemps(t)
+
+	// A hung open is a stall too.
+	e.r.Fault = func(ctx context.Context, op, p string) error {
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	if err := e.h.Ensure(ctx, e.id(t, "a.txt")); !errors.Is(err, ErrStalled) {
+		t.Errorf("hung open: err = %v", err)
+	}
+}
+
+func TestCallerCancelAbortsAndRetryWorks(t *testing.T) {
+	e := setup(t, 10*time.Second)
+	id := e.id(t, "a.txt")
+	var mu sync.Mutex
+	hang := true
+	aborted := make(chan struct{})
+	e.r.Fault = func(ctx context.Context, op, p string) error {
+		mu.Lock()
+		h := hang
+		mu.Unlock()
+		if h && op == remotetest.OpOpen {
+			<-ctx.Done()
+			close(aborted)
+			return ctx.Err()
+		}
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	if err := e.h.Ensure(ctx, id); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("err = %v", err)
+	}
+	select {
+	case <-aborted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("download not cancelled after its only waiter left")
+	}
+	mu.Lock()
+	hang = false
+	mu.Unlock()
+	if err := e.h.Ensure(context.Background(), id); err != nil {
+		t.Fatalf("retry: %v", err)
+	}
+}
+
+func TestRemoteChangedSinceListing(t *testing.T) {
+	e := setup(t, time.Second)
+	ctx := context.Background()
+	id := e.id(t, "a.txt")
+	e.r.AddFile("a.txt", "new and longer content")
+	if err := e.h.Ensure(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	n, _ := e.db.Get(ctx, id)
+	if n.Size != 22 || n.Base.Hash != remotetest.MD5("new and longer content") {
+		t.Errorf("node = %+v", n)
+	}
+}
+
+// lying wraps the fake so Open reports a wrong size.
+type lying struct{ *remotetest.Fake }
+
+func (l lying) Open(ctx context.Context, p string) (io.ReadCloser, store.Entry, error) {
+	rc, en, err := l.Fake.Open(ctx, p)
+	en.Size++
+	return rc, en, err
+}
+
+func TestMismatchRejected(t *testing.T) {
+	e := setup(t, time.Second)
+	ctx := context.Background()
+	h := New(e.db, lying{e.r}, e.back, time.Second, quiet)
+	id := e.id(t, "a.txt")
+	if err := h.Ensure(ctx, id); !errors.Is(err, ErrMismatch) {
+		t.Fatalf("size mismatch err = %v", err)
+	}
+
+	// Listed hash disagrees with the content (same size and mtime).
+	es := []store.Entry{{Name: "a.txt", Kind: store.KindFile, Size: 11, MTime: e.r.MTime(), Hash: remotetest.MD5("HELLO WORLD")}}
+	e.db.ApplyListing(ctx, store.RootID, es)
+	noHash := hashless{e.r}
+	h = New(e.db, noHash, e.back, time.Second, quiet)
+	if err := h.Ensure(ctx, id); !errors.Is(err, ErrMismatch) {
+		t.Fatalf("hash mismatch err = %v", err)
+	}
+	if n, _ := e.db.Get(ctx, id); n.State != store.StateStub {
+		t.Errorf("state = %s", n.State)
+	}
+	e.noTemps(t)
+}
+
+// hashless wraps the fake so Open reports no hash (like slow-hash backends).
+type hashless struct{ *remotetest.Fake }
+
+func (l hashless) Open(ctx context.Context, p string) (io.ReadCloser, store.Entry, error) {
+	rc, en, err := l.Fake.Open(ctx, p)
+	en.Hash = ""
+	return rc, en, err
+}
+
+func TestReconcile(t *testing.T) {
+	e := setup(t, time.Second)
+	ctx := context.Background()
+	a, b := e.id(t, "a.txt"), e.id(t, "b")
+	e.h.Ensure(ctx, a)
+	e.h.Ensure(ctx, b)
+	os.Remove(e.back.Path(b))
+	if err := e.h.Reconcile(ctx); err != nil {
+		t.Fatal(err)
+	}
+	na, _ := e.db.Get(ctx, a)
+	nb, _ := e.db.Get(ctx, b)
+	if na.State != store.StateClean || nb.State != store.StateStub {
+		t.Errorf("states = %s, %s", na.State, nb.State)
+	}
+}
