@@ -238,8 +238,9 @@ func (n *node) Readdir(ctx context.Context) (fs.DirStream, syscall.Errno) {
 
 // handle is an open file. Content is hydrated on the first read.
 type handle struct {
-	mu sync.Mutex
-	f  *os.File
+	mu  sync.Mutex
+	f   *os.File
+	err syscall.Errno // hydration failed; later reads on this handle fail at once
 }
 
 // Open implements fs.NodeOpener. It never touches the network.
@@ -258,6 +259,11 @@ func (n *node) file(ctx context.Context, h *handle) (*os.File, syscall.Errno) {
 	if h.f != nil {
 		return h.f, 0
 	}
+	if h.err != 0 {
+		// The kernel may queue several reads (e.g. readahead) per open; don't
+		// make each wait for its own hydration attempt. A new open retries.
+		return nil, h.err
+	}
 	before, e := n.get(ctx)
 	if e != 0 {
 		return nil, e
@@ -265,6 +271,7 @@ func (n *node) file(ctx context.Context, h *handle) (*os.File, syscall.Errno) {
 	if err := n.fsys.opts.Hydrator.Ensure(ctx, n.id); err != nil {
 		if !errors.Is(err, context.Canceled) {
 			n.fsys.opts.Log.Warn("read of stub failed", "node", n.id, "err", err)
+			h.err = errno(err)
 		}
 		return nil, errno(err)
 	}
