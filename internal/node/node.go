@@ -18,6 +18,7 @@ import (
 	"os"
 	"path"
 	"sync"
+	"time"
 
 	"golang.org/x/sys/unix"
 
@@ -49,11 +50,15 @@ type Manager struct {
 	// writers counts open handles that may write, per node. A file isn't
 	// marked clean after an upload while one is open.
 	writers map[int64]int
+	// queued is when an upload was last queued, per node (for MaxDirtyAge).
+	queued map[int64]time.Time
+	wo     WriteOptions
 }
 
 // New returns a manager.
 func New(db *store.DB, back *backing.Dir, log *slog.Logger) *Manager {
-	return &Manager{db: db, back: back, log: log, writers: map[int64]int{}}
+	return &Manager{db: db, back: back, log: log, writers: map[int64]int{}, queued: map[int64]time.Time{},
+		wo: WriteOptions{Debounce: 3 * time.Second, MaxDirtyAge: time.Minute}}
 }
 
 // DB returns the metadata DB.

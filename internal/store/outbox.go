@@ -203,3 +203,12 @@ func (d *DB) HasUpload(ctx context.Context, nodeID int64) (bool, error) {
 	err := d.db.QueryRowContext(ctx, `SELECT count(*) FROM outbox WHERE node_id = ? AND op = 'upload'`, nodeID).Scan(&n)
 	return n > 0, err
 }
+
+// OthersTouching counts queued ops, other than nodeID's own, whose path or
+// destination is p, above p or below p.
+func (t *Tx) OthersTouching(p string, nodeID int64) (int, error) {
+	var n int
+	err := t.tx.QueryRowContext(t.ctx, `SELECT count(*) FROM outbox WHERE `+touching+`
+		AND coalesce(node_id, 0) != :n`, sql.Named("p", p), sql.Named("n", nodeID)).Scan(&n)
+	return n, err
+}
