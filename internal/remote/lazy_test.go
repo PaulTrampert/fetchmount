@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -116,5 +117,37 @@ func TestLazyResetAndProbe(t *testing.T) {
 	}
 	if _, err := l.List(ctx, ""); err != nil || tries != 3 {
 		t.Errorf("after reset: %v, tries %d", err, tries)
+	}
+}
+
+// A probe doesn't wait behind a connection attempt that is stuck (made
+// while the network was down); it starts a new one.
+func TestProbeAbandonsStuckAttempt(t *testing.T) {
+	dir := t.TempDir()
+	stuck := make(chan struct{})
+	defer close(stuck)
+	var mu sync.Mutex
+	calls := 0
+	l := NewLazy(dir)
+	l.Connect = func(ctx context.Context, spec string) (Remote, error) {
+		mu.Lock()
+		calls++
+		first := calls == 1
+		mu.Unlock()
+		if first {
+			<-stuck
+			return nil, errors.New("too late")
+		}
+		return New(ctx, spec)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	if err := l.Probe(ctx); err == nil {
+		t.Fatal("first probe succeeded")
+	}
+	ctx2, cancel2 := context.WithTimeout(context.Background(), time.Second)
+	defer cancel2()
+	if err := l.Probe(ctx2); err != nil {
+		t.Errorf("second probe: %v", err)
 	}
 }

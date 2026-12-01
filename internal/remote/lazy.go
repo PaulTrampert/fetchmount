@@ -26,6 +26,7 @@ type Lazy struct {
 	lastErr    error
 	lastTry    time.Time
 	connecting chan struct{} // closed when the current attempt ends
+	gen        int           // bumped when an attempt is abandoned
 }
 
 // ConnectTimeout bounds one connection attempt.
@@ -53,7 +54,7 @@ func (l *Lazy) get(ctx context.Context) (Remote, error) {
 		}
 		if l.connecting == nil {
 			l.connecting = make(chan struct{})
-			go l.connect()
+			go l.connect(l.gen)
 		}
 		ch := l.connecting
 		l.mu.Unlock()
@@ -67,8 +68,9 @@ func (l *Lazy) get(ctx context.Context) (Remote, error) {
 	}
 }
 
-// connect makes one connection attempt, detached from any caller.
-func (l *Lazy) connect() {
+// connect makes one connection attempt, detached from any caller. Its
+// result is thrown away if the attempt was abandoned (gen changed).
+func (l *Lazy) connect(gen int) {
 	connect := l.Connect
 	if connect == nil {
 		connect = func(ctx context.Context, spec string) (Remote, error) { return New(ctx, spec) }
@@ -79,6 +81,12 @@ func (l *Lazy) connect() {
 
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if gen != l.gen {
+		if r != nil {
+			go shutdown(r)
+		}
+		return
+	}
 	l.lastTry = time.Now()
 	l.r, l.lastErr = r, err
 	if err != nil {
@@ -88,13 +96,34 @@ func (l *Lazy) connect() {
 	l.connecting = nil
 }
 
+// abandonLocked gives up on a connection attempt in flight: its waiters
+// start a new one. An attempt made while the network was down can hang in
+// TCP's SYN retries long after the network is back.
+func (l *Lazy) abandonLocked() {
+	if l.connecting != nil {
+		close(l.connecting)
+		l.connecting = nil
+	}
+	l.gen++
+}
+
+func shutdown(r Remote) {
+	if s, ok := r.(interface{ Shutdown(context.Context) error }); ok {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		defer cancel()
+		s.Shutdown(ctx)
+	}
+}
+
 // Probe checks that the remote answers by listing its root, connecting
-// first if needed. Unlike other calls it ignores the RetryAfter cache:
-// the connectivity monitor that calls it does its own pacing.
+// first if needed. Unlike other calls it ignores the RetryAfter cache and
+// makes a fresh connection attempt rather than joining one in flight: the
+// connectivity monitor that calls it does its own pacing.
 func (l *Lazy) Probe(ctx context.Context) error {
 	l.mu.Lock()
 	if l.r == nil {
 		l.lastErr = nil
+		l.abandonLocked()
 	}
 	l.mu.Unlock()
 	r, err := l.get(ctx)
@@ -114,13 +143,10 @@ func (l *Lazy) Reset() {
 	l.mu.Lock()
 	old := l.r
 	l.r = nil
+	l.abandonLocked()
 	l.mu.Unlock()
-	if s, ok := old.(interface{ Shutdown(context.Context) error }); ok {
-		go func() {
-			ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-			defer cancel()
-			s.Shutdown(ctx)
-		}()
+	if old != nil {
+		go shutdown(old)
 	}
 }
 
