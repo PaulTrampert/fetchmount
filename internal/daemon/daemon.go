@@ -15,6 +15,7 @@ import (
 
 	"github.com/PaulTrampert/cloud-fs/internal/backing"
 	"github.com/PaulTrampert/cloud-fs/internal/config"
+	"github.com/PaulTrampert/cloud-fs/internal/conn"
 	"github.com/PaulTrampert/cloud-fs/internal/frontend/fuse"
 	"github.com/PaulTrampert/cloud-fs/internal/hydrate"
 	"github.com/PaulTrampert/cloud-fs/internal/remote"
@@ -84,7 +85,9 @@ func Run(ctx context.Context, o Options) error {
 	if r == nil {
 		r = remote.NewLazy(p.Remote)
 	}
+	mon := newMonitor(r, p, log)
 	h := hydrate.New(db, r, back, p.HydrateTimeout.Duration, log)
+	h.Conn = mon
 	if err := h.Reconcile(ctx); err != nil {
 		return fmt.Errorf("reconcile: %w", err)
 	}
@@ -94,7 +97,7 @@ func Run(ctx context.Context, o Options) error {
 	}
 	w := walker.New(db, r, p.WalkWorkers, log)
 	f, err := fuse.Mount(p.Local, fuse.Options{
-		DB: db, Lister: w, Hydrator: h, Backing: back, Log: log,
+		DB: db, Lister: w, Hydrator: h, Backing: back, Conn: mon, Log: log,
 		FsName: "cloudfs:" + p.Name, Debug: o.FuseDebug,
 	})
 	if err != nil {
@@ -109,6 +112,17 @@ func Run(ctx context.Context, o Options) error {
 		f.Unmount()
 		return err
 	}
+	mon.Subscribe(func(s conn.State) {
+		if s == conn.Online {
+			go w.Retry()
+		}
+	})
+	go mon.Run(wctx)
+	go func() {
+		if err := conn.WatchNetwork(wctx, mon.Kick); err != nil {
+			log.Warn("not watching network changes", "err", err)
+		}
+	}()
 
 	unmounted := make(chan struct{})
 	go func() { f.Wait(); close(unmounted) }()
@@ -135,6 +149,23 @@ func Run(ctx context.Context, o Options) error {
 	}
 	log.Info("unmounted", "local", p.Local)
 	return nil
+}
+
+// newMonitor returns the connectivity monitor for remote r.
+func newMonitor(r remote.Remote, p *config.Profile, log *slog.Logger) *conn.Monitor {
+	o := conn.Options{
+		ProbeTimeout: p.ProbeTimeout.Duration,
+		Log:          log,
+		Probe: func(ctx context.Context) error {
+			_, err := r.List(ctx, "")
+			return err
+		},
+	}
+	if l, ok := r.(*remote.Lazy); ok {
+		o.Probe = l.Probe
+		o.OnOffline = l.Reset
+	}
+	return conn.New(o)
 }
 
 // prepareMountpoint creates the mount directory and clears a dead mount

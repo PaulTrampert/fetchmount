@@ -36,7 +36,7 @@ gdocs_mode = "link"
 	}
 	od := c.Profiles["od"]
 	if od.Local != "/data/od" || od.PollInterval.Duration != DefaultPollInterval ||
-		od.HydrateTimeout.Duration != DefaultHydrateTimeout || od.WalkWorkers != DefaultWalkWorkers {
+		od.HydrateTimeout.Duration != DefaultHydrateTimeout || od.ProbeTimeout.Duration != DefaultProbeTimeout || od.WalkWorkers != DefaultWalkWorkers {
 		t.Errorf("od = %+v", od)
 	}
 	if len(c.Unknown) != 1 || c.Unknown[0] != "profiles.od.gdocs_mode" {

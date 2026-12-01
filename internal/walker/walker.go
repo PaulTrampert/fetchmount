@@ -46,6 +46,7 @@ type Walker struct {
 	done     chan struct{}
 	doneSet  bool
 	stopped  bool
+	ctx      context.Context
 }
 
 // New returns a walker; call Start to begin.
@@ -77,6 +78,7 @@ func (w *Walker) Start(ctx context.Context) error {
 		return err
 	}
 	w.mu.Lock()
+	w.ctx = ctx
 	for _, id := range ids {
 		w.enqueueLocked(id, false)
 	}
@@ -101,6 +103,36 @@ func (w *Walker) Start(ctx context.Context) error {
 		w.mu.Unlock()
 	}()
 	return nil
+}
+
+// Retry queues again every directory that is still unlisted, e.g. those
+// that were given up on while the remote was offline. It does nothing
+// before Start or after the walker stops.
+func (w *Walker) Retry() {
+	w.mu.Lock()
+	ctx, stopped := w.ctx, w.stopped
+	w.mu.Unlock()
+	if ctx == nil || stopped {
+		return
+	}
+	ids, err := w.db.UnlistedDirs(ctx)
+	if err != nil {
+		w.log.Error("finding unlisted directories", "err", err)
+		return
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	n := 0
+	for _, id := range ids {
+		if !w.queued[id] && !w.inflight[id] {
+			w.enqueueLocked(id, false)
+			n++
+		}
+	}
+	if n > 0 {
+		w.failed = 0
+		w.log.Info("retrying unlisted directories", "dirs", n)
+	}
 }
 
 // Done is closed when the walk has gone through every directory it knows of

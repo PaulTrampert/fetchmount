@@ -22,11 +22,16 @@ import (
 	"github.com/hanwen/go-fuse/v2/fuse"
 
 	"github.com/PaulTrampert/cloud-fs/internal/backing"
+	"github.com/PaulTrampert/cloud-fs/internal/conn"
 	"github.com/PaulTrampert/cloud-fs/internal/store"
 )
 
 // StatusXattr exposes a node's sync state (PLAN.md §10.1).
 const StatusXattr = "user.cloudfs.status"
+
+// ConnectivityXattr, on the mount root only, exposes the connectivity
+// monitor's state: online, degraded or offline.
+const ConnectivityXattr = "user.cloudfs.connectivity"
 
 // Status values reported through StatusXattr.
 const (
@@ -51,7 +56,10 @@ type Options struct {
 	Lister   Lister
 	Hydrator Hydrator
 	Backing  *backing.Dir
-	Log      *slog.Logger
+	// Conn, if set, is the connectivity monitor: while it says offline,
+	// lookups don't wait for unlisted directories.
+	Conn *conn.Monitor
+	Log  *slog.Logger
 	// ListWait bounds how long lookup/readdir wait for an unlisted directory.
 	ListWait time.Duration
 	// FsName is shown as the mount source (e.g. "cloudfs:work").
@@ -153,7 +161,7 @@ func (f *FS) stable(n *store.Node) fs.StableAttr {
 // waitListed lists directory id if the walk hasn't yet; errors are logged
 // and otherwise ignored (the caller serves what the DB has).
 func (f *FS) waitListed(ctx context.Context, dir *store.Node) {
-	if dir.Listed || f.opts.Lister == nil {
+	if dir.Listed || f.opts.Lister == nil || (f.opts.Conn != nil && f.opts.Conn.Offline()) {
 		return
 	}
 	ctx, cancel := context.WithTimeout(ctx, f.opts.ListWait)
@@ -334,14 +342,23 @@ func status(n *store.Node) string {
 
 // Getxattr implements fs.NodeGetxattrer.
 func (n *node) Getxattr(ctx context.Context, attr string, dest []byte) (uint32, syscall.Errno) {
-	if attr != StatusXattr {
+	var v string
+	switch {
+	case attr == StatusXattr:
+		sn, e := n.get(ctx)
+		if e != 0 {
+			return 0, e
+		}
+		v = status(sn)
+	case attr == ConnectivityXattr && n.id == store.RootID && n.fsys.opts.Conn != nil:
+		v = n.fsys.opts.Conn.State().String()
+	default:
 		return 0, syscall.ENODATA
 	}
-	sn, e := n.get(ctx)
-	if e != 0 {
-		return 0, e
-	}
-	v := status(sn)
+	return xattrValue(v, dest)
+}
+
+func xattrValue(v string, dest []byte) (uint32, syscall.Errno) {
 	if len(dest) == 0 {
 		return uint32(len(v)), 0
 	}
@@ -354,13 +371,10 @@ func (n *node) Getxattr(ctx context.Context, attr string, dest []byte) (uint32, 
 // Listxattr implements fs.NodeListxattrer.
 func (n *node) Listxattr(ctx context.Context, dest []byte) (uint32, syscall.Errno) {
 	v := StatusXattr + "\x00"
-	if len(dest) == 0 {
-		return uint32(len(v)), 0
+	if n.id == store.RootID && n.fsys.opts.Conn != nil {
+		v += ConnectivityXattr + "\x00"
 	}
-	if len(dest) < len(v) {
-		return uint32(len(v)), syscall.ERANGE
-	}
-	return uint32(copy(dest, v)), 0
+	return xattrValue(v, dest)
 }
 
 // Statfs implements fs.NodeStatfser: the local filesystem's numbers (§8.2).

@@ -20,6 +20,7 @@ import (
 const (
 	DefaultPollInterval   = 5 * time.Minute
 	DefaultHydrateTimeout = 30 * time.Second
+	DefaultProbeTimeout   = 10 * time.Second
 	DefaultWalkWorkers    = 8
 )
 
@@ -54,6 +55,9 @@ type Profile struct {
 	PollInterval Duration `toml:"poll_interval"`
 	// HydrateTimeout aborts a download that makes no progress for this long.
 	HydrateTimeout Duration `toml:"hydrate_timeout"`
+	// ProbeTimeout is how long the connectivity monitor waits for the remote
+	// to answer a probe before declaring it offline.
+	ProbeTimeout Duration `toml:"probe_timeout"`
 	// WalkWorkers is the number of concurrent directory listings in the first walk.
 	WalkWorkers int `toml:"walk_workers"`
 }
@@ -156,6 +160,9 @@ func (p *Profile) normalize() error {
 	}
 	if p.HydrateTimeout.Duration == 0 {
 		p.HydrateTimeout.Duration = DefaultHydrateTimeout
+	}
+	if p.ProbeTimeout.Duration == 0 {
+		p.ProbeTimeout.Duration = DefaultProbeTimeout
 	}
 	if p.WalkWorkers <= 0 {
 		p.WalkWorkers = DefaultWalkWorkers
