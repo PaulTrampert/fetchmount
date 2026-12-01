@@ -190,10 +190,18 @@ func TestReadHydrates(t *testing.T) {
 	if xattr(t, e.p("hello.txt")) != StatusLocal {
 		t.Error("status not local after read")
 	}
+	// The kernel's cached attributes are invalidated (asynchronously), so
+	// st_blocks updates well before the 1 s attribute timeout.
 	var st syscall.Stat_t
-	syscall.Stat(e.p("hello.txt"), &st)
+	for deadline := time.Now().Add(500 * time.Millisecond); ; {
+		syscall.Stat(e.p("hello.txt"), &st)
+		if st.Blocks != 0 || time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 	if st.Blocks == 0 {
-		t.Error("hydrated file reports 0 blocks")
+		t.Error("hydrated file still reports 0 blocks")
 	}
 	// Large file, read at an offset; and via mmap.
 	f, _ = os.Open(e.p("docs/deep/er/file.bin"))

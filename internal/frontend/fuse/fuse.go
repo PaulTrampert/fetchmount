@@ -258,6 +258,10 @@ func (n *node) file(ctx context.Context, h *handle) (*os.File, syscall.Errno) {
 	if h.f != nil {
 		return h.f, 0
 	}
+	before, e := n.get(ctx)
+	if e != 0 {
+		return nil, e
+	}
 	if err := n.fsys.opts.Hydrator.Ensure(ctx, n.id); err != nil {
 		if !errors.Is(err, context.Canceled) {
 			n.fsys.opts.Log.Warn("read of stub failed", "node", n.id, "err", err)
@@ -270,6 +274,13 @@ func (n *node) file(ctx context.Context, h *handle) (*os.File, syscall.Errno) {
 		return nil, syscall.EIO
 	}
 	h.f = f
+	if before.State == store.StateStub {
+		// st_blocks (and the size, if the remote changed) are now different.
+		// Invalidate the kernel's cached attributes; a negative offset
+		// leaves the page cache alone. Done asynchronously: notifications
+		// must not be sent from inside a request for the same inode.
+		go n.NotifyContent(-1, 0)
+	}
 	return f, 0
 }
 
