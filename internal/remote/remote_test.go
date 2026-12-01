@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -73,5 +74,67 @@ func TestNewFileIsError(t *testing.T) {
 	os.WriteFile(f, nil, 0o644)
 	if _, err := New(context.Background(), f); err == nil {
 		t.Error("expected error for a file remote")
+	}
+}
+
+func TestRcloneWrites(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	r, err := New(ctx, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	read := func(p string) string {
+		b, err := os.ReadFile(filepath.Join(dir, p))
+		if err != nil {
+			return "<" + err.Error() + ">"
+		}
+		return string(b)
+	}
+	mt := time.Unix(1750000000, 0)
+	if err := r.Mkdir(ctx, "a/b"); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Mkdir(ctx, "a/b"); err != nil {
+		t.Errorf("Mkdir existing: %v", err)
+	}
+	e, err := r.Put(ctx, "a/b/f.txt", strings.NewReader("one"), 3, mt)
+	if err != nil || e.Size != 3 || !e.MTime.Equal(mt) || e.Name != "f.txt" {
+		t.Fatalf("Put = %+v, %v", e, err)
+	}
+	if _, err := r.Put(ctx, "a/b/f.txt", strings.NewReader("two!"), 4, mt); err != nil || read("a/b/f.txt") != "two!" {
+		t.Errorf("Put over existing: %v, content %q", err, read("a/b/f.txt"))
+	}
+	r.Put(ctx, "a/g.txt", strings.NewReader("gee"), 3, mt)
+	// File move, replacing an existing file.
+	if err := r.Move(ctx, "a/g.txt", "a/b/f.txt", false); err != nil || read("a/b/f.txt") != "gee" {
+		t.Errorf("Move over file: %v, content %q", err, read("a/b/f.txt"))
+	}
+	if err := r.Move(ctx, "a/g.txt", "a/h.txt", false); !errors.Is(err, ErrNotFound) {
+		t.Errorf("Move missing: %v", err)
+	}
+	// Directory move, replacing an empty directory.
+	r.Mkdir(ctx, "c")
+	if err := r.Move(ctx, "a/b", "c", true); err != nil || read("c/f.txt") != "gee" {
+		t.Errorf("Move dir: %v, content %q", err, read("c/f.txt"))
+	}
+	if err := r.Move(ctx, "a/b", "d", true); !errors.Is(err, ErrNotFound) {
+		t.Errorf("Move missing dir: %v", err)
+	}
+	if err := r.Delete(ctx, "c/f.txt"); err != nil {
+		t.Errorf("Delete: %v", err)
+	}
+	if err := r.Delete(ctx, "c/f.txt"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("Delete missing: %v", err)
+	}
+	if err := r.Rmdir(ctx, "c"); err != nil {
+		t.Errorf("Rmdir: %v", err)
+	}
+	if err := r.Rmdir(ctx, "c"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("Rmdir missing: %v", err)
+	}
+	r.Put(ctx, "a/x", strings.NewReader(""), 0, mt)
+	if err := r.Rmdir(ctx, "a"); err == nil || errors.Is(err, ErrNotFound) {
+		t.Errorf("Rmdir non-empty: %v", err)
 	}
 }

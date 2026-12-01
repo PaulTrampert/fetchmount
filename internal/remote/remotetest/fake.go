@@ -22,17 +22,23 @@ import (
 
 // Op names passed to the Fault hook.
 const (
-	OpList = "list"
-	OpOpen = "open"
-	OpRead = "read"
+	OpList   = "list"
+	OpOpen   = "open"
+	OpRead   = "read"
+	OpPut    = "put"
+	OpMkdir  = "mkdir"
+	OpMove   = "move" // p is "from -> to"
+	OpDelete = "delete"
+	OpRmdir  = "rmdir"
 )
 
 // Fake is an in-memory remote. Paths use "/" and have no leading slash.
 type Fake struct {
-	mu    sync.Mutex
-	files map[string][]byte
-	dirs  map[string]bool
-	mtime time.Time
+	mu     sync.Mutex
+	files  map[string][]byte
+	mtimes map[string]time.Time // per-file mtime, if set by Put
+	dirs   map[string]bool
+	mtime  time.Time
 
 	// Fault, if set, is called before every operation; a non-nil error is
 	// returned to the caller. It may block (e.g. on ctx) to simulate a hang.
@@ -48,10 +54,11 @@ var _ remote.Remote = (*Fake)(nil)
 // New returns an empty fake remote.
 func New() *Fake {
 	return &Fake{
-		files: map[string][]byte{},
-		dirs:  map[string]bool{"": true},
-		mtime: time.Unix(1700000000, 0),
-		calls: map[string]int{},
+		files:  map[string][]byte{},
+		mtimes: map[string]time.Time{},
+		dirs:   map[string]bool{"": true},
+		mtime:  time.Unix(1700000000, 0),
+		calls:  map[string]int{},
 	}
 }
 
@@ -60,8 +67,59 @@ func (f *Fake) AddFile(p string, content string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.files[p] = []byte(content)
+	delete(f.mtimes, p)
 	for d := path.Dir(p); d != "."; d = path.Dir(d) {
 		f.dirs[d] = true
+	}
+}
+
+// Content returns the content of the file at p.
+func (f *Fake) Content(p string) (string, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	c, ok := f.files[p]
+	return string(c), ok
+}
+
+// HasDir reports whether directory p exists.
+func (f *Fake) HasDir(p string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.dirs[p]
+}
+
+// Paths returns every file and directory ("dir/" with a slash), sorted.
+func (f *Fake) Paths() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []string
+	for p := range f.files {
+		out = append(out, p)
+	}
+	for d := range f.dirs {
+		if d != "" {
+			out = append(out, d+"/")
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// Remove deletes a file or a directory tree (out of band, as another client would).
+func (f *Fake) Remove(p string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	delete(f.files, p)
+	delete(f.dirs, p)
+	for q := range f.files {
+		if strings.HasPrefix(q, p+"/") {
+			delete(f.files, q)
+		}
+	}
+	for d := range f.dirs {
+		if strings.HasPrefix(d, p+"/") {
+			delete(f.dirs, d)
+		}
 	}
 }
 
@@ -130,9 +188,9 @@ func (f *Fake) List(ctx context.Context, dir string) ([]store.Entry, error) {
 			out = append(out, store.Entry{Name: path.Base(d), Kind: store.KindDir, MTime: f.mtime})
 		}
 	}
-	for p, c := range f.files {
+	for p := range f.files {
 		if parent(p) == dir {
-			out = append(out, store.Entry{Name: path.Base(p), Kind: store.KindFile, Size: int64(len(c)), MTime: f.mtime, Hash: MD5(string(c))})
+			out = append(out, f.entryLocked(p))
 		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
@@ -158,8 +216,161 @@ func (f *Fake) Open(ctx context.Context, p string) (io.ReadCloser, store.Entry, 
 	if !ok {
 		return nil, store.Entry{}, fmt.Errorf("%w: %s", remote.ErrNotFound, p)
 	}
-	e := store.Entry{Name: path.Base(p), Kind: store.KindFile, Size: int64(len(c)), MTime: f.mtime, Hash: MD5(string(c))}
+	f.mu.Lock()
+	e := f.entryLocked(p)
+	f.mu.Unlock()
 	return &reader{f: f, ctx: ctx, p: p, data: c}, e, nil
+}
+
+func (f *Fake) entryLocked(p string) store.Entry {
+	c := f.files[p]
+	mt, ok := f.mtimes[p]
+	if !ok {
+		mt = f.mtime
+	}
+	return store.Entry{Name: path.Base(p), Kind: store.KindFile, Size: int64(len(c)), MTime: mt, Hash: MD5(string(c))}
+}
+
+// Put implements remote.Remote.
+func (f *Fake) Put(ctx context.Context, p string, in io.Reader, size int64, mtime time.Time) (store.Entry, error) {
+	if err := f.fault(ctx, OpPut, p); err != nil {
+		return store.Entry{}, err
+	}
+	b, err := io.ReadAll(in)
+	if err != nil {
+		return store.Entry{}, err
+	}
+	if int64(len(b)) != size {
+		return store.Entry{}, fmt.Errorf("fake: put %s: got %d bytes, want %d", p, len(b), size)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if !f.dirs[parent(p)] {
+		return store.Entry{}, fmt.Errorf("%w: parent of %s", remote.ErrNotFound, p)
+	}
+	if f.dirs[p] {
+		return store.Entry{}, fmt.Errorf("fake: put %s: is a directory", p)
+	}
+	f.files[p] = b
+	f.mtimes[p] = mtime
+	return f.entryLocked(p), nil
+}
+
+// Mkdir implements remote.Remote.
+func (f *Fake) Mkdir(ctx context.Context, p string) error {
+	if err := f.fault(ctx, OpMkdir, p); err != nil {
+		return err
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if _, ok := f.files[p]; ok {
+		return fmt.Errorf("fake: mkdir %s: is a file", p)
+	}
+	for d := p; d != "." && d != ""; d = path.Dir(d) {
+		f.dirs[d] = true
+	}
+	return nil
+}
+
+// Move implements remote.Remote.
+func (f *Fake) Move(ctx context.Context, from, to string, dir bool) error {
+	if err := f.fault(ctx, OpMove, from+" -> "+to); err != nil {
+		return err
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if !f.dirs[parent(to)] {
+		return fmt.Errorf("%w: parent of %s", remote.ErrNotFound, to)
+	}
+	if !dir {
+		c, ok := f.files[from]
+		if !ok {
+			return fmt.Errorf("%w: %s", remote.ErrNotFound, from)
+		}
+		if f.dirs[to] {
+			return fmt.Errorf("fake: move %s: %s is a directory", from, to)
+		}
+		f.files[to], f.mtimes[to] = c, f.entryLocked(from).MTime
+		delete(f.files, from)
+		delete(f.mtimes, from)
+		return nil
+	}
+	if !f.dirs[from] {
+		return fmt.Errorf("%w: %s", remote.ErrNotFound, from)
+	}
+	if _, ok := f.files[to]; ok {
+		return fmt.Errorf("fake: move %s: %s is a file", from, to)
+	}
+	for q := range f.files {
+		if strings.HasPrefix(q, to+"/") {
+			return fmt.Errorf("fake: move %s: %s is not empty", from, to)
+		}
+	}
+	rename := func(q string) (string, bool) {
+		if q == from {
+			return to, true
+		}
+		if strings.HasPrefix(q, from+"/") {
+			return to + q[len(from):], true
+		}
+		return "", false
+	}
+	for q, c := range f.files {
+		if n, ok := rename(q); ok {
+			f.files[n] = c
+			delete(f.files, q)
+			if mt, ok := f.mtimes[q]; ok {
+				f.mtimes[n] = mt
+				delete(f.mtimes, q)
+			}
+		}
+	}
+	for d := range f.dirs {
+		if n, ok := rename(d); ok {
+			delete(f.dirs, d)
+			f.dirs[n] = true
+		}
+	}
+	return nil
+}
+
+// Delete implements remote.Remote.
+func (f *Fake) Delete(ctx context.Context, p string) error {
+	if err := f.fault(ctx, OpDelete, p); err != nil {
+		return err
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if _, ok := f.files[p]; !ok {
+		return fmt.Errorf("%w: %s", remote.ErrNotFound, p)
+	}
+	delete(f.files, p)
+	delete(f.mtimes, p)
+	return nil
+}
+
+// Rmdir implements remote.Remote.
+func (f *Fake) Rmdir(ctx context.Context, p string) error {
+	if err := f.fault(ctx, OpRmdir, p); err != nil {
+		return err
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if !f.dirs[p] || p == "" {
+		return fmt.Errorf("%w: %s", remote.ErrNotFound, p)
+	}
+	for q := range f.files {
+		if strings.HasPrefix(q, p+"/") {
+			return fmt.Errorf("fake: rmdir %s: not empty", p)
+		}
+	}
+	for d := range f.dirs {
+		if strings.HasPrefix(d, p+"/") {
+			return fmt.Errorf("fake: rmdir %s: not empty", p)
+		}
+	}
+	delete(f.dirs, p)
+	return nil
 }
 
 type reader struct {

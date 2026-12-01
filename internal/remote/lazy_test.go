@@ -68,3 +68,53 @@ func TestLazySlowConnectDoesNotBlockCallers(t *testing.T) {
 	}
 	close(release)
 }
+
+type shutdownRemote struct {
+	Remote
+	shut chan struct{}
+}
+
+func (s *shutdownRemote) Shutdown(context.Context) error { close(s.shut); return nil }
+
+func TestLazyResetAndProbe(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	tries := 0
+	up := false
+	var last *shutdownRemote
+	l := NewLazy(dir)
+	l.RetryAfter = time.Hour
+	l.Connect = func(ctx context.Context, spec string) (Remote, error) {
+		tries++
+		if !up {
+			return nil, errors.New("connection refused")
+		}
+		r, err := New(ctx, spec)
+		if err != nil {
+			return nil, err
+		}
+		last = &shutdownRemote{Remote: r, shut: make(chan struct{})}
+		return last, nil
+	}
+	if err := l.Probe(ctx); err == nil {
+		t.Fatal("probe succeeded while down")
+	}
+	up = true
+	// Probe ignores the RetryAfter cache that other calls honour.
+	if _, err := l.List(ctx, ""); err == nil {
+		t.Error("List should return the cached error")
+	}
+	if err := l.Probe(ctx); err != nil || tries != 2 {
+		t.Fatalf("probe: %v, tries %d", err, tries)
+	}
+	first := last
+	l.Reset()
+	select {
+	case <-first.shut:
+	case <-time.After(time.Second):
+		t.Error("old remote not shut down")
+	}
+	if _, err := l.List(ctx, ""); err != nil || tries != 3 {
+		t.Errorf("after reset: %v, tries %d", err, tries)
+	}
+}

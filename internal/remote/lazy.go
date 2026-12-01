@@ -88,6 +88,42 @@ func (l *Lazy) connect() {
 	l.connecting = nil
 }
 
+// Probe checks that the remote answers by listing its root, connecting
+// first if needed. Unlike other calls it ignores the RetryAfter cache:
+// the connectivity monitor that calls it does its own pacing.
+func (l *Lazy) Probe(ctx context.Context) error {
+	l.mu.Lock()
+	if l.r == nil {
+		l.lastErr = nil
+	}
+	l.mu.Unlock()
+	r, err := l.get(ctx)
+	if err != nil {
+		return err
+	}
+	_, err = r.List(ctx, "")
+	return err
+}
+
+// Reset drops the current connection, so the next call connects afresh.
+// The connectivity monitor calls it when the remote goes offline: after a
+// connection dies mid-session, calls on it can hang for minutes even once
+// the network is back. The old remote is shut down in the background,
+// because shutting down a dead connection can block too.
+func (l *Lazy) Reset() {
+	l.mu.Lock()
+	old := l.r
+	l.r = nil
+	l.mu.Unlock()
+	if s, ok := old.(interface{ Shutdown(context.Context) error }); ok {
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+			defer cancel()
+			s.Shutdown(ctx)
+		}()
+	}
+}
+
 // Dial connects now if not yet connected.
 func (l *Lazy) Dial(ctx context.Context) error {
 	_, err := l.get(ctx)
@@ -110,6 +146,51 @@ func (l *Lazy) Open(ctx context.Context, p string) (io.ReadCloser, store.Entry, 
 		return nil, store.Entry{}, err
 	}
 	return r.Open(ctx, p)
+}
+
+// Put implements Remote.
+func (l *Lazy) Put(ctx context.Context, p string, in io.Reader, size int64, mtime time.Time) (store.Entry, error) {
+	r, err := l.get(ctx)
+	if err != nil {
+		return store.Entry{}, err
+	}
+	return r.Put(ctx, p, in, size, mtime)
+}
+
+// Mkdir implements Remote.
+func (l *Lazy) Mkdir(ctx context.Context, p string) error {
+	r, err := l.get(ctx)
+	if err != nil {
+		return err
+	}
+	return r.Mkdir(ctx, p)
+}
+
+// Move implements Remote.
+func (l *Lazy) Move(ctx context.Context, from, to string, dir bool) error {
+	r, err := l.get(ctx)
+	if err != nil {
+		return err
+	}
+	return r.Move(ctx, from, to, dir)
+}
+
+// Delete implements Remote.
+func (l *Lazy) Delete(ctx context.Context, p string) error {
+	r, err := l.get(ctx)
+	if err != nil {
+		return err
+	}
+	return r.Delete(ctx, p)
+}
+
+// Rmdir implements Remote.
+func (l *Lazy) Rmdir(ctx context.Context, p string) error {
+	r, err := l.get(ctx)
+	if err != nil {
+		return err
+	}
+	return r.Rmdir(ctx, p)
 }
 
 // HashType implements Remote. It is hash.None until connected; the hydrator
