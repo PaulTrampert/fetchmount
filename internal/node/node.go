@@ -41,12 +41,19 @@ type Manager struct {
 	back *backing.Dir
 	log  *slog.Logger
 
+	// OnEnqueue, if set, is called after ops are added to the outbox (to
+	// wake the outbox worker). It must not block.
+	OnEnqueue func()
+
 	mu sync.Mutex
+	// writers counts open handles that may write, per node. A file isn't
+	// marked clean after an upload while one is open.
+	writers map[int64]int
 }
 
 // New returns a manager.
 func New(db *store.DB, back *backing.Dir, log *slog.Logger) *Manager {
-	return &Manager{db: db, back: back, log: log}
+	return &Manager{db: db, back: back, log: log, writers: map[int64]int{}}
 }
 
 // DB returns the metadata DB.
