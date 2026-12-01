@@ -1,0 +1,448 @@
+// Package store is the local metadata database (PLAN.md §7): one SQLite file
+// in WAL mode per profile. Every FUSE metadata operation is answered from here
+// and never from the network.
+package store
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"net/url"
+	"time"
+
+	_ "modernc.org/sqlite" // registers the "sqlite" driver
+)
+
+// RootID is the node ID (and FUSE inode number) of the mount root.
+const RootID int64 = 1
+
+// Kind is the node type.
+type Kind string
+
+// Node kinds.
+const (
+	KindFile Kind = "file"
+	KindDir  Kind = "dir"
+)
+
+// State is a node's persisted sync state (PLAN.md §7). Transient states such
+// as HYDRATING live only in memory, so a crash can't leave them behind.
+type State string
+
+// Persisted states. M1 adds dirty/uploading, M2 conflict.
+const (
+	// StateStub: metadata only, content not downloaded.
+	StateStub State = "stub"
+	// StateClean: content downloaded and equal to the base version.
+	StateClean State = "clean"
+)
+
+// ErrNotFound is returned when a node doesn't exist.
+var ErrNotFound = errors.New("store: node not found")
+
+// Version identifies a remote version of a file's content.
+type Version struct {
+	Hash  string // backend hash ("type:value"), empty if unknown
+	ETag  string // backend object ID / etag, empty if unknown
+	Size  int64
+	MTime time.Time
+}
+
+// Node is one row of the nodes table.
+type Node struct {
+	ID         int64
+	ParentID   int64 // 0 for the root
+	Name       string
+	RemoteName string // empty when equal to Name
+	RemoteID   string
+	Kind       Kind
+	State      State
+	Pinned     bool
+	Size       int64
+	MTime      time.Time
+	Mode       uint32 // permission bits only
+	Base       Version
+	Remote     Version
+	LocalSeq   int64
+	LastAccess time.Time
+	// Listed is true for a directory once its full listing is in the DB.
+	Listed bool
+}
+
+// IsDir reports whether the node is a directory.
+func (n *Node) IsDir() bool { return n.Kind == KindDir }
+
+// Entry is a remote directory entry, as produced by a listing.
+type Entry struct {
+	Name     string
+	Kind     Kind
+	Size     int64
+	MTime    time.Time
+	RemoteID string
+	Hash     string
+}
+
+// DB is the metadata database.
+type DB struct {
+	db *sql.DB
+}
+
+// Default permission bits (PLAN.md §8.6).
+const (
+	DefaultFileMode uint32 = 0o644
+	DefaultDirMode  uint32 = 0o755
+)
+
+// Open opens (creating if needed) the database at path and migrates it.
+func Open(path string) (*DB, error) {
+	q := url.Values{}
+	for _, p := range []string{
+		"journal_mode(WAL)",
+		"synchronous(NORMAL)",
+		"busy_timeout(10000)",
+		"foreign_keys(ON)",
+	} {
+		q.Add("_pragma", p)
+	}
+	q.Set("_txlock", "immediate")
+	sdb, err := sql.Open("sqlite", "file:"+path+"?"+q.Encode())
+	if err != nil {
+		return nil, err
+	}
+	d := &DB{db: sdb}
+	if err := d.migrate(context.Background()); err != nil {
+		sdb.Close()
+		return nil, err
+	}
+	return d, nil
+}
+
+// Close closes the database.
+func (d *DB) Close() error { return d.db.Close() }
+
+var migrations = []string{
+	// 1: initial schema.
+	`CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+	 CREATE TABLE nodes(
+	   id           INTEGER PRIMARY KEY,
+	   parent_id    INTEGER REFERENCES nodes(id) ON DELETE CASCADE,
+	   name         TEXT NOT NULL,
+	   remote_name  TEXT,
+	   remote_id    TEXT,
+	   kind         TEXT NOT NULL CHECK(kind IN ('file','dir','symlink')),
+	   state        TEXT NOT NULL,
+	   pinned       INTEGER NOT NULL DEFAULT 0,
+	   size         INTEGER NOT NULL DEFAULT 0,
+	   mtime        INTEGER NOT NULL DEFAULT 0,
+	   mode         INTEGER NOT NULL,
+	   base_hash    TEXT, base_etag TEXT, base_size INTEGER, base_mtime INTEGER,
+	   remote_hash  TEXT, remote_etag TEXT, remote_size INTEGER, remote_mtime INTEGER,
+	   local_seq    INTEGER NOT NULL DEFAULT 0,
+	   last_access  INTEGER NOT NULL DEFAULT 0,
+	   listed       INTEGER NOT NULL DEFAULT 0,
+	   UNIQUE(parent_id, name)
+	 );
+	 CREATE INDEX nodes_unlisted ON nodes(id) WHERE kind = 'dir' AND listed = 0;`,
+}
+
+func (d *DB) migrate(ctx context.Context) error {
+	var v int
+	if err := d.db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&v); err != nil {
+		return fmt.Errorf("store: %w", err)
+	}
+	if v > len(migrations) {
+		return fmt.Errorf("store: database schema %d is newer than this program (%d)", v, len(migrations))
+	}
+	for i := v; i < len(migrations); i++ {
+		tx, err := d.db.BeginTx(ctx, nil)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, migrations[i]); err != nil {
+			tx.Rollback()
+			return fmt.Errorf("store: migration %d: %w", i+1, err)
+		}
+		if _, err := tx.ExecContext(ctx, fmt.Sprintf("PRAGMA user_version = %d", i+1)); err != nil {
+			tx.Rollback()
+			return err
+		}
+		if err := tx.Commit(); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// EnsureRoot creates the root directory node if it doesn't exist.
+func (d *DB) EnsureRoot(ctx context.Context, mtime time.Time) error {
+	_, err := d.db.ExecContext(ctx,
+		`INSERT OR IGNORE INTO nodes(id, parent_id, name, kind, state, mtime, mode)
+		 VALUES(?, NULL, '', 'dir', 'clean', ?, ?)`,
+		RootID, timeToDB(mtime), DefaultDirMode)
+	return err
+}
+
+const nodeCols = `id, coalesce(parent_id, 0), name, coalesce(remote_name, ''), coalesce(remote_id, ''),
+	kind, state, pinned, size, mtime, mode,
+	coalesce(base_hash, ''), coalesce(base_etag, ''), coalesce(base_size, 0), coalesce(base_mtime, 0),
+	coalesce(remote_hash, ''), coalesce(remote_etag, ''), coalesce(remote_size, 0), coalesce(remote_mtime, 0),
+	local_seq, last_access, listed`
+
+type scanner interface{ Scan(...any) error }
+
+func scanNode(s scanner) (*Node, error) {
+	var n Node
+	var mtime, bmtime, rmtime, access int64
+	err := s.Scan(&n.ID, &n.ParentID, &n.Name, &n.RemoteName, &n.RemoteID,
+		&n.Kind, &n.State, &n.Pinned, &n.Size, &mtime, &n.Mode,
+		&n.Base.Hash, &n.Base.ETag, &n.Base.Size, &bmtime,
+		&n.Remote.Hash, &n.Remote.ETag, &n.Remote.Size, &rmtime,
+		&n.LocalSeq, &access, &n.Listed)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	n.MTime, n.Base.MTime, n.Remote.MTime, n.LastAccess =
+		timeFromDB(mtime), timeFromDB(bmtime), timeFromDB(rmtime), timeFromDB(access)
+	return &n, nil
+}
+
+// Get returns the node with the given ID.
+func (d *DB) Get(ctx context.Context, id int64) (*Node, error) {
+	return scanNode(d.db.QueryRowContext(ctx, `SELECT `+nodeCols+` FROM nodes WHERE id = ?`, id))
+}
+
+// Lookup returns the child of parent called name.
+func (d *DB) Lookup(ctx context.Context, parent int64, name string) (*Node, error) {
+	return scanNode(d.db.QueryRowContext(ctx,
+		`SELECT `+nodeCols+` FROM nodes WHERE parent_id = ? AND name = ?`, parent, name))
+}
+
+// Children returns parent's children, ordered by name.
+func (d *DB) Children(ctx context.Context, parent int64) ([]*Node, error) {
+	rows, err := d.db.QueryContext(ctx,
+		`SELECT `+nodeCols+` FROM nodes WHERE parent_id = ? ORDER BY name`, parent)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []*Node
+	for rows.Next() {
+		n, err := scanNode(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, n)
+	}
+	return out, rows.Err()
+}
+
+// RemotePath returns the node's path relative to the remote root, using
+// remote names where they differ from local names. The root is "".
+func (d *DB) RemotePath(ctx context.Context, id int64) (string, error) {
+	rows, err := d.db.QueryContext(ctx, `
+		WITH RECURSIVE up(id, parent_id, rname, depth) AS (
+		  SELECT id, parent_id, coalesce(remote_name, name), 0 FROM nodes WHERE id = ?
+		  UNION ALL
+		  SELECT n.id, n.parent_id, coalesce(n.remote_name, n.name), up.depth + 1
+		  FROM nodes n JOIN up ON n.id = up.parent_id
+		)
+		SELECT rname FROM up WHERE id != ? ORDER BY depth DESC`, id, RootID)
+	if err != nil {
+		return "", err
+	}
+	defer rows.Close()
+	path, found := "", false
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return "", err
+		}
+		if path != "" {
+			path += "/"
+		}
+		path += name
+		found = true
+	}
+	if err := rows.Err(); err != nil {
+		return "", err
+	}
+	if !found && id != RootID {
+		if _, err := d.Get(ctx, id); err != nil {
+			return "", err
+		}
+	}
+	return path, nil
+}
+
+// ApplyListing records the complete listing of directory dir in one
+// transaction: new entries are inserted as stubs, existing entries get their
+// remote metadata refreshed (stat fields too, for stubs), and dir is marked
+// listed. Entries that disappeared are left alone; remote deletes are handled
+// by the sync engine (M2).
+func (d *DB) ApplyListing(ctx context.Context, dir int64, entries []Entry) error {
+	tx, err := d.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	var kind string
+	if err := tx.QueryRowContext(ctx, `SELECT kind FROM nodes WHERE id = ?`, dir).Scan(&kind); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		}
+		return err
+	}
+	if Kind(kind) != KindDir {
+		return fmt.Errorf("store: ApplyListing on non-directory %d", dir)
+	}
+
+	ins, err := tx.PrepareContext(ctx, `
+		INSERT INTO nodes(parent_id, name, remote_id, kind, state, size, mtime, mode,
+		                  remote_hash, remote_etag, remote_size, remote_mtime)
+		VALUES(?, ?, nullif(?, ''), ?, ?, ?, ?, ?, nullif(?, ''), nullif(?, ''), ?, ?)
+		ON CONFLICT(parent_id, name) DO UPDATE SET
+		  remote_id    = excluded.remote_id,
+		  remote_hash  = excluded.remote_hash,
+		  remote_etag  = excluded.remote_etag,
+		  remote_size  = excluded.remote_size,
+		  remote_mtime = excluded.remote_mtime,
+		  size  = CASE WHEN nodes.state = 'stub' THEN excluded.size  ELSE nodes.size  END,
+		  mtime = CASE WHEN nodes.state IN ('stub') OR nodes.kind = 'dir' THEN excluded.mtime ELSE nodes.mtime END
+		WHERE nodes.kind = excluded.kind`)
+	if err != nil {
+		return err
+	}
+	defer ins.Close()
+	for _, e := range entries {
+		state, mode := StateStub, DefaultFileMode
+		if e.Kind == KindDir {
+			state, mode = StateClean, DefaultDirMode
+		}
+		mt := timeToDB(e.MTime)
+		if _, err := ins.ExecContext(ctx, dir, e.Name, e.RemoteID, e.Kind, state, e.Size, mt, mode,
+			e.Hash, "", e.Size, mt); err != nil {
+			return fmt.Errorf("store: insert %q: %w", e.Name, err)
+		}
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE nodes SET listed = 1 WHERE id = ?`, dir); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// UnlistedDirs returns the IDs of directories whose listing is not yet in the DB.
+func (d *DB) UnlistedDirs(ctx context.Context) ([]int64, error) {
+	rows, err := d.db.QueryContext(ctx, `SELECT id FROM nodes WHERE kind = 'dir' AND listed = 0 ORDER BY id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+
+// MarkHydrated records that a file's content is now local and equal to base.
+func (d *DB) MarkHydrated(ctx context.Context, id int64, base Version) error {
+	res, err := d.db.ExecContext(ctx, `
+		UPDATE nodes SET state = 'clean', size = ?, mtime = ?,
+		  base_hash = nullif(?, ''), base_etag = nullif(?, ''), base_size = ?, base_mtime = ?
+		WHERE id = ? AND kind = 'file'`,
+		base.Size, timeToDB(base.MTime), base.Hash, base.ETag, base.Size, timeToDB(base.MTime), id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// MarkStub turns a file back into a stub (used when local content is lost).
+func (d *DB) MarkStub(ctx context.Context, id int64) error {
+	_, err := d.db.ExecContext(ctx, `UPDATE nodes SET state = 'stub' WHERE id = ? AND kind = 'file'`, id)
+	return err
+}
+
+// FilesInState returns the IDs of all files in the given state.
+func (d *DB) FilesInState(ctx context.Context, s State) ([]int64, error) {
+	rows, err := d.db.QueryContext(ctx, `SELECT id FROM nodes WHERE kind = 'file' AND state = ?`, s)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+
+// Stats summarises the tree.
+type Stats struct {
+	Files, Dirs, Stubs, Hydrated, Unlisted int64
+	TotalSize, HydratedSize                int64
+}
+
+// Stats returns counts for status reporting and statfs.
+func (d *DB) Stats(ctx context.Context) (Stats, error) {
+	var s Stats
+	err := d.db.QueryRowContext(ctx, `
+		SELECT
+		  coalesce(sum(kind = 'file'), 0),
+		  coalesce(sum(kind = 'dir'), 0),
+		  coalesce(sum(kind = 'file' AND state = 'stub'), 0),
+		  coalesce(sum(kind = 'file' AND state != 'stub'), 0),
+		  coalesce(sum(kind = 'dir' AND listed = 0), 0),
+		  coalesce(sum(CASE WHEN kind = 'file' THEN size END), 0),
+		  coalesce(sum(CASE WHEN kind = 'file' AND state != 'stub' THEN size END), 0)
+		FROM nodes`).Scan(&s.Files, &s.Dirs, &s.Stubs, &s.Hydrated, &s.Unlisted, &s.TotalSize, &s.HydratedSize)
+	return s, err
+}
+
+// GetMeta returns a value from the meta table ("" if missing).
+func (d *DB) GetMeta(ctx context.Context, key string) (string, error) {
+	var v string
+	err := d.db.QueryRowContext(ctx, `SELECT value FROM meta WHERE key = ?`, key).Scan(&v)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return v, err
+}
+
+// SetMeta stores a value in the meta table.
+func (d *DB) SetMeta(ctx context.Context, key, value string) error {
+	_, err := d.db.ExecContext(ctx,
+		`INSERT INTO meta(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+		key, value)
+	return err
+}
+
+func timeToDB(t time.Time) int64 {
+	if t.IsZero() {
+		return 0
+	}
+	return t.UnixNano()
+}
+
+func timeFromDB(ns int64) time.Time {
+	if ns == 0 {
+		return time.Time{}
+	}
+	return time.Unix(0, ns)
+}
