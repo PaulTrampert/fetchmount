@@ -463,6 +463,12 @@ func (m *Manager) CloseWriter(ctx context.Context, id int64, wrote bool) error {
 	if !wrote {
 		return nil
 	}
+	return m.Changed(ctx, id)
+}
+
+// Changed queues an upload of node id after the debounce (on close or
+// fsync of a handle that wrote).
+func (m *Manager) Changed(ctx context.Context, id int64) error {
 	return m.Written(ctx, id, m.wo.Debounce)
 }
 

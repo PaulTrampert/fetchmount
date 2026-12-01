@@ -23,8 +23,10 @@ import (
 	"time"
 
 	"github.com/PaulTrampert/cloud-fs/internal/backing"
+	"github.com/PaulTrampert/cloud-fs/internal/conn"
 	"github.com/PaulTrampert/cloud-fs/internal/hydrate"
 	nodemgr "github.com/PaulTrampert/cloud-fs/internal/node"
+	"github.com/PaulTrampert/cloud-fs/internal/outbox"
 	"github.com/PaulTrampert/cloud-fs/internal/remote/remotetest"
 	"github.com/PaulTrampert/cloud-fs/internal/store"
 	"github.com/PaulTrampert/cloud-fs/internal/walker"
@@ -35,6 +37,7 @@ type env struct {
 	r    *remotetest.Fake
 	db   *store.DB
 	w    *walker.Walker
+	mon  *conn.Monitor
 	mu   sync.Mutex
 	down bool // all remote calls fail
 	hang bool // all remote calls block until cancelled
@@ -84,6 +87,23 @@ func mount(t *testing.T, walk bool) *env {
 		t.Fatal(err)
 	}
 	nodes := nodemgr.New(db, back, log)
+	ig, _ := nodemgr.NewIgnore(nil)
+	nodes.SetWriteOptions(nodemgr.WriteOptions{Debounce: 50 * time.Millisecond, MaxDirtyAge: time.Minute, Ignore: ig})
+	e.mon = conn.New(conn.Options{
+		Probe: func(ctx context.Context) error {
+			_, err := e.r.List(ctx, "")
+			return err
+		},
+		ProbeTimeout: 200 * time.Millisecond,
+		MinBackoff:   20 * time.Millisecond,
+		MaxBackoff:   50 * time.Millisecond,
+		Log:          log,
+	})
+	go e.mon.Run(ctx)
+	ob := outbox.New(db, e.r, nodes, e.mon, 300*time.Millisecond, log)
+	ob.Backoff = func(int) time.Duration { return 20 * time.Millisecond }
+	nodes.OnEnqueue = ob.Wake
+	go ob.Run(ctx)
 	e.w = walker.New(db, e.r, 4, log)
 	e.w.OnListed = nodes.Materialize
 	e.w.Backoff = func(int) time.Duration { return 10 * time.Millisecond }
@@ -96,8 +116,9 @@ func mount(t *testing.T, walk bool) *env {
 		}
 	}
 	h := hydrate.New(db, e.r, nodes, 300*time.Millisecond, log)
+	h.Conn = e.mon
 	f, err := Mount(e.mnt, Options{
-		DB: db, Lister: e.w, Hydrator: h, Nodes: nodes, Log: log,
+		DB: db, Lister: e.w, Hydrator: h, Nodes: nodes, Conn: e.mon, Log: log,
 		ListWait: 2 * time.Second, FsName: "cloudfs:test",
 	})
 	if err != nil {
@@ -115,6 +136,41 @@ func mount(t *testing.T, walk bool) *env {
 }
 
 func (e *env) p(rel string) string { return filepath.Join(e.mnt, rel) }
+
+// waitConn kicks the monitor and waits for it to reach state want.
+func (e *env) waitConn(t *testing.T, want conn.State) {
+	t.Helper()
+	e.mon.Kick()
+	deadline := time.After(5 * time.Second)
+	for {
+		st, ch := e.mon.Watch()
+		if st == want {
+			return
+		}
+		select {
+		case <-ch:
+		case <-deadline:
+			t.Fatalf("connectivity %v, want %v", st, want)
+		}
+	}
+}
+
+// eventually retries cond until it holds or 5 s pass.
+func eventually(t *testing.T, what string, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for !cond() {
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for: %s", what)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// remoteHas reports whether the remote file p has content c.
+func (e *env) remoteHas(p, c string) func() bool {
+	return func() bool { got, ok := e.r.Content(p); return ok && got == c }
+}
 
 func xattr(t *testing.T, path string) string {
 	t.Helper()
@@ -227,21 +283,6 @@ func TestReadHydrates(t *testing.T) {
 	}
 }
 
-func TestReadOnly(t *testing.T) {
-	e := mount(t, true)
-	for _, err := range []error{
-		func() error { _, err := os.OpenFile(e.p("hello.txt"), os.O_WRONLY, 0); return err }(),
-		os.WriteFile(e.p("new.txt"), nil, 0o644),
-		os.Mkdir(e.p("newdir"), 0o755),
-		os.Remove(e.p("hello.txt")),
-		os.Rename(e.p("hello.txt"), e.p("x.txt")),
-	} {
-		if !errors.Is(err, syscall.EROFS) {
-			t.Errorf("write op err = %v, want EROFS", err)
-		}
-	}
-}
-
 // R8: with the remote unreachable, metadata and hydrated files still work
 // and stubs fail fast.
 func TestOffline(t *testing.T) {
@@ -267,6 +308,7 @@ func TestOffline(t *testing.T) {
 		t.Error("failed hydration changed status")
 	}
 	e.setDown(false)
+	e.waitConn(t, conn.Online)
 	if b, err := os.ReadFile(e.p("hello.txt")); err != nil || string(b) != "hello, world\n" {
 		t.Errorf("read after reconnect = %q, %v", b, err)
 	}
@@ -339,5 +381,208 @@ func TestUnlistedOffline(t *testing.T) {
 	}
 	if d := time.Since(start); d > 5*time.Second {
 		t.Errorf("took %v", d)
+	}
+}
+
+func TestWriteNewFile(t *testing.T) {
+	e := mount(t, true)
+	if err := os.WriteFile(e.p("docs/new.txt"), []byte("brand new\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := os.ReadFile(e.p("docs/new.txt")); err != nil || string(b) != "brand new\n" {
+		t.Errorf("read back = %q, %v", b, err)
+	}
+	var st syscall.Stat_t
+	syscall.Stat(e.p("docs/new.txt"), &st)
+	if st.Size != 10 || st.Blocks == 0 || st.Mode&0o777 != 0o644 {
+		t.Errorf("stat = %+v", st)
+	}
+	eventually(t, "upload", e.remoteHas("docs/new.txt", "brand new\n"))
+	eventually(t, "status local", func() bool { return xattr(t, e.p("docs/new.txt")) == StatusLocal })
+}
+
+// Writing to a stub downloads it first; truncating it doesn't.
+func TestModifyStubs(t *testing.T) {
+	e := mount(t, true)
+	f, err := os.OpenFile(e.p("hello.txt"), os.O_WRONLY|os.O_APPEND, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if xattr(t, e.p("hello.txt")) != StatusCloudOnly {
+		t.Error("opening for write hydrated the file")
+	}
+	if _, err := f.WriteString("more\n"); err != nil {
+		t.Fatal(err)
+	}
+	if xattr(t, e.p("hello.txt")) != StatusPending {
+		t.Errorf("status while open = %s", xattr(t, e.p("hello.txt")))
+	}
+	f.Close()
+	eventually(t, "upload of appended file", e.remoteHas("hello.txt", "hello, world\nmore\n"))
+
+	// O_TRUNC: no download at all.
+	if err := os.WriteFile(e.p("docs/report.md"), []byte("# New report\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if n := e.r.Calls(remotetest.OpOpen, "docs/report.md"); n != 0 {
+		t.Errorf("overwriting a stub downloaded it %d times", n)
+	}
+	eventually(t, "upload of overwritten stub", e.remoteHas("docs/report.md", "# New report\n"))
+
+	// Writing in the middle of a stub keeps the rest.
+	f, _ = os.OpenFile(e.p("docs/deep/er/file.bin"), os.O_WRONLY, 0)
+	f.WriteAt([]byte("XX"), 10)
+	f.Close()
+	want := "0123456789XX" + strings.Repeat("0123456789", 100000)[12:]
+	eventually(t, "upload of patched file", e.remoteHas("docs/deep/er/file.bin", want))
+	if err := os.Truncate(e.p("docs/deep/er/file.bin"), 5); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "upload of truncated file", e.remoteHas("docs/deep/er/file.bin", "01234"))
+}
+
+func TestStructuralChanges(t *testing.T) {
+	e := mount(t, true)
+	steps := []error{
+		os.Mkdir(e.p("new"), 0o755),
+		os.WriteFile(e.p("new/a.txt"), []byte("a"), 0o644),
+		os.Rename(e.p("hello.txt"), e.p("new/hello.txt")),
+		os.Rename(e.p("docs"), e.p("new/docs")),
+		os.Remove(e.p("new/docs/report.md")),
+		os.Remove(e.p("empty")),
+		os.Mkdir(e.p("gone"), 0o755),
+		os.Remove(e.p("gone")),
+	}
+	for i, err := range steps {
+		if err != nil {
+			t.Fatalf("step %d: %v", i, err)
+		}
+	}
+	want := "./ new/ new/a.txt new/docs/ new/docs/deep/ new/docs/deep/er/ new/docs/deep/er/file.bin new/hello.txt"
+	if got := strings.Join(tree(t, e.mnt), " "); got != want {
+		t.Errorf("local tree = %s", got)
+	}
+	remoteWant := "new/ new/a.txt new/docs/ new/docs/deep/ new/docs/deep/er/ new/docs/deep/er/file.bin new/hello.txt"
+	eventually(t, "remote tree "+remoteWant, func() bool { return strings.Join(e.r.Paths(), " ") == remoteWant })
+	if c, _ := e.r.Content("new/hello.txt"); c != "hello, world\n" {
+		t.Errorf("moved stub's content = %q", c)
+	}
+	// POSIX errors.
+	for _, c := range []struct {
+		err  error
+		want syscall.Errno
+	}{
+		{os.Remove(e.p("new")), syscall.ENOTEMPTY},
+		{os.Mkdir(e.p("new"), 0o755), syscall.EEXIST},
+		{syscall.Rename(e.p("new/a.txt"), e.p("new/docs")), syscall.EISDIR}, // os.Rename checks this itself
+		{os.Mkdir(e.p(".cloudfs"), 0o755), syscall.EPERM},
+		{os.Link(e.p("new/a.txt"), e.p("new/b.txt")), syscall.EPERM},
+	} {
+		if !errors.Is(c.err, c.want) {
+			t.Errorf("err = %v, want %v", c.err, c.want)
+		}
+	}
+}
+
+// The save sequences of common editors update the file in place on the
+// remote, and their temporary files never get there.
+func TestEditorSaves(t *testing.T) {
+	e := mount(t, true)
+	p := e.p("docs/report.md")
+	os.ReadFile(p) // hydrate
+	// vim: swap file, probe file, rename to backup, write new, delete backup.
+	os.WriteFile(e.p("docs/.report.md.swp"), []byte("swap"), 0o600)
+	os.WriteFile(e.p("docs/4913"), nil, 0o644)
+	os.Remove(e.p("docs/4913"))
+	if err := os.Rename(p, p+"~"); err != nil {
+		t.Fatal(err)
+	}
+	os.WriteFile(p, []byte("# Report v2\n"), 0o644)
+	os.Remove(p + "~")
+	if xattr(t, e.p("docs/.report.md.swp")) != StatusLocalOnly {
+		t.Error("swap file not local-only")
+	}
+	os.Remove(e.p("docs/.report.md.swp"))
+	eventually(t, "vim save", e.remoteHas("docs/report.md", "# Report v2\n"))
+
+	// gedit: write a hidden temporary, rename it over the file.
+	tmp := e.p("docs/.goutputstream-Q1W2E3")
+	os.WriteFile(tmp, []byte("# Report v3\n"), 0o644)
+	if err := os.Rename(tmp, p); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "gedit save", e.remoteHas("docs/report.md", "# Report v3\n"))
+
+	if n := e.r.Calls(remotetest.OpDelete, "docs/report.md"); n != 0 {
+		t.Errorf("report.md deleted on the remote %d times", n)
+	}
+	for _, q := range e.r.Paths() {
+		if strings.Contains(q, "swp") || strings.Contains(q, "4913") || strings.Contains(q, "~") || strings.Contains(q, "goutputstream") {
+			t.Errorf("temporary file reached the remote: %s", q)
+		}
+	}
+}
+
+// R8 for writes: with the remote down, writes and structural changes work
+// at local speed; they reach the remote once it is back.
+func TestOfflineWrites(t *testing.T) {
+	e := mount(t, true)
+	os.ReadFile(e.p("docs/report.md"))
+	e.setDown(true)
+	e.waitConn(t, conn.Offline)
+	start := time.Now()
+	steps := []error{
+		os.WriteFile(e.p("offline.txt"), []byte("written offline"), 0o644),
+		os.WriteFile(e.p("docs/report.md"), []byte("edited offline"), 0o644),
+		os.Rename(e.p("hello.txt"), e.p("docs/hello.txt")),
+		os.Mkdir(e.p("docs/sub"), 0o755),
+		os.Remove(e.p("empty")),
+	}
+	for i, err := range steps {
+		if err != nil {
+			t.Fatalf("step %d: %v", i, err)
+		}
+	}
+	if d := time.Since(start); d > time.Second {
+		t.Errorf("offline changes took %v", d)
+	}
+	if b, _ := os.ReadFile(e.p("offline.txt")); string(b) != "written offline" {
+		t.Errorf("read back = %q", b)
+	}
+	if xattr(t, e.p("offline.txt")) != StatusPending {
+		t.Errorf("status = %s", xattr(t, e.p("offline.txt")))
+	}
+	time.Sleep(200 * time.Millisecond)
+	if _, ok := e.r.Content("offline.txt"); ok {
+		t.Fatal("reached the remote while it was down")
+	}
+	e.setDown(false)
+	e.waitConn(t, conn.Online)
+	eventually(t, "offline.txt uploaded", e.remoteHas("offline.txt", "written offline"))
+	eventually(t, "report.md uploaded", e.remoteHas("docs/report.md", "edited offline"))
+	eventually(t, "hello.txt moved", e.remoteHas("docs/hello.txt", "hello, world\n"))
+	eventually(t, "docs/sub created", func() bool { return e.r.HasDir("docs/sub") })
+	eventually(t, "empty removed", func() bool { return !e.r.HasDir("empty") })
+	if _, ok := e.r.Content("hello.txt"); ok {
+		t.Error("hello.txt still at its old path")
+	}
+}
+
+func TestConnectivityXattr(t *testing.T) {
+	e := mount(t, true)
+	e.waitConn(t, conn.Online)
+	buf := make([]byte, 32)
+	n, err := syscall.Getxattr(e.mnt, ConnectivityXattr, buf)
+	if err != nil || string(buf[:n]) != "online" {
+		t.Errorf("connectivity = %q, %v", buf[:n], err)
+	}
+	e.setDown(true)
+	e.waitConn(t, conn.Offline)
+	n, _ = syscall.Getxattr(e.mnt, ConnectivityXattr, buf)
+	if string(buf[:n]) != "offline" {
+		t.Errorf("connectivity = %q", buf[:n])
+	}
+	if _, err := syscall.Getxattr(e.p("hello.txt"), ConnectivityXattr, buf); !errors.Is(err, syscall.ENODATA) {
+		t.Errorf("connectivity xattr on a file: %v", err)
 	}
 }
