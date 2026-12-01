@@ -13,10 +13,10 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"cloudfs/internal/config"
-	"cloudfs/internal/daemon"
-	"cloudfs/internal/frontend/fuse"
-	"cloudfs/internal/remote"
+	"github.com/PaulTrampert/cloud-fs/internal/config"
+	"github.com/PaulTrampert/cloud-fs/internal/daemon"
+	"github.com/PaulTrampert/cloud-fs/internal/frontend/fuse"
+	"github.com/PaulTrampert/cloud-fs/internal/remote"
 )
 
 func main() {

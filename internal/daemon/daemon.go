@@ -13,13 +13,13 @@ import (
 	"syscall"
 	"time"
 
-	"cloudfs/internal/backing"
-	"cloudfs/internal/config"
-	"cloudfs/internal/frontend/fuse"
-	"cloudfs/internal/hydrate"
-	"cloudfs/internal/remote"
-	"cloudfs/internal/store"
-	"cloudfs/internal/walker"
+	"github.com/PaulTrampert/cloud-fs/internal/backing"
+	"github.com/PaulTrampert/cloud-fs/internal/config"
+	"github.com/PaulTrampert/cloud-fs/internal/frontend/fuse"
+	"github.com/PaulTrampert/cloud-fs/internal/hydrate"
+	"github.com/PaulTrampert/cloud-fs/internal/remote"
+	"github.com/PaulTrampert/cloud-fs/internal/store"
+	"github.com/PaulTrampert/cloud-fs/internal/walker"
 )
 
 // MetaRemote records which remote a DB was built from.

@@ -16,8 +16,8 @@ import (
 
 	"github.com/rclone/rclone/fs/hash"
 
-	"cloudfs/internal/remote"
-	"cloudfs/internal/store"
+	"github.com/PaulTrampert/cloud-fs/internal/remote"
+	"github.com/PaulTrampert/cloud-fs/internal/store"
 )
 
 // Op names passed to the Fault hook.

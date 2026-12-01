@@ -11,9 +11,9 @@ import (
 	"testing"
 	"time"
 
-	"cloudfs/internal/backing"
-	"cloudfs/internal/remote/remotetest"
-	"cloudfs/internal/store"
+	"github.com/PaulTrampert/cloud-fs/internal/backing"
+	"github.com/PaulTrampert/cloud-fs/internal/remote/remotetest"
+	"github.com/PaulTrampert/cloud-fs/internal/store"
 )
 
 var quiet = slog.New(slog.NewTextHandler(io.Discard, nil))

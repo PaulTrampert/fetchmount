@@ -13,9 +13,9 @@ import (
 	"os/signal"
 	"syscall"
 
-	"cloudfs/internal/config"
-	"cloudfs/internal/daemon"
-	"cloudfs/internal/remote"
+	"github.com/PaulTrampert/cloud-fs/internal/config"
+	"github.com/PaulTrampert/cloud-fs/internal/daemon"
+	"github.com/PaulTrampert/cloud-fs/internal/remote"
 )
 
 func main() {

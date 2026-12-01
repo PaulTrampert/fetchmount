@@ -1,4 +1,4 @@
-module cloudfs
+module github.com/PaulTrampert/cloud-fs
 
 go 1.27.4
 

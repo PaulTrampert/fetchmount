@@ -22,11 +22,11 @@ import (
 	"testing"
 	"time"
 
-	"cloudfs/internal/backing"
-	"cloudfs/internal/hydrate"
-	"cloudfs/internal/remote/remotetest"
-	"cloudfs/internal/store"
-	"cloudfs/internal/walker"
+	"github.com/PaulTrampert/cloud-fs/internal/backing"
+	"github.com/PaulTrampert/cloud-fs/internal/hydrate"
+	"github.com/PaulTrampert/cloud-fs/internal/remote/remotetest"
+	"github.com/PaulTrampert/cloud-fs/internal/store"
+	"github.com/PaulTrampert/cloud-fs/internal/walker"
 )
 
 type env struct {

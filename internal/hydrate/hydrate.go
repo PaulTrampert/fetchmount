@@ -16,9 +16,9 @@ import (
 
 	"github.com/rclone/rclone/fs/hash"
 
-	"cloudfs/internal/backing"
-	"cloudfs/internal/remote"
-	"cloudfs/internal/store"
+	"github.com/PaulTrampert/cloud-fs/internal/backing"
+	"github.com/PaulTrampert/cloud-fs/internal/remote"
+	"github.com/PaulTrampert/cloud-fs/internal/store"
 )
 
 // Errors returned by Ensure (wrapped).

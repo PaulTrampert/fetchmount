@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"cloudfs/internal/config"
+	"github.com/PaulTrampert/cloud-fs/internal/config"
 )
 
 func TestOpenDBChecksRemote(t *testing.T) {

@@ -15,7 +15,7 @@ import (
 	"github.com/rclone/rclone/fs/config/configfile"
 	"github.com/rclone/rclone/fs/hash"
 
-	"cloudfs/internal/store"
+	"github.com/PaulTrampert/cloud-fs/internal/store"
 )
 
 // ErrNotFound is returned when a remote path doesn't exist.

@@ -11,7 +11,7 @@ import (
 
 	"github.com/rclone/rclone/fs/hash"
 
-	"cloudfs/internal/store"
+	"github.com/PaulTrampert/cloud-fs/internal/store"
 )
 
 func TestRcloneLocal(t *testing.T) {

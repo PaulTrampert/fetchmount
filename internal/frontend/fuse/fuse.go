@@ -21,8 +21,8 @@ import (
 	"github.com/hanwen/go-fuse/v2/fs"
 	"github.com/hanwen/go-fuse/v2/fuse"
 
-	"cloudfs/internal/backing"
-	"cloudfs/internal/store"
+	"github.com/PaulTrampert/cloud-fs/internal/backing"
+	"github.com/PaulTrampert/cloud-fs/internal/store"
 )
 
 // StatusXattr exposes a node's sync state (PLAN.md §10.1).
