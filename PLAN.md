@@ -1,0 +1,480 @@
+# cloud-fs: On-Demand Sync for Linux — Design & Implementation Plan
+
+Status: **Proposal / Draft 1** · 2026-11-30
+
+---
+
+## 1. Summary
+
+`cloud-fs` makes a remote store look like a local directory. The whole directory tree appears straight away as **stubs** (placeholders), and a file's content is downloaded only when something reads it. After that, the content stays local and syncs both ways. If the network goes down, nothing the user has already downloaded becomes unavailable or slow.
+
+**Recommended approach, in one paragraph:**
+Write one **Go daemon (`cloudfsd`)** that imports **rclone as a library** for every backend (OneDrive, Google Drive, SMB, SFTP, and 70+ others). The daemon shows the user's chosen directory through a **FUSE filesystem** so it can catch the first access from *any* program, whether that's `vim`, `cat`, `xdg-open`, LibreOffice or a file manager. All metadata comes from a **local SQLite database**, so `ls`, `stat` and `readdir` never touch the network. Downloaded content lives in a **local backing store**. A **persistent outbox** queues uploads and structural changes and sends them when the remote can be reached. The daemon offers a **D-Bus API** that the CLI, a tray/notification app and the **file manager plugins** (Dolphin overlay plugin, Nautilus/Nemo/Caja Python extensions) use for status badges and conflict alerts.
+
+An alternative kernel mechanism, **fanotify pre-content events** (Linux ≥ 6.14), is designed in as a later, optional backend. The on-disk layout below is chosen so that switching to it later is possible (see §4). It depends on upstream kernel work that had not been merged as of late 2026 (§4, Option B), so it is not on the critical path.
+
+---
+
+## 2. Requirements → Design Mapping
+
+| # | Requirement | How it's met |
+|---|---|---|
+| R1 | Local directory as local target | FUSE mount on that directory. Its original (shadowed) contents are used as the backing store (§6). |
+| R2 | Remote directory as remote target | Any rclone remote path, e.g. `onedrive:Documents`, `gdrive:`, `mysmb:share/dir`, `myssh:/home/me`. |
+| R3 | First run creates a recursive tree of stubs | Background recursive listing (`ListR` where the backend supports it) writes into the metadata DB. Stubs report the real size and mtime but use no disk blocks. |
+| R4 | First access downloads the content | The first `read`/`write`/`mmap` of a stub blocks while the daemon downloads (hydrates) the file, then the call is served locally. |
+| R4a | Remote updates sync to local | rclone `ChangeNotify` (Drive changes API, OneDrive delta, …) or polling. Hydrated files are re-downloaded in the background and swapped in atomically. |
+| R5 | Writes sync to the remote | Writes go to the local copy. On `close`/`fsync` plus a debounce, an upload is queued in the persistent outbox. |
+| R6 | Only downloaded files sync content | For stubs, the sync engine updates metadata only. It never downloads content for a file that hasn't been accessed (unless the user pins it). |
+| R7 | Tree and stubs always stay in sync | Structural operations (create/mkdir/rename/delete) go both ways for every node, stub or not. |
+| R8 | An unreachable remote never blocks access to synced files | The FUSE request path never waits on the network except when hydrating a stub, and that has a timeout and fails fast when offline. All metadata is local. Writes are queued. A connectivity state machine tracks whether the remote is up (§8). |
+| R9 | Conflicts are shown in a desktop client | Conflicts are detected against a stored "base version". The daemon raises a freedesktop notification with actions, and the tray app lists unresolved conflicts (§9). |
+| N1 | Status badges in Dolphin / GNOME Files / … | Dolphin `KOverlayIconPlugin`, plus nautilus/nemo/caja-python `InfoProvider` emblems, all fed by D-Bus and xattrs (§10). |
+| N2 | Multiple backends | rclone library (§11). |
+| N3 | Works from both terminal and desktop | FUSE works at the VFS layer, so it covers every program, not just ones that go through GIO/KIO. |
+
+---
+
+## 3. Prior Art & Why Not Just Use It
+
+| Tool | What it does | Gap |
+|---|---|---|
+| `rclone mount --vfs-cache-mode full` | FUSE with on-demand caching for every rclone backend | The directory cache expires, so browsing offline doesn't work. There are no persistent stubs, no pinning or "keep local" semantics, no conflict detection (last writer wins), no status API or badges, and the cache is evicted by age/size rather than by user intent. |
+| `rclone bisync` | Two-way sync | Downloads everything. Not on-demand. |
+| `onedriver` (Go, FUSE) | On-demand OneDrive with an offline mode | OneDrive only. Closest prior art, worth studying for its offline and delta handling. |
+| `abraunegg/onedrive` | Full OneDrive sync daemon | Not on-demand. OneDrive only. |
+| Nextcloud desktop "VFS" on Linux | Suffix placeholder files (`foo.txt.nextcloud`) | The placeholder has a different name, so `vim foo.txt` doesn't work. This placeholder style is rejected. |
+
+The aim is to **reuse rclone's backends** (the hard, high-volume part) and write our own VFS, state and sync layer.
+
+---
+
+## 4. Key Decision: How Do We Catch "First Access"?
+
+This choice determines whether R4 and N3 can be met for terminal programs.
+
+### Option A: FUSE filesystem (**recommended for v1**)
+- The daemon serves every filesystem operation for the mount, so it sees `open`/`read` from any process.
+- Doesn't need root (`fusermount3`). Mature libraries (`hanwen/go-fuse/v2`). Proven by rclone and onedriver.
+- Downsides:
+  - **Daemon crash or hang means the mount fails** (`ENOTCONN`). Mitigated by systemd restart, `auto_unmount`, and keeping the data in a real directory (§6).
+  - Every I/O passes through userspace. Mitigated by large `max_read`/`max_write`, the kernel page cache (`keep_cache` for clean files), and optionally **FUSE passthrough** (Linux ≥ 6.9) for hydrated files, which currently needs `CAP_SYS_ADMIN`.
+  - **Remote changes don't trigger inotify** on FUSE. Programs that watch files with inotify won't see remote updates. The daemon calls `notify_inval_inode`/`notify_inval_entry` so the kernel's caches stay correct.
+
+### Option B: fanotify pre-content hooks (`FAN_PRE_ACCESS`, Linux ≥ 6.14) (**deferred backend, gated on upstream fixes**)
+- Built for exactly this "hierarchical storage management" use case. Stubs are real sparse files on ext4/xfs/btrfs. The kernel pauses the accessing process until the daemon fills in the range.
+- Advantages: native I/O speed, real inotify events, and no mount to break.
+- Downsides: needs `CAP_SYS_ADMIN` (a small privileged helper, or a system service plus polkit), only works on filesystems that opt in (ext4, xfs, btrfs at merge time; not tmpfs, FUSE, NFS/SMB, overlayfs), and is new with less tooling. **If the daemon dies, stubs look like files full of zeros.** Mitigation: stubs are kept at mode `000` plus an xattr until they are hydrated.
+- Distro reach: needs kernel ≥ 6.14 with `CONFIG_FANOTIFY_ACCESS_PERMISSIONS`. Rolling distros, Fedora and Ubuntu 25.04+ qualify. Debian 13 and RHEL 10 (both 6.12), Ubuntu 24.04 GA, WSL2 and older LTS releases do not.
+- **Upstream blockers (status as of LSFMM+BPF 2026, [LWN](https://lwn.net/Articles/1075829/)):**
+  - **No directory events.** Pre-content events fire only on file data access, not on lookup or `readdir`. Goldstein's directory patches are posted but stuck on deadlock problems. Without them, the whole remote tree has to be created as stub files and directories up front. FUSE (Option A) populates directories lazily from the DB.
+  - **No page-fault hook.** The hook was merged and then reverted after deadlocks (an mmap'd stub used as the write buffer for another file). The stated direction is to hydrate the whole file at `mmap()` time. This is a permanent design choice, not a gap waiting to be fixed: mmap of a large stub means a full download before `mmap()` returns.
+  - **Filesystem freeze deadlocks.** LVM snapshots, XFS scrub and suspend can deadlock with pending pre-content events. Fix not settled. This is a real risk on laptops.
+  - **Events fire on every read**, including already-hydrated ranges (planned BPF filter not yet written). **Restartable permission events** (safe daemon restart) are posted but not merged.
+- Because §6 keeps real files in the real directory, the same on-disk layout works for both A and B.
+
+### Option C: shell, `xdg-open` or `LD_PRELOAD` interception (**rejected**)
+- Misses static binaries, Flatpak sandboxes and direct syscalls, and is brittle.
+
+**Decision:** Build the FUSE frontend behind an internal `Frontend` interface (operations: hydrate-request, write-notify, rename-notify, …). The sync engine, state DB and backends don't depend on which frontend is used.
+
+---
+
+## 5. Architecture
+
+```
+ ┌──────────── user space: apps ───────────────────────────────────────────┐
+ │ vim, cat, LibreOffice, xdg-open, Dolphin, Nautilus, ...                 │
+ └──────────────┬──────────────────────────────────────────────────────────┘
+                │ syscalls on ~/Cloud/OneDrive/...
+ ┌──────────────▼──────────────┐
+ │ kernel VFS ──► FUSE         │
+ └──────────────┬──────────────┘
+                │ /dev/fuse
+ ┌──────────────▼──────────────────────────── cloudfsd (Go, one per profile)─┐
+ │  FUSE frontend ──► Node manager (per-inode state machine + locks)         │
+ │                       │            │                │                     │
+ │                 Metadata DB   Backing store    Hydrator (download pool)   │
+ │                 (SQLite WAL)  (shadowed dir)        │                     │
+ │                       │                             │                     │
+ │  Sync engine ◄── Outbox (persistent op queue) ──► Uploader pool           │
+ │      ▲  Remote watcher (ChangeNotify / poll)                              │
+ │      │  Connectivity monitor (ONLINE / DEGRADED / OFFLINE)                │
+ │      ▼                                                                    │
+ │  Remote adapter ──► rclone fs.Fs (library) ──► OneDrive/Drive/SMB/SFTP/…  │
+ │                                                                           │
+ │  D-Bus service  org.cloudfs.Daemon  (status, actions, signals)            │
+ └─────────┬───────────────────────┬──────────────────────────┬──────────────┘
+           │                       │                          │
+     cloudfs CLI          cloudfs-tray (SNI + notifications)   File manager plugins
+                                                              (Dolphin C++, nautilus/
+                                                               nemo/caja-python)
+```
+
+**Processes:**
+- `cloudfsd`: one instance per *profile* (one local↔remote pair), run as a systemd **user** service `cloudfsd@<profile>.service`.
+- `cloudfs`: CLI that talks to the daemons over D-Bus.
+- `cloudfs-tray`: one per session. Watches every profile.
+- File manager plugins: loaded inside the file manager process. They read status over D-Bus or xattrs.
+
+---
+
+## 6. On-Disk Layout
+
+```
+~/.config/cloudfs/
+    config.toml                 # profiles; remotes come from the user's rclone.conf
+~/.local/state/cloudfs/<profile>/
+    meta.db                     # SQLite (WAL): nodes, versions, outbox, conflicts
+    daemon.log
+<local target>/                 # e.g. ~/Cloud/OneDrive. FUSE is mounted ON TOP of this.
+    (underneath the mount) real directory tree mirroring the remote:
+      - hydrated files   → real files containing the content
+      - stub files       → empty files, mode 000, xattr user.cloudfs.stub=1
+      - .cloudfs/        → temporary downloads, upload staging, conflict copies
+```
+
+**Why use the shadowed directory as the backing store** (instead of `~/.cache/...`):
+- Before mounting, the daemon opens the target directory with `O_PATH` and uses `openat()` on that fd to reach the files *underneath* its own mount.
+- **If the daemon or mount is down, the user still has a normal directory containing every hydrated file**, with the same paths, readable by any tool. That's the strongest possible guarantee for R8. Stubs show as unreadable (mode 000), not as silently empty files.
+- The same layout is what the fanotify frontend (Option B) needs.
+- Cost: local names must be valid local filenames. rclone's encoding layer already handles invalid characters. Google Drive allows duplicate names in the same folder, so duplicates get suffixed names (`name (2).ext`) and the mapping is stored in the DB.
+- Fallback if that turns out awkward: a content-addressed cache under `~/.local/state`. The node manager hides which one is used.
+
+**Profile configuration.** Every setting is per *profile*, meaning per configured local↔remote instance. Two profiles that use the same backend type (for example two SMB shares) are set up independently:
+
+```toml
+[profiles.work-smb]
+local  = "~/Cloud/WorkShare"
+remote = "work-smb:projects"      # rclone remote name + path
+poll_interval = "5m"              # default 5m; ignored by change-notify backends
+
+[profiles.nas-smb]
+local  = "~/Cloud/NAS"
+remote = "nas:media"
+poll_interval = "30m"
+
+[profiles.onedrive]
+local  = "~/Cloud/OneDrive"
+remote = "onedrive:"
+# no poll_interval: OneDrive supports change notifications, so it isn't polled
+# full_reconcile_interval = "24h"  # optional safety net (§8.7); "0" disables it
+
+[profiles.gdrive]
+local  = "~/Cloud/GDrive"
+remote = "gdrive:"
+gdocs_mode = "link"               # default; native Docs/Sheets appear as .desktop links (§11.1)
+```
+
+**Edits made while the daemon is down** (the user writes straight into the unmounted directory): on startup, a reconciliation pass compares each real file's (size, mtime, inode, ctime) with the DB. Differences are treated as local edits, with normal conflict checks.
+
+---
+
+## 7. Data Model (SQLite)
+
+```sql
+nodes(
+  id            INTEGER PRIMARY KEY,   -- also the FUSE inode number
+  parent_id     INTEGER, name TEXT,    -- local name; UNIQUE(parent_id, name)
+  remote_name   TEXT,                  -- if it differs (encoding/dup-suffix)
+  remote_id     TEXT,                  -- backend object ID when available (Drive/OneDrive)
+  kind          TEXT,                  -- file | dir | symlink
+  state         TEXT,                  -- see the state machine below
+  pinned        INTEGER,               -- "always keep on this device"
+  size, mtime, mode,                   -- what we report to stat()
+  -- base version: the remote version the local content was derived from
+  base_hash, base_etag, base_size, base_mtime,
+  -- latest known remote version
+  remote_hash, remote_etag, remote_size, remote_mtime,
+  local_seq     INTEGER,               -- bumped on each local content change
+  last_access   INTEGER                -- for LRU eviction
+)
+outbox(id, node_id, op, args_json, attempts, next_attempt_at, created_at)
+       -- op: upload | mkdir | rename | delete | setmtime
+conflicts(id, node_id, kind, local_copy_path, remote_version_json, created_at, resolved_at)
+meta(key, value)                       -- change-notify page tokens, schema version, …
+```
+
+### File state machine
+
+```
+            open/read (online)                       remote changed
+   STUB ─────────────────────► HYDRATING ──ok──► CLEAN ◄────────────── (re-fetch in bg)
+    ▲  ▲                          │  fail/timeout     │ write
+    │  └──────────────────────────┘ (back to STUB,    ▼
+    │                                 EIO to caller) DIRTY ──close+debounce──► UPLOADING
+    │ evict ("free up space")                         ▲                          │ ok
+    └──────────────────────────────── CLEAN ◄─────────┼──────────────────────────┘
+                                                      │ remote changed while DIRTY/UPLOADING
+                                                      └──────────► CONFLICT
+```
+
+Directories don't need hydrating. They're always fully listed in the DB (R7).
+
+---
+
+## 8. Core Flows
+
+### 8.1 First run (R3)
+1. `cloudfs init <profile> --local ~/Cloud/OneDrive --remote onedrive:` writes the config, checks the remote is reachable, and creates the DB.
+2. The daemon mounts **straight away** and starts a background recursive listing (`ListR` on supported backends, otherwise a parallel BFS over `List`). It writes nodes to the DB in batches and creates stub files in the backing store.
+3. If something looks in a directory the walk hasn't reached yet, that directory is listed first (a priority bump), so browsing works while the first sync is still running.
+4. When it finishes, it stores the change-notify start token, or a snapshot timestamp for polling backends.
+
+### 8.2 Metadata operations (always local, R8)
+- `lookup`, `getattr`, `readdir`, `statfs` and `getxattr` are answered **only from the DB**. They never make a network call.
+- Stubs report the real `st_size` and remote mtime, with `st_blocks = 0`, so `du` shows actual local disk use.
+- `statfs` reports the remote quota if known (cached), otherwise the local filesystem's numbers.
+
+### 8.3 Hydration on first access (R4)
+- `open()` on its own does **not** hydrate. Hydration starts on the first `read`, `write` (unless the file was opened with `O_TRUNC`), `mmap`, or `copy_file_range`. That keeps `open`-and-close probes cheap.
+  - `open(O_TRUNC|O_WRONLY)` on a stub skips the download entirely: the file becomes DIRTY with empty content.
+- Hydration path: download to `.cloudfs/tmp/<id>`, check the size and hash, `fsync`, `renameat` over the stub, then mark CLEAN and record the base version. Several readers of the same stub wait on a single download.
+- **v1**: download the whole file before the first read returns. **v2**: range-based streaming (a sparse temp file plus a block bitmap). Reads wait only for the ranges they need, and the rest downloads in the background. This makes `head big.iso` fast.
+- **Offline or timeout**: if the connectivity monitor says OFFLINE, a read of a stub fails **immediately** with `EIO` (configurable: `ENETDOWN`/`EHOSTDOWN`), and a rate-limited "File not available offline" notification is shown. If ONLINE, the hydration timeout is configurable (default 30 s without progress, *not* total time). Callers never hang indefinitely.
+
+#### Protecting against unwanted hydration (important)
+File indexers and thumbnailers will otherwise download the entire tree. Defences:
+- Every FUSE request carries the caller's PID. The daemon reads `/proc/<pid>/comm` and cgroup (cached) and checks it against a **no-hydrate list** (`tracker-miner-fs-3`, `localsearch-*`, `baloo_file*`, `gnome-desktop-thumbnailer`, `ffmpegthumbnailer`, `kdeinit5`/`thumbnail.so` workers, …). Those callers get `EIO` on stubs.
+- Install drop-in configs that exclude the mount from Baloo and Tracker/LocalSearch indexing.
+- v3: serve thumbnails from backend thumbnail APIs (OneDrive and Drive provide them) by writing them to the freedesktop thumbnail cache.
+
+### 8.4 Reads of hydrated files
+- Served from the backing file. FUSE `keep_cache` is used while the file is CLEAN and unchanged. Optional passthrough mode (§4A).
+- `last_access` is updated lazily for LRU purposes.
+
+### 8.5 Local writes (R5)
+- Writes go to the backing file. The first write moves the file to DIRTY and bumps `local_seq`.
+- An upload is queued after `release` (last close) or `fsync`, plus a **debounce** (default 3 s, reset by further writes). Long-running writers that keep the file open (logs, databases) are also flushed after a maximum delay (default 60 s), using a snapshot copy.
+- **Upload procedure**: reflink or copy a snapshot into `.cloudfs/upload/` so writes can continue → check the remote's current version still equals the base version (§9) → upload via rclone (chunked and resumable where supported) → record the new base version. If the file changed during upload, it is re-queued.
+- **Editor save patterns** must be handled correctly:
+  - vim: probe file `4913`, `.swp`/`.swo`, backup `file~`, write-new-then-rename.
+  - gedit/GTK: `.goutputstream-XXXX` then rename. LibreOffice: `.~lock.file#`. Emacs: `#file#`, `.#file`.
+  - **Ignore list** (configurable globs) for files that are never uploaded: they exist only locally and are marked `local-only`.
+  - **Rename over an existing file** = a content update of the *target*. The target's `remote_id` and remote history (OneDrive/Drive versions) are kept, rather than becoming delete+create.
+
+### 8.6 Structural operations (R7)
+- `mkdir`, `create`, `rename`, `unlink`, `rmdir`, `utimens` update the DB and backing store **at once**, then add an outbox entry.
+- The outbox is ordered per path, and consecutive operations are merged (create+write+rename → a single upload; create+delete → nothing).
+- **A local delete always deletes on the remote**, whether the file is a stub or downloaded. There's no confirmation prompt. The remote's own trash/recycle bin is used where the backend has one (rclone's default for Drive and OneDrive), so recovery is possible there.
+- **Unsyncing is a separate, explicit operation, not a delete.** *Free up space on this device* (context menu) or `cloudfs free <path>` turns downloaded files back into stubs and leaves the remote untouched (§8.8).
+- Hard links: `EPERM`. Symlinks: stored as local-only by default. Optional rclone `--links`-style `.rclonelink` translation.
+- Permissions: remotes usually don't store a mode. Dirs get `0755`/files `0644` (umask-adjusted). A local `chmod` (e.g. `+x`) is kept in the DB but not synced.
+
+### 8.7 Remote changes (R4a, R7)
+- **Backends with change notifications** (Drive, OneDrive, Dropbox, Box, …): driven **only** by `fs.ChangeNotifier`, with no interval polling. As an optional safety net, a profile can set `full_reconcile_interval` (default 24h, `0` disables) to run a full listing occasionally and catch any notifications that were missed.
+- **Backends without notifications** (SMB, SFTP, WebDAV, S3, …): polled every `poll_interval`. The default is **5 minutes**, configured **per profile** (§6), so two SMB profiles can poll at different rates. Each poll diffs a recursive listing against the DB using size/mtime/hash. `cloudfs refresh <profile>` (also on the tray menu) triggers an immediate poll.
+- Notification support is detected automatically when the profile starts. A `poll_interval` set on a notification-capable remote is ignored, and a warning is logged.
+- For each changed node:
+  - STUB: update metadata (size, mtime, name, parent). Content is never downloaded.
+  - CLEAN: queue a background re-download, then swap atomically. Processes that already have it open keep the old content until they close it (the daemon keeps the old backing file around through an fd). `notify_inval_inode` invalidates the page cache.
+  - DIRTY / UPLOADING: **conflict** (§9).
+  - Remote delete: the stub is removed. A CLEAN file is removed (moved to `.cloudfs/trash` for 7 days). A DIRTY file is a delete/modify conflict.
+  - Remote rename/move (detected via `remote_id` when the backend has stable IDs): the node is moved, keeping its hydration state.
+  - Changes the daemon caused itself (our own uploads) are recognised and ignored by matching the hash or ETag.
+
+### 8.8 Eviction ("free up space") and pinning
+- `cloudfs free <path>` / context menu: CLEAN → STUB. Refused for DIRTY files and files currently open.
+- `cloudfs pin <path>`: hydrates the whole subtree and keeps it hydrated; new remote files inside it are downloaded automatically. `unpin` undoes this.
+- Optional `cache.max_size`: LRU eviction of unpinned, closed, CLEAN files.
+
+### 8.9 Connectivity and "never block" (R8)
+- Connectivity monitor: `ONLINE` / `DEGRADED` (errors or slow) / `OFFLINE`. Driven by the results of real requests, plus cheap probes (`About`/`List` on the root) with exponential backoff. It also listens to NetworkManager/systemd-networkd over D-Bus for faster detection.
+- Rules that enforce R8:
+  1. FUSE handler goroutines **never** make a network call except the hydration wait in §8.3, which has a timeout and fails fast when offline.
+  2. The DB is local. SQLite runs in WAL mode with short transactions, and the network is never called while a DB transaction is open.
+  3. Per-node locks are held only for local work. Uploads work from snapshots, so they never hold a lock that a reader or writer needs.
+  4. The outbox retries with backoff and survives restarts.
+- Tests check latency limits (e.g. p99 `stat`/`read` of a hydrated file < 5 ms) while a fault-injecting backend hangs every call.
+
+### 8.10 Crash recovery
+- Start-up order: open DB → reconcile backing store against DB (§6) → clean up `.cloudfs/tmp` → mount → resume outbox → resume remote watching from the stored token.
+- systemd user unit with `Restart=on-failure`. Mount with `auto_unmount` so a crash leaves the real directory exposed rather than a dead mount.
+
+---
+
+## 9. Conflict Handling (R9)
+
+**Detection.** Every node stores a **base version** (hash if the backend provides one, otherwise ETag, otherwise size+mtime). A conflict exists when:
+- an upload is about to run and the remote's current version ≠ base (checked just before upload; where possible, a **conditional upload** such as OneDrive `If-Match` closes the race window), or
+- a remote change arrives for a node that is DIRTY or UPLOADING, or
+- a delete/modify or modify/delete pair crosses.
+
+**Default resolution ("keep both", no data loss):**
+1. The remote version is downloaded to the original path, which becomes CLEAN.
+2. The local version is renamed to `name (conflict <hostname> 2026-11-30 1432).ext` and uploaded as a new file.
+3. A `conflicts` row is added and the `ConflictDetected` D-Bus signal is sent.
+
+Policies can be set per profile or per glob: `keep-both` (default), `prefer-local`, `prefer-remote`, `ask` (hold the upload until the user decides; the local file stays DIRTY and accessible).
+
+**Alerting:**
+- A freedesktop notification (`org.freedesktop.Notifications`) with actions: *Keep mine*, *Keep theirs*, *Keep both*, *Show files*. Clicking it opens the tray app's conflict view.
+- The tray icon turns into a warning icon while unresolved conflicts exist. The conflict list shows both versions, with *Open*, *Compare* (using a configurable diff tool such as `meld`/`kdiff3` for text) and *Resolve*.
+- CLI: `cloudfs conflicts`, `cloudfs resolve <path> --keep local|remote|both`.
+
+---
+
+## 10. Desktop Integration
+
+### 10.1 Daemon D-Bus API (`org.cloudfs.Daemon`, session bus)
+```
+Methods:  GetStatus(as paths) → a{s(su)}   # path → (state, flags)
+          Hydrate(as) · Free(as) · Pin(as, b) · Resolve(s path, s choice)
+          ListConflicts() · GetProfileInfo() · Pause(b)
+Signals:  StatusChanged(as paths)          # batched/coalesced, ≤ 10 Hz
+          ConflictDetected(s path, s kind)
+          ConnectivityChanged(s state)
+```
+Status is **also** exposed as the xattr `user.cloudfs.status` on every path (served from the DB by FUSE), so any tool can check it: `getfattr -n user.cloudfs.status file`.
+
+### 10.2 Status badges
+Badge set: *cloud-only (stub)*, *available locally*, *pinned*, *syncing*, *pending upload (offline)*, *conflict*, *error*. Use standard icon-theme names where they exist, and ship SVGs for the rest.
+
+| File manager | Mechanism | Language |
+|---|---|---|
+| **Dolphin** (KDE) | `KOverlayIconPlugin` (KF6 KIOWidgets); emits `overlaysChanged` on `StatusChanged`. Context menu via `KAbstractFileItemActionPlugin` or a simple service-menu `.desktop`. | C++/Qt6 (~300 LoC) |
+| **GNOME Files** (Nautilus) | `nautilus-python`: `InfoProvider.update_file_info` → `add_emblem`, `MenuProvider` for actions; calls `invalidate_extension_info` on change. *Verify emblem display in the target Nautilus version; it has changed between releases.* | Python |
+| **Nemo** / **Caja** | Same structure via `nemo-python` / `caja-python`. Shared code with the Nautilus extension. | Python |
+| **Thunar**, others | Generic fallback: set gvfs `metadata::emblems` per file (supported by Thunar and other GIO-based file managers). Best-effort. | via daemon |
+
+Context menu actions in every file manager: *Make available offline (pin)*, *Free up space*, *Download now*, *Resolve conflict…*, *View online* (where the backend supports links).
+
+### 10.3 Tray / notifier (`cloudfs-tray`)
+- A StatusNotifierItem (native in KDE; needs the AppIndicator extension in GNOME, so notifications must still work without it).
+- Shows per-profile status (synced / syncing N / offline / conflicts), pause/resume, recent activity, and the conflict list.
+- Implementation: Qt6 (PySide6 or C++) for good rendering on KDE and GNOME. The Go daemon has no GUI dependencies.
+
+### 10.4 Terminal experience (N3)
+- Ordinary tools work unchanged: `vim stub.txt` hydrates on the first read. `cp`, `rsync`, `grep -r` also work. A plain `grep -r` **hydrates everything it reads**, so the CLI offers `cloudfs grep`-style helpers or `--local-only` guidance.
+- `cloudfs status [path…]` (like `git status`), `cloudfs ls -l` (with a state column), `cloudfs pin|free|hydrate|conflicts|resolve|log|pause`.
+- Optional: a prompt segment and a shell completion script.
+
+---
+
+## 11. Backends via rclone
+
+- **Import rclone as a Go library**: `github.com/rclone/rclone/fs` plus `backend/all` (or a curated subset to keep the binary smaller). This gives each backend's auth, chunked/resumable uploads, rate limiting, retries and encoding.
+- **Configuration**: reuse the user's existing `~/.config/rclone/rclone.conf`. Profiles refer to remotes by name (`remote = "onedrive:Documents"`). `cloudfs init` can run `rclone config` for new remotes.
+- **Capability detection** at start-up, per remote:
+  | Capability | Used for | Fallback |
+  |---|---|---|
+  | `ChangeNotify` | push remote updates | polling |
+  | `ListR` | fast first walk | parallel BFS |
+  | Hashes (`fs.Hashes()`) | base version / verification | ETag via `fs.IDer`/`MimeTyper`, then size+mtime |
+  | Stable object IDs (`fs.IDer`) | rename detection, conditional ops | path-based (rename = delete+create) |
+  | Server-side move | cheap renames | copy+delete |
+  | Trash | safe deletes | `.cloudfs/trash` locally only |
+- **Backend notes**:
+  - *Google Drive native documents* (Docs, Sheets, Slides, Drawings, Forms, …): handled as **link files** by default, like Google's own desktop client (§11.1).
+  - *OneDrive / SharePoint*: case-insensitive. Creating `foo` when `Foo` exists returns `EEXIST`. Path/character limits are handled by rclone encoding.
+  - *SMB / SFTP*: no change notifications, so use polling. Hashes on SFTP need `md5sum`/`sha1sum` on the server; otherwise use size+mtime. **Use rclone's `sftp` backend instead of sshfs.**
+
+### 11.1 Google Drive native documents
+
+Google-native files have no downloadable bytes; they only exist in Google's web apps. Google's own Drive client (on Windows) shows them as small `.gdoc`/`.gsheet` link files. cloud-fs does the same, but uses the freedesktop **`.desktop` link** format, so `xdg-open` and every Linux file manager can open them.
+
+- **Naming:** `<title>.gdoc.desktop`, `<title>.gsheet.desktop`, `<title>.gslides.desktop`, `<title>.gdraw.desktop`, `<title>.gform.desktop` (other types: `.glink.desktop`). The inner extension shows the document kind and avoids clashes with real `.desktop` files. File managers show the `Name=` field, so the display name is just the title.
+- **Contents:** generated by the daemon from metadata it already has, so it needs **no network** and the file always counts as downloaded and available offline:
+  ```ini
+  [Desktop Entry]
+  Type=Link
+  Name=Quarterly Plan
+  URL=https://docs.google.com/document/d/<id>/edit
+  Icon=x-office-document          # x-office-spreadsheet / -presentation / …
+  X-CloudFS-RemoteId=<id>
+  ```
+  `cat` shows the URL. `xdg-open` or a double-click opens it in the browser.
+- **Size and stat:** the real size of the generated file, so there's none of rclone's "unknown size" problem. Mode is `0444`.
+- **Writes:** read-only. Opening one for writing fails with `EACCES`, so these links are never uploaded over a Google Doc.
+- **Structural operations follow the normal rules (§8.6):** renaming the link renames the document on Drive (the suffix is removed from the new title). Moving it moves the document. **Deleting it moves the document to Drive's trash.** A remote rename or move regenerates the file.
+- **Status badge:** a distinct "online-only document" emblem (§10.2).
+- **Copies:** copying a link file *into* another mounted folder creates an ordinary `.desktop` file there; it doesn't duplicate the Google Doc. Copying one *out of* the mount gives a working browser shortcut.
+- **To check in an early spike:** GNOME Files may refuse to launch `.desktop` files it considers untrusted. The daemon may need to set gvfs `metadata::trusted` or report the exec bit on these files. Confirm how both Nautilus and Dolphin behave before M4.
+- **Per-profile option** (only for Drive profiles):
+  ```toml
+  gdocs_mode = "link"            # default | "export" | "skip"
+  gdocs_export_formats = "docx,xlsx,pptx,svg"   # used only when gdocs_mode = "export"
+  ```
+  With `export`, cloud-fs shows read-only office-format snapshots that download on first access like any other stub. Saving over one is refused, so the user has to save it as a new file. With `skip`, native documents are hidden.
+
+- **Alternative** if Go isn't wanted: run `rclone rcd` as a sidecar and call its HTTP RC API from Rust or Python. That's workable, but adds a process boundary, loses typed capability access, and makes streaming range reads clumsier.
+
+---
+
+## 12. Technology Stack
+
+| Component | Choice | Notes |
+|---|---|---|
+| Daemon | **Go** | Same language as rclone; good concurrency fit |
+| FUSE | `github.com/hanwen/go-fuse/v2` (`fs` package) | Supports invalidation notifications; check passthrough support |
+| DB | SQLite (`modernc.org/sqlite`, pure Go) in WAL mode | Single file, crash-safe |
+| IPC | D-Bus via `github.com/godbus/dbus/v5` | Standard on Linux desktops |
+| CLI | Go (`cobra`), same module | |
+| Tray | Qt6 (PySide6 for v1) | |
+| Dolphin plugin | C++ / KF6 | Packaged separately |
+| Nautilus/Nemo/Caja | Python extensions, shared core | |
+| Packaging | systemd user units; AUR PKGBUILD first (Arch), then deb/rpm; Flatpak not suitable for the daemon (FUSE + host paths) | |
+
+---
+
+## 13. Testing Strategy
+
+- **Unit**: state machine transitions, outbox merging, conflict detection matrix, ignore-glob matching.
+- **Integration (no cloud needed)**: rclone `local` and `memory` backends as the remote, plus a **fault-injection `fs.Fs` wrapper** (latency, hangs, errors, partitions, out-of-band remote mutation) for testing offline and conflict behaviour.
+- **POSIX conformance**: `pjdfstest` and a subset of `xfstests generic/` against the mount. Known exclusions (hard links, ownership) are documented.
+- **Real-world application scripts**: vim, neovim, nano, emacs, gedit, Kate, LibreOffice saves; `git clone` into the mount; `rsync`; `tar x`; large file copy; mmap readers.
+- **Latency SLO tests for R8**: with a hung backend, check the p99 for metadata ops and hydrated-file I/O.
+- **Backend smoke tests** (manual or nightly) against real OneDrive, Google Drive, an SMB container (Samba) and an SFTP container.
+- **Crash tests**: kill -9 the daemon during hydration, upload and rename, then restart and verify no loss or duplication.
+
+---
+
+## 14. Roadmap
+
+| Milestone | Scope | Exit criteria |
+|---|---|---|
+| **M0: Read-only prototype** | Config, DB, first-walk stubs, FUSE metadata from DB, whole-file hydration on read, `local` + `sftp` backends | `vim`/`cat`/`xdg-open` on a stub opens the real content; `ls -R` works with the network unplugged |
+| **M1: Writes & offline** | Writes, debounce, outbox, structural ops, editor save patterns, ignore list, connectivity monitor, crash recovery, shadowed-dir backing store | Edit offline → reconnect → changes appear on the remote; kill -9 safety tests pass |
+| **M2: Remote changes & conflicts** | ChangeNotify + polling, re-download of CLEAN files, conflict detection and keep-both, D-Bus API, notifications, `cloudfs` CLI | Concurrent edit on two machines raises a notification and loses no data |
+| **M3: Desktop integration** | Tray app, Dolphin overlay plugin, Nautilus/Nemo/Caja extensions, context menu actions, indexer protection | Badges update live in Dolphin and GNOME Files |
+| **M4: Space management & cloud hardening** | Pin/free, LRU limit, OneDrive + Google Drive specifics (native-doc `.desktop` links §11.1, case-insensitivity), conditional uploads | Daily-driver quality on OneDrive and Google Drive |
+| **M5: Performance & alternative frontend** | Range-based streaming hydration, FUSE passthrough, backend thumbnails; **fanotify HSM frontend** (privileged helper) only if the upstream gate in §15.8 is met, otherwise deferred | `head` of a 10 GB stub returns in < 1 s; native-speed I/O on hydrated files |
+
+---
+
+## 15. Risks & Open Questions
+
+1. **The FUSE mount is a single point of failure.** Mitigated by the shadowed-dir backing store, `auto_unmount` and systemd restart. Still needs care with programs holding fds across a restart (they get `ENOTCONN`).
+2. **Unwanted hydration** by indexers, thumbnailers, `grep -r`, backup tools. The process deny-list is a heuristic. *Should hydration by unknown background processes ask for confirmation above a size threshold?*
+3. **Accuracy of change detection** on backends without hashes or change feeds (SMB): mtime granularity and clock skew can hide changes. *Decided:* poll every 5 min by default, configurable per profile; backends with change notifications are not polled (§8.7).
+4. **Nautilus emblem support** changes between GNOME releases. Check against the current version early (M0 spike).
+5. **Google Drive quirks.** *Decided:* native documents appear as read-only `.desktop` link files by default, with export/skip as per-profile options (§11.1). Still open: duplicate names (handled with suffixes, §6) and Drive shortcuts (follow them like rclone does by default, or show them as links?). Also need to check that GNOME Files and Dolphin will launch `.desktop` files from inside the mount.
+6. **Delete propagation.** *Decided:* a local delete always deletes on the remote (using the remote's trash where it has one). Unsyncing is only the explicit "free up space" action, from the context menu or the CLI (§8.6, §8.8).
+7. **Multiple profiles** sharing one tray, and nested or overlapping mounts (refuse at `init`).
+8. **fanotify HSM maturity.** *Decided:* the fanotify frontend is gated on **upstream features, not a kernel version**. Do not start it until (a) directory pre-content events are merged and (b) the filesystem-freeze deadlock has a merged fix. Restartable permission events and an `mmap()`-time event are strongly wanted too. Re-check the state of fanotify each kernel cycle (LWN, linux-fsdevel). Once those land, a spike checks: the filesystem list, mmap behaviour, suspend/resume under load, the privilege model, and whether pre-content marks are usable in user namespaces (mount/sb watches were added in 6.16, but pre-content marks were not confirmed). Blockers as of 2026 are listed in §4, Option B.
+
+---
+
+## 16. Proposed Repository Layout
+
+```
+cloud-fs/
+  cmd/cloudfsd/            # daemon entrypoint
+  cmd/cloudfs/             # CLI
+  internal/frontend/fuse/  # FUSE frontend (go-fuse)
+  internal/frontend/fanotify/   # (M5+, gated: §15.8)
+  internal/node/           # node manager, state machine, locks
+  internal/store/          # SQLite schema, migrations, queries
+  internal/backing/        # shadowed-dir backing store, reconcile
+  internal/sync/           # outbox, uploader, hydrator, remote watcher, conflicts
+  internal/remote/         # rclone adapter, capability detection, fault-injection wrapper
+  internal/conn/           # connectivity monitor
+  internal/dbus/           # D-Bus service
+  desktop/tray/            # PySide6 tray app
+  desktop/dolphin/         # C++ KOverlayIconPlugin (CMake)
+  desktop/nautilus/        # nautilus/nemo/caja python extensions
+  packaging/systemd/       # cloudfsd@.service
+  packaging/arch/          # PKGBUILD
+  test/integration/ test/apps/ test/posix/
+  docs/
+```
