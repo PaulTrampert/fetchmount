@@ -409,3 +409,77 @@ func TestOpenWriterKeepsDirty(t *testing.T) {
 	}
 	e.m.CloseWriter(ctx, id, false)
 }
+
+// Changes made in the local directory while the daemon was down are
+// picked up at the next start (PLAN.md §6).
+func TestRecoverPicksUpOfflineEdits(t *testing.T) {
+	e := wsetup(t)
+	ctx := context.Background()
+	e.hydrate(t, "a.txt", "hello")
+	e.clearOps(t)
+	// The daemon is down; the user works in the plain directory.
+	time.Sleep(10 * time.Millisecond) // a different mtime
+	os.WriteFile(filepath.Join(e.root, "a.txt"), []byte("edited directly"), 0o644)
+	os.Chmod(filepath.Join(e.root, "d/b.txt"), 0o644)
+	os.WriteFile(filepath.Join(e.root, "d/b.txt"), []byte("filled a stub"), 0o644)
+	os.Mkdir(filepath.Join(e.root, "nd"), 0o755)
+	os.WriteFile(filepath.Join(e.root, "nd/x.txt"), []byte("x"), 0o644)
+	os.WriteFile(filepath.Join(e.root, "new.txt"), []byte("new"), 0o644)
+	os.WriteFile(filepath.Join(e.root, ".new.txt.swp"), []byte("swap"), 0o600)
+	e.back.MakeStub("stale") // a stub whose node is gone
+
+	m2 := New(e.db, e.back, quiet)
+	m2.SetWriteOptions(e.m.wo)
+	if err := m2.Recover(ctx); err != nil {
+		t.Fatal(err)
+	}
+	want := "upload a.txt, mkdir nd, upload new.txt, upload d/b.txt, upload nd/x.txt" // breadth-first
+	if got := e.ops(t); got != want {
+		t.Errorf("ops =\n %s\nwant\n %s", got, want)
+	}
+	if n := e.node(t, "a.txt"); n.State != store.StateDirty || n.Size != 15 {
+		t.Errorf("a.txt = %+v", n)
+	}
+	if n := e.node(t, "d/b.txt"); n.State != store.StateDirty {
+		t.Errorf("b.txt = %+v", n)
+	}
+	if n := e.node(t, "nd"); !n.IsDir() || n.OnRemote || !n.Listed {
+		t.Errorf("nd = %+v", n)
+	}
+	if n := e.node(t, ".new.txt.swp"); !n.LocalOnly {
+		t.Errorf("swap file = %+v", n)
+	}
+	if _, err := e.back.Stat("stale"); !errors.Is(err, os.ErrNotExist) {
+		t.Error("stale stub left")
+	}
+	// A second start finds nothing new.
+	if err := m2.Recover(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.ops(t); got != want {
+		t.Errorf("ops after second recover = %s", got)
+	}
+}
+
+// A dirty file whose upload never got queued (crash between the write and
+// the release) gets one at the next start.
+func TestRecoverQueuesLostUploads(t *testing.T) {
+	e := wsetup(t)
+	ctx := context.Background()
+	e.hydrate(t, "a.txt", "hello")
+	e.db.Update(ctx, func(tx *store.Tx) error { return tx.MarkDirty(e.id(t, "a.txt")) })
+	e.clearOps(t)
+	if err := e.m.Recover(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.ops(t); got != "upload a.txt" {
+		t.Errorf("ops = %s", got)
+	}
+	// A clean file untouched since: nothing.
+	e.clearOps(t)
+	e.hydrate(t, "d/b.txt", "bee")
+	e.m.Recover(ctx)
+	if got := e.ops(t); got != "upload a.txt" {
+		t.Errorf("ops = %s", got)
+	}
+}

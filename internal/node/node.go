@@ -17,6 +17,7 @@ import (
 	"log/slog"
 	"os"
 	"path"
+	"sort"
 	"sync"
 	"time"
 
@@ -137,9 +138,13 @@ func (m *Manager) replay(ctx context.Context) error {
 	return m.db.SetMeta(ctx, metaJournal, "")
 }
 
-// Recover brings the backing store in line with the DB at start-up
-// (§8.10): it replays an interrupted operation, removes temporary files,
-// and reconciles every listed directory.
+// Recover brings the DB and the local directory in line at start-up
+// (§6, §8.10): it replays an interrupted operation, removes temporary
+// files, and reconciles every directory. Changes made in the directory
+// while the daemon was down are picked up as local edits: changed files
+// become dirty, new files and directories are added, and uploads are
+// queued for them. (Files deleted while the daemon was down come back as
+// stubs: a missing file can't be told apart from one never created.)
 func (m *Manager) Recover(ctx context.Context) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -153,7 +158,7 @@ func (m *Manager) Recover(ctx context.Context) error {
 	for len(queue) > 0 {
 		id := queue[0]
 		queue = queue[1:]
-		dirs, err := m.reconcileDir(ctx, id)
+		dirs, err := m.reconcileDir(ctx, id, true)
 		if err != nil {
 			return err
 		}
@@ -168,14 +173,18 @@ func (m *Manager) Recover(ctx context.Context) error {
 func (m *Manager) Materialize(ctx context.Context, dir int64) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	_, err := m.reconcileDir(ctx, dir)
+	_, err := m.reconcileDir(ctx, dir, false)
+	if err == nil {
+		m.notify()
+	}
 	return err
 }
 
 // reconcileDir makes the backing store agree with the DB for the direct
-// children of dir, and returns the child directories. Called with m.mu
-// held.
-func (m *Manager) reconcileDir(ctx context.Context, dir int64) ([]int64, error) {
+// children of dir, and returns the child directories. With adopt, entries
+// in the local directory that the DB doesn't know are added to it as new
+// local files. Called with m.mu held.
+func (m *Manager) reconcileDir(ctx context.Context, dir int64, adopt bool) ([]int64, error) {
 	rel, err := m.db.LocalPath(ctx, dir)
 	if err != nil {
 		return nil, err
@@ -208,7 +217,91 @@ func (m *Manager) reconcileDir(ctx context.Context, dir int64) ([]int64, error) 
 			return nil, err
 		}
 	}
+	if !adopt {
+		return dirs, nil
+	}
+	known := make(map[string]bool, len(kids))
+	for _, k := range kids {
+		known[k.Name] = true
+	}
+	names, err := m.back.ReadDir(rel)
+	if err != nil {
+		return nil, err
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		if known[name] {
+			continue
+		}
+		id, err := m.adopt(ctx, dir, rel, name)
+		if err != nil {
+			return nil, err
+		}
+		if id != 0 {
+			dirs = append(dirs, id)
+		}
+	}
 	return dirs, nil
+}
+
+// adopt adds an entry found in the local directory, but not in the DB, as
+// a new local file or directory, and queues it for the remote. It returns
+// the new node's ID if it is a directory (whose content is adopted next).
+func (m *Manager) adopt(ctx context.Context, dir int64, dirRel, name string) (int64, error) {
+	rel := path.Join(dirRel, name)
+	log := m.log.With("path", rel)
+	st, err := m.back.Stat(rel)
+	if err != nil {
+		return 0, err
+	}
+	if dir == store.RootID && name == store.ReservedName {
+		return 0, nil
+	}
+	isDir := backing.IsDir(st)
+	if !isDir && !backing.IsRegular(st) {
+		log.Warn("not syncing: only regular files and directories are supported")
+		return 0, nil
+	}
+	if !isDir && backing.IsStub(st) {
+		// A stub of ours whose node is gone (deleted while the daemon was
+		// down, or a crash before the journal): nothing to keep.
+		log.Info("removing a stale stub")
+		return 0, m.back.Unlink(rel)
+	}
+	var id int64
+	err = m.db.Update(ctx, func(tx *store.Tx) error {
+		nn := store.NewNode{Parent: dir, Name: name, Mode: st.Mode & 0o7777, MTime: time.Unix(0, st.Mtim.Nano())}
+		if isDir {
+			nn.Kind, nn.State = store.KindDir, store.StateClean
+		} else {
+			nn.Kind, nn.State, nn.Size = store.KindFile, store.StateDirty, st.Size
+			if m.wo.Ignore.Match(name) {
+				nn.State, nn.LocalOnly = store.StateClean, true
+			}
+		}
+		if id, err = tx.Insert(nn); err != nil {
+			return err
+		}
+		if nn.LocalOnly {
+			return nil
+		}
+		if !isDir {
+			return m.enqueueUpload(tx, id, 0)
+		}
+		p, err := tx.RemotePath(id)
+		if err != nil {
+			return err
+		}
+		return tx.Enqueue(store.Op{Kind: store.OpMkdir, NodeID: id, Path: p})
+	})
+	if err != nil {
+		return 0, err
+	}
+	log.Info("found a new local entry; it will be uploaded", "dir", isDir)
+	if isDir {
+		return id, nil
+	}
+	return 0, nil
 }
 
 // reconcileFile checks one file's backing entry (st is nil if missing).
@@ -234,16 +327,45 @@ func (m *Manager) reconcileFile(ctx context.Context, k *store.Node, rel string, 
 	case !backing.IsRegular(st):
 		log.Error("expected a regular file in the local directory; skipping it")
 		return nil
-	case k.State == store.StateStub:
-		if !backing.IsStub(st) {
-			log.Warn("stub has content in the local directory; leaving it alone")
-		}
+	case k.State == store.StateStub && backing.IsStub(st):
 		return nil
+	case k.State == store.StateStub:
+		log.Info("stub was given content while the daemon was down; uploading it")
+		return m.edited(ctx, k, st)
 	case backing.IsStub(st) && !k.LocalOnly:
 		log.Warn("local content missing; reverting to stub")
 		return m.db.MarkStub(ctx, k.ID)
+	case k.LocalOnly:
+		return nil
+	case k.State == store.StateDirty:
+		// Make sure its upload is queued (a crash may have come between
+		// the write and the queueing).
+		has, err := m.db.HasUpload(ctx, k.ID)
+		if err != nil || has {
+			return err
+		}
+		return m.edited(ctx, k, st)
+	case k.LocalSig == "":
+		return m.db.Update(ctx, func(tx *store.Tx) error { return tx.SetSig(k.ID, backing.Sig(st)) })
+	case k.LocalSig != backing.Sig(st):
+		log.Info("file was changed while the daemon was down; uploading it")
+		return m.edited(ctx, k, st)
 	}
 	return nil
+}
+
+// edited records that file k (backing attributes st) changed locally and
+// queues its upload.
+func (m *Manager) edited(ctx context.Context, k *store.Node, st *unix.Stat_t) error {
+	return m.db.Update(ctx, func(tx *store.Tx) error {
+		if err := tx.MarkDirty(k.ID); err != nil {
+			return err
+		}
+		if err := tx.SetSize(k.ID, st.Size, time.Unix(0, st.Mtim.Nano())); err != nil {
+			return err
+		}
+		return m.enqueueUpload(tx, k.ID, 0)
+	})
 }
 
 // CreateTemp creates a temporary file for downloading node id.
