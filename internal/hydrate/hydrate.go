@@ -13,12 +13,12 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"os"
 	"sync"
 	"time"
 
 	"github.com/rclone/rclone/fs/hash"
 
-	"github.com/PaulTrampert/cloud-fs/internal/backing"
 	"github.com/PaulTrampert/cloud-fs/internal/conn"
 	"github.com/PaulTrampert/cloud-fs/internal/remote"
 	"github.com/PaulTrampert/cloud-fs/internal/store"
@@ -31,11 +31,21 @@ var (
 	ErrNotFile  = errors.New("hydrate: not a regular file")
 )
 
+// Committer stores downloaded content (the node manager).
+type Committer interface {
+	// CreateTemp creates a file to download node id into.
+	CreateTemp(id int64) (*os.File, string, error)
+	// Discard removes a temporary file.
+	Discard(f *os.File, rel string)
+	// CommitHydration puts the downloaded file in place of the stub.
+	CommitHydration(ctx context.Context, id int64, f *os.File, rel string, v store.Version) error
+}
+
 // Hydrator turns stubs into local files.
 type Hydrator struct {
 	db      *store.DB
 	r       remote.Remote
-	back    *backing.Dir
+	back    Committer
 	timeout time.Duration // without progress
 	log     *slog.Logger
 
@@ -57,26 +67,8 @@ type call struct {
 
 // New returns a hydrator. timeout is the longest a download may go without
 // receiving any data.
-func New(db *store.DB, r remote.Remote, back *backing.Dir, timeout time.Duration, log *slog.Logger) *Hydrator {
+func New(db *store.DB, r remote.Remote, back Committer, timeout time.Duration, log *slog.Logger) *Hydrator {
 	return &Hydrator{db: db, r: r, back: back, timeout: timeout, log: log, inflight: map[int64]*call{}}
-}
-
-// Reconcile fixes up the DB after a restart: files recorded as hydrated whose
-// content is missing become stubs again.
-func (h *Hydrator) Reconcile(ctx context.Context) error {
-	ids, err := h.db.FilesInState(ctx, store.StateClean)
-	if err != nil {
-		return err
-	}
-	for _, id := range ids {
-		if !h.back.Exists(id) {
-			h.log.Warn("hydrated content missing; reverting to stub", "node", id)
-			if err := h.db.MarkStub(ctx, id); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
 }
 
 // Ensure makes sure node id's content is local, downloading it if needed.
@@ -90,7 +82,7 @@ func (h *Hydrator) Ensure(ctx context.Context, id int64) error {
 	if n.Kind != store.KindFile {
 		return ErrNotFile
 	}
-	if n.State != store.StateStub && h.back.Exists(id) {
+	if n.State != store.StateStub {
 		return nil
 	}
 	var connChanged <-chan struct{}
@@ -208,14 +200,14 @@ func (h *Hydrator) download(ctx context.Context, cancel context.CancelCauseFunc,
 	defer rc.Close()
 	wd.Reset(h.timeout)
 
-	tmp, err := h.back.CreateTemp(n.ID)
+	tmp, tmpRel, err := h.back.CreateTemp(n.ID)
 	if err != nil {
 		return err
 	}
 	committed := false
 	defer func() {
 		if !committed {
-			h.back.Discard(tmp)
+			h.back.Discard(tmp, tmpRel)
 		}
 	}()
 
@@ -260,15 +252,8 @@ func (h *Hydrator) download(ctx context.Context, cancel context.CancelCauseFunc,
 			return fmt.Errorf("%w: hash %s, remote says %s", ErrMismatch, v.Hash, want)
 		}
 	}
-	if err := h.back.Commit(tmp, n.ID); err != nil {
-		return err
-	}
 	committed = true
-	if err := h.db.MarkHydrated(context.WithoutCancel(ctx), n.ID, v); err != nil {
-		h.back.Remove(n.ID)
-		return err
-	}
-	return nil
+	return h.back.CommitHydration(context.WithoutCancel(ctx), n.ID, tmp, tmpRel, v)
 }
 
 // report tells the connectivity monitor how a request went.

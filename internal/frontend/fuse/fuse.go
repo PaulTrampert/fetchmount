@@ -21,8 +21,8 @@ import (
 	"github.com/hanwen/go-fuse/v2/fs"
 	"github.com/hanwen/go-fuse/v2/fuse"
 
-	"github.com/PaulTrampert/cloud-fs/internal/backing"
 	"github.com/PaulTrampert/cloud-fs/internal/conn"
+	nodemgr "github.com/PaulTrampert/cloud-fs/internal/node"
 	"github.com/PaulTrampert/cloud-fs/internal/store"
 )
 
@@ -55,7 +55,7 @@ type Options struct {
 	DB       *store.DB
 	Lister   Lister
 	Hydrator Hydrator
-	Backing  *backing.Dir
+	Nodes    *nodemgr.Manager
 	// Conn, if set, is the connectivity monitor: while it says offline,
 	// lookups don't wait for unlisted directories.
 	Conn *conn.Monitor
@@ -283,7 +283,7 @@ func (n *node) file(ctx context.Context, h *handle) (*os.File, syscall.Errno) {
 		}
 		return nil, errno(err)
 	}
-	f, err := n.fsys.opts.Backing.OpenFile(n.id)
+	f, err := n.fsys.opts.Nodes.OpenContent(ctx, n.id, os.O_RDONLY)
 	if err != nil {
 		n.fsys.opts.Log.Error("opening hydrated content", "node", n.id, "err", err)
 		return nil, syscall.EIO
@@ -380,7 +380,7 @@ func (n *node) Listxattr(ctx context.Context, dest []byte) (uint32, syscall.Errn
 // Statfs implements fs.NodeStatfser: the local filesystem's numbers (§8.2).
 func (n *node) Statfs(ctx context.Context, out *fuse.StatfsOut) syscall.Errno {
 	var st syscall.Statfs_t
-	if err := syscall.Statfs(n.fsys.opts.Backing.Root(), &st); err != nil {
+	if err := n.fsys.opts.Nodes.Backing().Statfs(&st); err != nil {
 		return fs.ToErrno(err)
 	}
 	out.FromStatfsT(&st)

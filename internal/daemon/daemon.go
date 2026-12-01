@@ -18,6 +18,7 @@ import (
 	"github.com/PaulTrampert/cloud-fs/internal/conn"
 	"github.com/PaulTrampert/cloud-fs/internal/frontend/fuse"
 	"github.com/PaulTrampert/cloud-fs/internal/hydrate"
+	"github.com/PaulTrampert/cloud-fs/internal/node"
 	"github.com/PaulTrampert/cloud-fs/internal/remote"
 	"github.com/PaulTrampert/cloud-fs/internal/store"
 	"github.com/PaulTrampert/cloud-fs/internal/walker"
@@ -68,7 +69,8 @@ func OpenDB(ctx context.Context, stateDir string, p *config.Profile) (*store.DB,
 }
 
 // Run serves the profile until ctx is cancelled.
-// Start-up order follows §8.10: DB → reconcile → mount → walk.
+// Start-up order follows §8.10: DB → reconcile the local directory (it
+// holds the content, underneath the mount) → mount → walk.
 func Run(ctx context.Context, o Options) error {
 	p, log := o.Profile, o.Log
 	db, err := OpenDB(ctx, o.StateDir, p)
@@ -77,27 +79,35 @@ func Run(ctx context.Context, o Options) error {
 	}
 	defer db.Close()
 
-	back, err := backing.Open(filepath.Join(o.StateDir, "cache"))
+	if err := prepareMountpoint(p.Local, log); err != nil {
+		return err
+	}
+	back, err := backing.Open(p.Local)
 	if err != nil {
 		return err
+	}
+	defer back.Close()
+	nodes := node.New(db, back, log)
+	if err := nodes.Recover(ctx); err != nil {
+		return fmt.Errorf("recover: %w", err)
+	}
+	// M0 kept content in a cache under the state directory; it has been
+	// reconciled away (those files are stubs again).
+	if err := os.RemoveAll(filepath.Join(o.StateDir, "cache")); err != nil {
+		log.Warn("removing the old content cache", "err", err)
 	}
 	r := o.Remote
 	if r == nil {
 		r = remote.NewLazy(p.Remote)
 	}
 	mon := newMonitor(r, p, log)
-	h := hydrate.New(db, r, back, p.HydrateTimeout.Duration, log)
+	h := hydrate.New(db, r, nodes, p.HydrateTimeout.Duration, log)
 	h.Conn = mon
-	if err := h.Reconcile(ctx); err != nil {
-		return fmt.Errorf("reconcile: %w", err)
-	}
 
-	if err := prepareMountpoint(p.Local, log); err != nil {
-		return err
-	}
 	w := walker.New(db, r, p.WalkWorkers, log)
+	w.OnListed = nodes.Materialize
 	f, err := fuse.Mount(p.Local, fuse.Options{
-		DB: db, Lister: w, Hydrator: h, Backing: back, Conn: mon, Log: log,
+		DB: db, Lister: w, Hydrator: h, Nodes: nodes, Conn: mon, Log: log,
 		FsName: "cloudfs:" + p.Name, Debug: o.FuseDebug,
 	})
 	if err != nil {

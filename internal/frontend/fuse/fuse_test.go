@@ -24,6 +24,7 @@ import (
 
 	"github.com/PaulTrampert/cloud-fs/internal/backing"
 	"github.com/PaulTrampert/cloud-fs/internal/hydrate"
+	nodemgr "github.com/PaulTrampert/cloud-fs/internal/node"
 	"github.com/PaulTrampert/cloud-fs/internal/remote/remotetest"
 	"github.com/PaulTrampert/cloud-fs/internal/store"
 	"github.com/PaulTrampert/cloud-fs/internal/walker"
@@ -78,11 +79,13 @@ func mount(t *testing.T, walk bool) *env {
 	e.db = db
 	ctx, cancel := context.WithCancel(context.Background())
 	db.EnsureRoot(ctx, time.Unix(1700000000, 0))
-	back, err := backing.Open(filepath.Join(dir, "cache"))
+	back, err := backing.Open(e.mnt)
 	if err != nil {
 		t.Fatal(err)
 	}
+	nodes := nodemgr.New(db, back, log)
 	e.w = walker.New(db, e.r, 4, log)
+	e.w.OnListed = nodes.Materialize
 	e.w.Backoff = func(int) time.Duration { return 10 * time.Millisecond }
 	if walk {
 		e.w.Start(ctx)
@@ -92,9 +95,9 @@ func mount(t *testing.T, walk bool) *env {
 			t.Fatal("walk timed out")
 		}
 	}
-	h := hydrate.New(db, e.r, back, 300*time.Millisecond, log)
+	h := hydrate.New(db, e.r, nodes, 300*time.Millisecond, log)
 	f, err := Mount(e.mnt, Options{
-		DB: db, Lister: e.w, Hydrator: h, Backing: back, Log: log,
+		DB: db, Lister: e.w, Hydrator: h, Nodes: nodes, Log: log,
 		ListWait: 2 * time.Second, FsName: "cloudfs:test",
 	})
 	if err != nil {
@@ -105,6 +108,7 @@ func mount(t *testing.T, walk bool) *env {
 			t.Errorf("unmount: %v", err)
 		}
 		cancel()
+		back.Close()
 		db.Close()
 	})
 	return e

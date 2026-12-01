@@ -32,6 +32,9 @@ type Walker struct {
 	// Retry policy for background listings that fail.
 	MaxAttempts int
 	Backoff     func(attempt int) time.Duration
+	// OnListed, if set, is called after each directory's listing is in the
+	// DB (the node manager creates the new stubs in the local directory).
+	OnListed func(ctx context.Context, dir int64) error
 
 	mu       sync.Mutex
 	cond     *sync.Cond
@@ -309,6 +312,11 @@ func (w *Walker) listDir(ctx context.Context, id int64) error {
 	}
 	if err := w.db.ApplyListing(ctx, id, entries); err != nil {
 		return err
+	}
+	if w.OnListed != nil {
+		if err := w.OnListed(ctx, id); err != nil {
+			return err
+		}
 	}
 	kids, err := w.db.Children(ctx, id)
 	if err != nil {
