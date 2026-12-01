@@ -30,13 +30,21 @@ const (
 // as HYDRATING live only in memory, so a crash can't leave them behind.
 type State string
 
-// Persisted states. M1 adds dirty/uploading, M2 conflict.
+// Persisted states. M2 adds conflict.
 const (
 	// StateStub: metadata only, content not downloaded.
 	StateStub State = "stub"
-	// StateClean: content downloaded and equal to the base version.
+	// StateClean: content local and equal to the base version (or, for a
+	// local-only file, nothing to sync).
 	StateClean State = "clean"
+	// StateDirty: content local and changed since the base version; an
+	// upload is queued in the outbox.
+	StateDirty State = "dirty"
 )
+
+// ReservedName is the backing store's own directory at the root of the
+// local target. A remote entry with this name at the root is not shown.
+const ReservedName = ".cloudfs"
 
 // ErrNotFound is returned when a node doesn't exist.
 var ErrNotFound = errors.New("store: node not found")
@@ -68,6 +76,16 @@ type Node struct {
 	LastAccess time.Time
 	// Listed is true for a directory once its full listing is in the DB.
 	Listed bool
+	// OnRemote is true when a remote object exists (or is about to, through
+	// an already-running outbox op) at the node's remote path.
+	OnRemote bool
+	// LocalOnly marks a file whose name matches the ignore list: it lives
+	// only in the local directory and is never synced.
+	LocalOnly bool
+	// LocalSig identifies the backing file as it was when last known to be
+	// in sync (see backing.Sig). A different file at start-up means it was
+	// edited while the daemon was down.
+	LocalSig string
 }
 
 // IsDir reports whether the node is a directory.
@@ -144,6 +162,25 @@ var migrations = []string{
 	   UNIQUE(parent_id, name)
 	 );
 	 CREATE INDEX nodes_unlisted ON nodes(id) WHERE kind = 'dir' AND listed = 0;`,
+	// 2: writes (M1): node flags and the outbox.
+	`ALTER TABLE nodes ADD COLUMN on_remote INTEGER NOT NULL DEFAULT 1;
+	 ALTER TABLE nodes ADD COLUMN local_only INTEGER NOT NULL DEFAULT 0;
+	 ALTER TABLE nodes ADD COLUMN local_sig TEXT;
+	 CREATE INDEX nodes_state ON nodes(state) WHERE state != 'stub';
+	 CREATE TABLE outbox(
+	   id          INTEGER PRIMARY KEY,
+	   op          TEXT NOT NULL CHECK(op IN ('upload','mkdir','move','delete','rmdir')),
+	   node_id     INTEGER,             -- upload/mkdir: the node (no FK: it may be gone)
+	   path        TEXT NOT NULL,       -- remote path, captured when queued
+	   path2       TEXT NOT NULL DEFAULT '', -- move: destination
+	   is_dir      INTEGER NOT NULL DEFAULT 0,
+	   running     INTEGER NOT NULL DEFAULT 0,
+	   attempts    INTEGER NOT NULL DEFAULT 0,
+	   not_before  INTEGER NOT NULL DEFAULT 0,
+	   last_error  TEXT NOT NULL DEFAULT '',
+	   created_at  INTEGER NOT NULL
+	 );
+	 CREATE INDEX outbox_node ON outbox(node_id);`,
 }
 
 func (d *DB) migrate(ctx context.Context) error {
@@ -187,7 +224,7 @@ const nodeCols = `id, coalesce(parent_id, 0), name, coalesce(remote_name, ''), c
 	kind, state, pinned, size, mtime, mode,
 	coalesce(base_hash, ''), coalesce(base_etag, ''), coalesce(base_size, 0), coalesce(base_mtime, 0),
 	coalesce(remote_hash, ''), coalesce(remote_etag, ''), coalesce(remote_size, 0), coalesce(remote_mtime, 0),
-	local_seq, last_access, listed`
+	local_seq, last_access, listed, on_remote, local_only, coalesce(local_sig, '')`
 
 type scanner interface{ Scan(...any) error }
 
@@ -198,7 +235,7 @@ func scanNode(s scanner) (*Node, error) {
 		&n.Kind, &n.State, &n.Pinned, &n.Size, &mtime, &n.Mode,
 		&n.Base.Hash, &n.Base.ETag, &n.Base.Size, &bmtime,
 		&n.Remote.Hash, &n.Remote.ETag, &n.Remote.Size, &rmtime,
-		&n.LocalSeq, &access, &n.Listed)
+		&n.LocalSeq, &access, &n.Listed, &n.OnRemote, &n.LocalOnly, &n.LocalSig)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -210,20 +247,37 @@ func scanNode(s scanner) (*Node, error) {
 	return &n, nil
 }
 
+// querier is what *sql.DB and *sql.Tx have in common.
+type querier interface {
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}
+
 // Get returns the node with the given ID.
-func (d *DB) Get(ctx context.Context, id int64) (*Node, error) {
-	return scanNode(d.db.QueryRowContext(ctx, `SELECT `+nodeCols+` FROM nodes WHERE id = ?`, id))
+func (d *DB) Get(ctx context.Context, id int64) (*Node, error) { return get(ctx, d.db, id) }
+
+func get(ctx context.Context, q querier, id int64) (*Node, error) {
+	return scanNode(q.QueryRowContext(ctx, `SELECT `+nodeCols+` FROM nodes WHERE id = ?`, id))
 }
 
 // Lookup returns the child of parent called name.
 func (d *DB) Lookup(ctx context.Context, parent int64, name string) (*Node, error) {
-	return scanNode(d.db.QueryRowContext(ctx,
+	return lookup(ctx, d.db, parent, name)
+}
+
+func lookup(ctx context.Context, q querier, parent int64, name string) (*Node, error) {
+	return scanNode(q.QueryRowContext(ctx,
 		`SELECT `+nodeCols+` FROM nodes WHERE parent_id = ? AND name = ?`, parent, name))
 }
 
 // Children returns parent's children, ordered by name.
 func (d *DB) Children(ctx context.Context, parent int64) ([]*Node, error) {
-	rows, err := d.db.QueryContext(ctx,
+	return children(ctx, d.db, parent)
+}
+
+func children(ctx context.Context, q querier, parent int64) ([]*Node, error) {
+	rows, err := q.QueryContext(ctx,
 		`SELECT `+nodeCols+` FROM nodes WHERE parent_id = ? ORDER BY name`, parent)
 	if err != nil {
 		return nil, err
@@ -243,11 +297,25 @@ func (d *DB) Children(ctx context.Context, parent int64) ([]*Node, error) {
 // RemotePath returns the node's path relative to the remote root, using
 // remote names where they differ from local names. The root is "".
 func (d *DB) RemotePath(ctx context.Context, id int64) (string, error) {
-	rows, err := d.db.QueryContext(ctx, `
+	return nodePath(ctx, d.db, id, true)
+}
+
+// LocalPath returns the node's path relative to the local target, using
+// local names. The root is "".
+func (d *DB) LocalPath(ctx context.Context, id int64) (string, error) {
+	return nodePath(ctx, d.db, id, false)
+}
+
+func nodePath(ctx context.Context, q querier, id int64, remote bool) (string, error) {
+	col, ncol := "name", "n.name"
+	if remote {
+		col, ncol = "coalesce(remote_name, name)", "coalesce(n.remote_name, n.name)"
+	}
+	rows, err := q.QueryContext(ctx, `
 		WITH RECURSIVE up(id, parent_id, rname, depth) AS (
-		  SELECT id, parent_id, coalesce(remote_name, name), 0 FROM nodes WHERE id = ?
+		  SELECT id, parent_id, `+col+`, 0 FROM nodes WHERE id = ?
 		  UNION ALL
-		  SELECT n.id, n.parent_id, coalesce(n.remote_name, n.name), up.depth + 1
+		  SELECT n.id, n.parent_id, `+ncol+`, up.depth + 1
 		  FROM nodes n JOIN up ON n.id = up.parent_id
 		)
 		SELECT rname FROM up WHERE id != ? ORDER BY depth DESC`, id, RootID)
@@ -271,7 +339,7 @@ func (d *DB) RemotePath(ctx context.Context, id int64) (string, error) {
 		return "", err
 	}
 	if !found && id != RootID {
-		if _, err := d.Get(ctx, id); err != nil {
+		if _, err := get(ctx, q, id); err != nil {
 			return "", err
 		}
 	}
@@ -282,7 +350,8 @@ func (d *DB) RemotePath(ctx context.Context, id int64) (string, error) {
 // transaction: new entries are inserted as stubs, existing entries get their
 // remote metadata refreshed (stat fields too, for stubs), and dir is marked
 // listed. Entries that disappeared are left alone; remote deletes are handled
-// by the sync engine (M2).
+// by the sync engine (M2). An entry called ReservedName at the root is
+// skipped.
 func (d *DB) ApplyListing(ctx context.Context, dir int64, entries []Entry) error {
 	tx, err := d.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -319,6 +388,9 @@ func (d *DB) ApplyListing(ctx context.Context, dir int64, entries []Entry) error
 	}
 	defer ins.Close()
 	for _, e := range entries {
+		if dir == RootID && e.Name == ReservedName {
+			continue
+		}
 		state, mode := StateStub, DefaultFileMode
 		if e.Kind == KindDir {
 			state, mode = StateClean, DefaultDirMode
@@ -371,13 +443,13 @@ func (d *DB) MarkHydrated(ctx context.Context, id int64, base Version) error {
 
 // MarkStub turns a file back into a stub (used when local content is lost).
 func (d *DB) MarkStub(ctx context.Context, id int64) error {
-	_, err := d.db.ExecContext(ctx, `UPDATE nodes SET state = 'stub' WHERE id = ? AND kind = 'file'`, id)
+	_, err := d.db.ExecContext(ctx, `UPDATE nodes SET state = 'stub', local_sig = NULL WHERE id = ? AND kind = 'file'`, id)
 	return err
 }
 
 // FilesInState returns the IDs of all files in the given state.
 func (d *DB) FilesInState(ctx context.Context, s State) ([]int64, error) {
-	rows, err := d.db.QueryContext(ctx, `SELECT id FROM nodes WHERE kind = 'file' AND state = ?`, s)
+	rows, err := d.db.QueryContext(ctx, `SELECT id FROM nodes WHERE kind = 'file' AND state = ? ORDER BY id`, s)
 	if err != nil {
 		return nil, err
 	}
@@ -427,7 +499,11 @@ func (d *DB) GetMeta(ctx context.Context, key string) (string, error) {
 
 // SetMeta stores a value in the meta table.
 func (d *DB) SetMeta(ctx context.Context, key, value string) error {
-	_, err := d.db.ExecContext(ctx,
+	return setMeta(ctx, d.db, key, value)
+}
+
+func setMeta(ctx context.Context, q querier, key, value string) error {
+	_, err := q.ExecContext(ctx,
 		`INSERT INTO meta(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
 		key, value)
 	return err

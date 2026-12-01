@@ -1,0 +1,205 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"time"
+)
+
+// OpKind is the kind of an outbox operation (PLAN.md §7, §8.6).
+type OpKind string
+
+// Outbox operations. Paths are remote paths captured when the op is
+// queued; ops run strictly in order, so replaying them on the remote
+// reproduces the local sequence of changes.
+const (
+	// OpUpload sends the node's current content to Path.
+	OpUpload OpKind = "upload"
+	// OpMkdir creates directory Path.
+	OpMkdir OpKind = "mkdir"
+	// OpMove renames Path to Path2 (IsDir says which kind).
+	OpMove OpKind = "move"
+	// OpDelete deletes file Path.
+	OpDelete OpKind = "delete"
+	// OpRmdir removes the empty directory Path.
+	OpRmdir OpKind = "rmdir"
+)
+
+// Op is one row of the outbox.
+type Op struct {
+	ID        int64
+	Kind      OpKind
+	NodeID    int64 // upload and mkdir
+	Path      string
+	Path2     string // move destination
+	IsDir     bool
+	Running   bool
+	Attempts  int
+	NotBefore time.Time
+	LastError string
+	Created   time.Time
+}
+
+const opCols = `id, op, coalesce(node_id, 0), path, path2, is_dir, running, attempts, not_before, last_error, created_at`
+
+func scanOp(s scanner) (*Op, error) {
+	var o Op
+	var nb, created int64
+	err := s.Scan(&o.ID, &o.Kind, &o.NodeID, &o.Path, &o.Path2, &o.IsDir, &o.Running, &o.Attempts, &nb, &o.LastError, &created)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	o.NotBefore, o.Created = timeFromDB(nb), timeFromDB(created)
+	return &o, nil
+}
+
+// touching is a WHERE clause for ops whose path or destination is ?1, an
+// ancestor of it, or below it (?1 is bound three times: :p).
+const touching = `(path = :p OR (path2 != '' AND path2 = :p)
+	OR substr(:p, 1, length(path) + 1) = path || '/'
+	OR (path2 != '' AND substr(:p, 1, length(path2) + 1) = path2 || '/')
+	OR substr(path, 1, length(:p) + 1) = :p || '/'
+	OR (path2 != '' AND substr(path2, 1, length(:p) + 1) = :p || '/'))`
+
+// Enqueue appends op to the outbox, merging it with what is already queued
+// where that's safe:
+//
+//   - an upload right behind a pending upload of the same node and path is
+//     folded into it (its delay is extended, for the debounce);
+//   - an upload (mkdir) of path P cancels a pending delete (rmdir) of P if
+//     nothing queued after that delete touches P: delete-then-create is a
+//     content update, which keeps the remote file's identity and history.
+//     The node then exists on the remote, and a mkdir needs no op at all.
+func (t *Tx) Enqueue(op Op) error {
+	if op.Kind == OpUpload {
+		last, err := scanOp(t.tx.QueryRowContext(t.ctx, `SELECT `+opCols+` FROM outbox ORDER BY id DESC LIMIT 1`))
+		if err != nil && !errors.Is(err, ErrNotFound) {
+			return err
+		}
+		if last != nil && last.Kind == OpUpload && !last.Running && last.NodeID == op.NodeID && last.Path == op.Path {
+			if op.NotBefore.After(last.NotBefore) {
+				_, err = t.tx.ExecContext(t.ctx, `UPDATE outbox SET not_before = ? WHERE id = ?`, timeToDB(op.NotBefore), last.ID)
+			}
+			return err
+		}
+	}
+	if op.Kind == OpUpload || op.Kind == OpMkdir {
+		undo := OpDelete
+		if op.Kind == OpMkdir {
+			undo = OpRmdir
+		}
+		prev, err := scanOp(t.tx.QueryRowContext(t.ctx, `SELECT `+opCols+` FROM outbox WHERE `+touching+`
+			ORDER BY id DESC LIMIT 1`, sql.Named("p", op.Path)))
+		if err != nil && !errors.Is(err, ErrNotFound) {
+			return err
+		}
+		if prev != nil && prev.Kind == undo && !prev.Running && prev.Path == op.Path {
+			if _, err := t.tx.ExecContext(t.ctx, `DELETE FROM outbox WHERE id = ?`, prev.ID); err != nil {
+				return err
+			}
+			if op.NodeID != 0 {
+				if err := t.SetOnRemote(op.NodeID, true); err != nil {
+					return err
+				}
+			}
+			if op.Kind == OpMkdir {
+				return nil
+			}
+		}
+	}
+	var node any
+	if op.NodeID != 0 {
+		node = op.NodeID
+	}
+	_, err := t.tx.ExecContext(t.ctx, `
+		INSERT INTO outbox(op, node_id, path, path2, is_dir, not_before, created_at) VALUES(?, ?, ?, ?, ?, ?, ?)`,
+		op.Kind, node, op.Path, op.Path2, op.IsDir, timeToDB(op.NotBefore), time.Now().UnixNano())
+	return err
+}
+
+// DropPending removes the node's queued uploads and mkdirs that haven't
+// started. Used when a node that never reached the remote is deleted or
+// renamed before its ops run.
+func (t *Tx) DropPending(nodeID int64) error {
+	_, err := t.tx.ExecContext(t.ctx, `DELETE FROM outbox WHERE node_id = ? AND running = 0 AND op IN ('upload', 'mkdir')`, nodeID)
+	return err
+}
+
+// HasRunning reports whether an op for the node is running right now.
+func (t *Tx) HasRunning(nodeID int64) (bool, error) {
+	var n int
+	err := t.tx.QueryRowContext(t.ctx, `SELECT count(*) FROM outbox WHERE node_id = ? AND running = 1`, nodeID).Scan(&n)
+	return n > 0, err
+}
+
+// FinishOp removes a completed op.
+func (t *Tx) FinishOp(id int64) error {
+	_, err := t.tx.ExecContext(t.ctx, `DELETE FROM outbox WHERE id = ?`, id)
+	return err
+}
+
+// NextOp returns the op at the head of the outbox, or ErrNotFound.
+func (d *DB) NextOp(ctx context.Context) (*Op, error) {
+	return scanOp(d.db.QueryRowContext(ctx, `SELECT `+opCols+` FROM outbox ORDER BY id LIMIT 1`))
+}
+
+// ClaimOp marks an op as running, so it isn't merged with or dropped.
+func (d *DB) ClaimOp(ctx context.Context, id int64) error {
+	res, err := d.db.ExecContext(ctx, `UPDATE outbox SET running = 1 WHERE id = ?`, id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// FinishOp removes a completed op.
+func (d *DB) FinishOp(ctx context.Context, id int64) error {
+	_, err := d.db.ExecContext(ctx, `DELETE FROM outbox WHERE id = ?`, id)
+	return err
+}
+
+// RetryOp records a failed attempt; the op runs again after notBefore.
+func (d *DB) RetryOp(ctx context.Context, id int64, attempts int, notBefore time.Time, lastErr string) error {
+	_, err := d.db.ExecContext(ctx, `UPDATE outbox SET running = 0, attempts = ?, not_before = ?, last_error = ? WHERE id = ?`,
+		attempts, timeToDB(notBefore), lastErr, id)
+	return err
+}
+
+// ResetRunning marks every op as not running (at start-up: whatever was
+// running when the daemon stopped runs again).
+func (d *DB) ResetRunning(ctx context.Context) error {
+	_, err := d.db.ExecContext(ctx, `UPDATE outbox SET running = 0 WHERE running = 1`)
+	return err
+}
+
+// Outbox returns every queued op, in order.
+func (d *DB) Outbox(ctx context.Context) ([]*Op, error) {
+	rows, err := d.db.QueryContext(ctx, `SELECT `+opCols+` FROM outbox ORDER BY id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []*Op
+	for rows.Next() {
+		o, err := scanOp(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, o)
+	}
+	return out, rows.Err()
+}
+
+// HasUpload reports whether an upload for the node is queued or running.
+func (d *DB) HasUpload(ctx context.Context, nodeID int64) (bool, error) {
+	var n int
+	err := d.db.QueryRowContext(ctx, `SELECT count(*) FROM outbox WHERE node_id = ? AND op = 'upload'`, nodeID).Scan(&n)
+	return n > 0, err
+}
