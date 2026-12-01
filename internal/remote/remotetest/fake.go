@@ -74,6 +74,13 @@ func (f *Fake) AddDir(p string) {
 	}
 }
 
+// SetFault replaces the fault hook safely while operations may be running.
+func (f *Fake) SetFault(h func(ctx context.Context, op, p string) error) {
+	f.mu.Lock()
+	f.Fault = h
+	f.mu.Unlock()
+}
+
 // Calls returns how many times op was called on p.
 func (f *Fake) Calls(op, p string) int {
 	f.mu.Lock()

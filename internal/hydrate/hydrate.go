@@ -41,6 +41,7 @@ type Hydrator struct {
 }
 
 type call struct {
+	ctx     context.Context // the download's context
 	done    chan struct{}
 	err     error
 	waiters int
@@ -90,7 +91,7 @@ func (h *Hydrator) Ensure(ctx context.Context, id int64) error {
 	c, ok := h.inflight[id]
 	if !ok {
 		dctx, cancel := context.WithCancelCause(context.WithoutCancel(ctx))
-		c = &call{done: make(chan struct{}), cancel: func() { cancel(context.Canceled) }}
+		c = &call{ctx: dctx, done: make(chan struct{}), cancel: func() { cancel(context.Canceled) }}
 		h.inflight[id] = c
 		go func() {
 			err := h.download(dctx, cancel, n)
@@ -107,8 +108,25 @@ func (h *Hydrator) Ensure(ctx context.Context, id int64) error {
 	c.waiters++
 	h.mu.Unlock()
 
+	// Waiters leave as soon as the download is stalled, even if the backend
+	// call it is stuck in ignores cancellation (rclone's sftp stat does).
+	// Until that call returns, further reads of this file fail at once.
+	var stalled <-chan struct{}
+	if c.ctx != nil {
+		stalled = c.ctx.Done()
+	}
 	select {
 	case <-c.done:
+		return c.err
+	case <-stalled:
+		if cause := context.Cause(c.ctx); errors.Is(cause, ErrStalled) {
+			h.mu.Lock()
+			c.waiters--
+			h.mu.Unlock()
+			return cause
+		}
+		// Finished normally (cancel(nil) after download): use its result.
+		<-c.done
 		return c.err
 	case <-ctx.Done():
 		h.mu.Lock()

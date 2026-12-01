@@ -171,10 +171,10 @@ func TestStallTimesOut(t *testing.T) {
 	e.noTemps(t)
 
 	// A hung open is a stall too.
-	e.r.Fault = func(ctx context.Context, op, p string) error {
+	e.r.SetFault(func(ctx context.Context, op, p string) error {
 		<-ctx.Done()
 		return ctx.Err()
-	}
+	})
 	if err := e.h.Ensure(ctx, e.id(t, "a.txt")); !errors.Is(err, ErrStalled) {
 		t.Errorf("hung open: err = %v", err)
 	}
@@ -284,5 +284,47 @@ func TestReconcile(t *testing.T) {
 	nb, _ := e.db.Get(ctx, b)
 	if na.State != store.StateClean || nb.State != store.StateStub {
 		t.Errorf("states = %s, %s", na.State, nb.State)
+	}
+}
+
+// A backend call that ignores cancellation must not hold readers past the
+// timeout; while it is stuck, further reads of the file fail at once.
+func TestStallWithUncancellableBackend(t *testing.T) {
+	e := setup(t, 100*time.Millisecond)
+	ctx := context.Background()
+	release := make(chan struct{})
+	e.r.Fault = func(ctx context.Context, op, p string) error {
+		if op == remotetest.OpOpen {
+			<-release // ignores ctx
+		}
+		return nil
+	}
+	id := e.id(t, "a.txt")
+	start := time.Now()
+	if err := e.h.Ensure(ctx, id); !errors.Is(err, ErrStalled) {
+		t.Fatalf("err = %v", err)
+	}
+	if d := time.Since(start); d > time.Second {
+		t.Errorf("first read took %v", d)
+	}
+	start = time.Now()
+	if err := e.h.Ensure(ctx, id); !errors.Is(err, ErrStalled) {
+		t.Fatalf("second err = %v", err)
+	}
+	if d := time.Since(start); d > 50*time.Millisecond {
+		t.Errorf("second read took %v; want immediate failure", d)
+	}
+	close(release)
+	// Once the stuck call returns, a new attempt works.
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		err := e.h.Ensure(ctx, id)
+		if err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("no recovery: %v", err)
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }
