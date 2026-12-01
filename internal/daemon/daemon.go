@@ -1,0 +1,172 @@
+// Package daemon wires one profile's components together (PLAN.md §5, §8.10).
+package daemon
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"syscall"
+	"time"
+
+	"cloudfs/internal/backing"
+	"cloudfs/internal/config"
+	"cloudfs/internal/frontend/fuse"
+	"cloudfs/internal/hydrate"
+	"cloudfs/internal/remote"
+	"cloudfs/internal/store"
+	"cloudfs/internal/walker"
+)
+
+// MetaRemote records which remote a DB was built from.
+const MetaRemote = "remote"
+
+// Options configures a daemon run.
+type Options struct {
+	Profile   *config.Profile
+	StateDir  string
+	Log       *slog.Logger
+	FuseDebug bool
+	// Remote overrides the rclone remote (tests).
+	Remote remote.Remote
+}
+
+// OpenDB opens the profile's metadata DB, creating it (with its root node)
+// if needed, and checks it belongs to the profile's remote.
+func OpenDB(ctx context.Context, stateDir string, p *config.Profile) (*store.DB, error) {
+	if err := os.MkdirAll(stateDir, 0o700); err != nil {
+		return nil, err
+	}
+	db, err := store.Open(filepath.Join(stateDir, "meta.db"))
+	if err != nil {
+		return nil, err
+	}
+	fail := func(err error) (*store.DB, error) { db.Close(); return nil, err }
+	if err := db.EnsureRoot(ctx, time.Now()); err != nil {
+		return fail(err)
+	}
+	got, err := db.GetMeta(ctx, MetaRemote)
+	if err != nil {
+		return fail(err)
+	}
+	switch got {
+	case "":
+		if err := db.SetMeta(ctx, MetaRemote, p.Remote); err != nil {
+			return fail(err)
+		}
+	case p.Remote:
+	default:
+		return fail(fmt.Errorf("state in %s belongs to remote %q, but profile %q now says %q; "+
+			"move that directory away to start afresh", stateDir, got, p.Name, p.Remote))
+	}
+	return db, nil
+}
+
+// Run serves the profile until ctx is cancelled.
+// Start-up order follows §8.10: DB → reconcile → mount → walk.
+func Run(ctx context.Context, o Options) error {
+	p, log := o.Profile, o.Log
+	db, err := OpenDB(ctx, o.StateDir, p)
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+
+	back, err := backing.Open(filepath.Join(o.StateDir, "cache"))
+	if err != nil {
+		return err
+	}
+	r := o.Remote
+	if r == nil {
+		r = remote.NewLazy(p.Remote)
+	}
+	h := hydrate.New(db, r, back, p.HydrateTimeout.Duration, log)
+	if err := h.Reconcile(ctx); err != nil {
+		return fmt.Errorf("reconcile: %w", err)
+	}
+
+	if err := prepareMountpoint(p.Local, log); err != nil {
+		return err
+	}
+	w := walker.New(db, r, p.WalkWorkers, log)
+	f, err := fuse.Mount(p.Local, fuse.Options{
+		DB: db, Lister: w, Hydrator: h, Backing: back, Log: log,
+		FsName: "cloudfs:" + p.Name, Debug: o.FuseDebug,
+	})
+	if err != nil {
+		return fmt.Errorf("mount %s: %w", p.Local, err)
+	}
+	log.Info("mounted", "local", p.Local, "remote", p.Remote)
+	notifySystemd("READY=1\nSTATUS=mounted " + p.Local)
+
+	wctx, stopWalk := context.WithCancel(ctx)
+	defer stopWalk()
+	if err := w.Start(wctx); err != nil {
+		f.Unmount()
+		return err
+	}
+
+	unmounted := make(chan struct{})
+	go func() { f.Wait(); close(unmounted) }()
+	select {
+	case <-ctx.Done():
+	case <-unmounted:
+		log.Warn("filesystem unmounted externally")
+		return nil
+	}
+
+	notifySystemd("STOPPING=1")
+	stopWalk()
+	for i := 0; ; i++ {
+		err := f.Unmount()
+		if err == nil {
+			break
+		}
+		if i == 20 {
+			log.Warn("mount busy; detaching lazily", "err", err)
+			exec.Command("fusermount3", "-u", "-z", p.Local).Run()
+			break
+		}
+		time.Sleep(250 * time.Millisecond)
+	}
+	log.Info("unmounted", "local", p.Local)
+	return nil
+}
+
+// prepareMountpoint creates the mount directory and clears a dead mount
+// left behind by a crashed daemon (ENOTCONN).
+func prepareMountpoint(dir string, log *slog.Logger) error {
+	_, err := os.Stat(dir)
+	if errors.Is(err, syscall.ENOTCONN) {
+		log.Warn("clearing stale mount", "local", dir)
+		if out, err := exec.Command("fusermount3", "-u", "-z", dir).CombinedOutput(); err != nil {
+			return fmt.Errorf("clearing stale mount on %s: %v: %s", dir, err, out)
+		}
+		_, err = os.Stat(dir)
+	}
+	if errors.Is(err, os.ErrNotExist) {
+		return os.MkdirAll(dir, 0o755)
+	}
+	return err
+}
+
+// notifySystemd sends an sd_notify message if running under Type=notify.
+func notifySystemd(state string) {
+	addr := os.Getenv("NOTIFY_SOCKET")
+	if addr == "" {
+		return
+	}
+	if addr[0] == '@' {
+		addr = "\x00" + addr[1:]
+	}
+	c, err := net.DialUnix("unixgram", nil, &net.UnixAddr{Name: addr, Net: "unixgram"})
+	if err != nil {
+		return
+	}
+	defer c.Close()
+	c.Write([]byte(state))
+}
