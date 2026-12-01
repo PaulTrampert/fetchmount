@@ -450,3 +450,27 @@ func TestStallReported(t *testing.T) {
 	}
 	waitState(t, e.h.Conn, conn.Offline)
 }
+
+// A download that hangs (without failing) asks the monitor for a probe
+// after SlowAfter, so the read fails long before the hydrate timeout.
+func TestHangKicksProbe(t *testing.T) {
+	e := setup(t, 10*time.Second)
+	var up atomic.Bool
+	up.Store(true)
+	e.h.Conn = monitor(t, &up)
+	e.h.SlowAfter = 50 * time.Millisecond
+	waitState(t, e.h.Conn, conn.Online)
+	up.Store(false)
+	e.r.SetFault(func(ctx context.Context, op, p string) error {
+		<-ctx.Done()
+		return ctx.Err()
+	})
+	start := time.Now()
+	err := e.h.Ensure(context.Background(), e.id(t, "a.txt"))
+	if !errors.Is(err, conn.ErrOffline) {
+		t.Errorf("err = %v", err)
+	}
+	if d := time.Since(start); d > time.Second {
+		t.Errorf("hung read took %v", d)
+	}
+}

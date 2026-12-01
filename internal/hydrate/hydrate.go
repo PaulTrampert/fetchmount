@@ -52,6 +52,9 @@ type Hydrator struct {
 	// Conn, if set, is told the outcome of every download and is asked
 	// before starting one.
 	Conn *conn.Monitor
+	// SlowAfter: a download that gets no data for this long asks Conn for
+	// a probe, so a hung connection is noticed well before the timeout.
+	SlowAfter time.Duration
 
 	mu       sync.Mutex
 	inflight map[int64]*call
@@ -189,8 +192,11 @@ func (h *Hydrator) download(ctx context.Context, cancel context.CancelCauseFunc,
 		h.report(ErrStalled)
 	})
 	defer wd.Stop()
+	slow := h.slowTimer()
+	defer slow.Stop()
 
 	rc, entry, err := h.r.Open(ctx, p)
+	slow.Reset(h.slowAfter())
 	if err != nil {
 		if ctx.Err() == nil && !errors.Is(err, remote.ErrNotFound) {
 			h.report(err)
@@ -221,7 +227,10 @@ func (h *Hydrator) download(ctx context.Context, cancel context.CancelCauseFunc,
 		}
 		w = io.MultiWriter(tmp, hasher)
 	}
-	pr := &progressReader{ctx: ctx, r: rc, onProgress: func() { wd.Reset(h.timeout) }}
+	pr := &progressReader{ctx: ctx, r: rc, onProgress: func() {
+		wd.Reset(h.timeout)
+		slow.Reset(h.slowAfter())
+	}}
 	size, err := io.Copy(w, pr)
 	if err != nil {
 		if ctx.Err() == nil && pr.err != nil {
@@ -254,6 +263,22 @@ func (h *Hydrator) download(ctx context.Context, cancel context.CancelCauseFunc,
 	}
 	committed = true
 	return h.back.CommitHydration(context.WithoutCancel(ctx), n.ID, tmp, tmpRel, v)
+}
+
+func (h *Hydrator) slowAfter() time.Duration {
+	if h.SlowAfter > 0 {
+		return h.SlowAfter
+	}
+	return 2 * time.Second
+}
+
+// slowTimer kicks the connectivity monitor when a download goes quiet.
+func (h *Hydrator) slowTimer() *time.Timer {
+	return time.AfterFunc(h.slowAfter(), func() {
+		if h.Conn != nil {
+			h.Conn.Kick()
+		}
+	})
 }
 
 // report tells the connectivity monitor how a request went.

@@ -26,6 +26,10 @@ import (
 // ErrStalled is returned for an op that made no progress for Timeout.
 var ErrStalled = errors.New("outbox: remote operation made no progress")
 
+// slowAfter is how long a remote call may go without progress before the
+// connectivity monitor is asked to probe.
+const slowAfter = 2 * time.Second
+
 // Worker runs the outbox.
 type Worker struct {
 	db    *store.DB
@@ -243,8 +247,21 @@ func (w *Worker) call(ctx context.Context, fn func(ctx context.Context, progress
 	defer cancel(nil)
 	wd := time.AfterFunc(w.Timeout, func() { cancel(ErrStalled) })
 	defer wd.Stop()
+	// A call that goes quiet asks for a probe, so a hung connection is
+	// noticed long before the timeout.
+	slow := time.AfterFunc(slowAfter, func() {
+		if w.conn != nil {
+			w.conn.Kick()
+		}
+	})
+	defer slow.Stop()
 	done := make(chan error, 1)
-	go func() { done <- fn(ctx, func() { wd.Reset(w.Timeout) }) }()
+	go func() {
+		done <- fn(ctx, func() {
+			wd.Reset(w.Timeout)
+			slow.Reset(slowAfter)
+		})
+	}()
 	select {
 	case err := <-done:
 		if cause := context.Cause(ctx); err != nil && errors.Is(cause, ErrStalled) {
