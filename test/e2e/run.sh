@@ -1,5 +1,5 @@
 #!/bin/bash
-# M0 + M1 end-to-end test (PLAN.md §14 exit criteria) in VirtualBox VMs.
+# M0 + M1 + M2 end-to-end test (PLAN.md §14 exit criteria) in VirtualBox VMs.
 # Usage (from the repo root): make e2e    — or, after `make build test-fuse`:
 #   test/e2e/run.sh
 # Results: test/e2e/artifacts/{e2e.log,daemon.log}
@@ -13,6 +13,7 @@ CLIENT_IP=192.168.77.11
 
 vagrant up server client || exit 1
 vagrant rsync client > /dev/null || exit 1
+vagrant rsync server > /dev/null || exit 1
 
 # Fresh test data on the server (the tests change it).
 vagrant ssh server -c 'sudo bash -s' < provision/fixture.sh 2> /dev/null || exit 1
@@ -40,6 +41,11 @@ phase() {
   vagrant ssh client -c "/e2e/scenario.sh $1" 2> /dev/null | tee -a artifacts/e2e.log
   [ "${PIPESTATUS[0]}" = 0 ] || failed+=("$1")
 }
+# The second machine (M2), on the server VM: peer.sh.
+peer() {
+  vagrant ssh server -c "/e2e/peer.sh $1" 2> /dev/null | tee -a artifacts/e2e.log
+  [ "${PIPESTATUS[0]}" = 0 ] || failed+=("peer-$1")
+}
 
 link on
 phase fuse-tests
@@ -63,10 +69,24 @@ phase recovered-tarpit
 phase crash
 phase crash-upload
 phase final-tree
+phase remote-changes    # M2: someone else changes the remote
+peer setup              # M2: a second machine on the same remote
+phase conflict-prep
+link off
+phase conflict-offline
+peer edit               # ... edits the same files meanwhile
+link on
+phase conflict          # both versions kept, a notification, nothing lost
+peer after-conflict
+phase resolve
+peer after-resolve
+peer stop
 phase stop
 
 vagrant ssh client -c 'journalctl --user -u cloudfsd@e2e --no-pager -o short-precise' \
   > artifacts/daemon.log 2> /dev/null
+vagrant ssh server -c 'journalctl --user -u cloudfsd@peer --no-pager -o short-precise' \
+  > artifacts/peer-daemon.log 2> /dev/null
 
 echo
 grep -c '^PASS' artifacts/e2e.log | xargs printf '%s checks passed\n'

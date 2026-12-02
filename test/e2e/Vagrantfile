@@ -24,6 +24,10 @@ Vagrant.configure("2") do |config|
       vb.cpus = 1
       vb.customize ["modifyvm", :id, "--audio-enabled", "off"]
     end
+    # The server is also the second machine of the conflict tests (peer.sh).
+    m.vm.synced_folder ".", "/e2e", type: "rsync", rsync__exclude: [".vagrant/", "artifacts/"]
+    m.vm.synced_folder "../../bin", "/opt/cloudfs/bin", type: "rsync"
+    m.vm.synced_folder "../../packaging", "/opt/cloudfs/packaging", type: "rsync"
     m.vm.provision "shell", path: "provision/server.sh"
   end
 
