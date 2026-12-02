@@ -122,6 +122,7 @@ public:
         if (download) {
             auto *a = new QAction(QIcon::fromTheme(QStringLiteral("emblem-cloudfs-local")), i18n("Download Now"), parentWidget);
             connect(a, &QAction::triggered, this, [this, profile, paths] {
+                qCDebug(cloudfsLog) << "download" << paths;
                 QDBusMessage m = cloudfs::call(profile, QStringLiteral("Hydrate"));
                 m << paths;
                 send(m, i18n("Downloading failed"));
@@ -132,6 +133,18 @@ public:
             if (QAction *a = conflictMenu(profile, paths.first(), parentWidget)) {
                 out << a;
             }
+        }
+        if (cloudfsLog().isDebugEnabled()) {
+            QStringList names;
+            for (const QAction *a : std::as_const(out)) {
+                names << a->text();
+                if (a->menu()) {
+                    for (const QAction *sub : a->menu()->actions()) {
+                        names << a->text() + QStringLiteral(" > ") + sub->text();
+                    }
+                }
+            }
+            qCDebug(cloudfsLog) << "actions" << paths << names;
         }
         return out;
     }
@@ -159,6 +172,7 @@ private:
             for (const Choice &ch : choices) {
                 QAction *a = menu->addAction(ch.label);
                 connect(a, &QAction::triggered, this, [this, profile, path, keep = ch.keep] {
+                    qCDebug(cloudfsLog) << "resolve" << path << keep;
                     QDBusMessage m = cloudfs::call(profile, QStringLiteral("Resolve"));
                     m << path << keep;
                     send(m, i18n("Resolving the conflict failed"));
@@ -177,6 +191,9 @@ private:
         auto *w = new QDBusPendingCallWatcher(QDBusConnection::sessionBus().asyncCall(m, INT_MAX), qApp);
         connect(w, &QDBusPendingCallWatcher::finished, qApp, [self, what](QDBusPendingCallWatcher *w) {
             w->deleteLater();
+            if (w->isError()) {
+                qCWarning(cloudfsLog) << what << w->error().message();
+            }
             if (w->isError() && self) {
                 Q_EMIT self->error(what + QStringLiteral(": ") + w->error().message());
             }

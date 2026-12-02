@@ -104,7 +104,8 @@ class ConflictWindow(QWidget):
 
     def update_rows(self) -> None:
         items = [(p, c) for p in self.daemons.sorted() for c in p.conflict_list]
-        shape = [(p.bus_name, c.id, c.path, c.copy_path) for p, c in items]
+        # The local root is in it: rows show paths relative to it once known.
+        shape = [(p.bus_name, p.local, c.id, c.path, c.copy_path) for p, c in items]
         if shape == self._shape:
             return
         self._shape = shape

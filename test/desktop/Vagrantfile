@@ -37,6 +37,9 @@ Vagrant.configure("2") do |config|
       end
       m.vm.provision "shell", path: "provision/common.sh"
       m.vm.provision "shell", path: script
+      # cloud-fs itself, from the host's bin/ and sources (run `make build
+      # e2e-tools` first). Re-run after `vagrant rsync` to update.
+      m.vm.provision "cloudfs", type: "shell", path: "provision/cloudfs.sh"
     end
   end
 

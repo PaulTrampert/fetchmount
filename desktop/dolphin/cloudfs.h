@@ -6,6 +6,7 @@
 #include <QElapsedTimer>
 #include <QFile>
 #include <QHash>
+#include <QLoggingCategory>
 #include <QString>
 #include <QStringList>
 #include <QVector>
@@ -13,6 +14,14 @@
 #include <sys/xattr.h>
 
 #include <optional>
+
+// Off by default; QT_LOGGING_RULES="cloudfs.dolphin.debug=true" turns it on
+// (the desktop test scenarios assert on it).
+inline const QLoggingCategory &cloudfsLog()
+{
+    static const QLoggingCategory category("cloudfs.dolphin", QtWarningMsg);
+    return category;
+}
 
 namespace cloudfs
 {

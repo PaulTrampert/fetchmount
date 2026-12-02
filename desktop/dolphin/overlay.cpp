@@ -42,6 +42,7 @@ public:
         }
         m_urls.insert(path, url);
         const QString e = cloudfs::emblem(cloudfs::status(path));
+        qCDebug(cloudfsLog) << "overlay" << path << e;
         return e.isEmpty() ? QStringList{} : QStringList{e};
     }
 
@@ -54,6 +55,7 @@ private Q_SLOTS:
                 continue;
             }
             const QString e = cloudfs::emblem(cloudfs::status(p));
+            qCDebug(cloudfsLog) << "repaint" << p << e;
             Q_EMIT overlaysChanged(it.value(), e.isEmpty() ? QStringList{} : QStringList{e});
         }
     }
