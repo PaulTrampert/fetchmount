@@ -26,6 +26,7 @@ type Lazy struct {
 	lastErr    error
 	lastTry    time.Time
 	connecting chan struct{} // closed when the current attempt ends
+	gen        int           // bumped when an attempt is abandoned
 }
 
 // ConnectTimeout bounds one connection attempt.
@@ -53,7 +54,7 @@ func (l *Lazy) get(ctx context.Context) (Remote, error) {
 		}
 		if l.connecting == nil {
 			l.connecting = make(chan struct{})
-			go l.connect()
+			go l.connect(l.gen)
 		}
 		ch := l.connecting
 		l.mu.Unlock()
@@ -67,8 +68,9 @@ func (l *Lazy) get(ctx context.Context) (Remote, error) {
 	}
 }
 
-// connect makes one connection attempt, detached from any caller.
-func (l *Lazy) connect() {
+// connect makes one connection attempt, detached from any caller. Its
+// result is thrown away if the attempt was abandoned (gen changed).
+func (l *Lazy) connect(gen int) {
 	connect := l.Connect
 	if connect == nil {
 		connect = func(ctx context.Context, spec string) (Remote, error) { return New(ctx, spec) }
@@ -79,6 +81,12 @@ func (l *Lazy) connect() {
 
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if gen != l.gen {
+		if r != nil {
+			go shutdown(r)
+		}
+		return
+	}
 	l.lastTry = time.Now()
 	l.r, l.lastErr = r, err
 	if err != nil {
@@ -86,6 +94,60 @@ func (l *Lazy) connect() {
 	}
 	close(l.connecting)
 	l.connecting = nil
+}
+
+// abandonLocked gives up on a connection attempt in flight: its waiters
+// start a new one. An attempt made while the network was down can hang in
+// TCP's SYN retries long after the network is back.
+func (l *Lazy) abandonLocked() {
+	if l.connecting != nil {
+		close(l.connecting)
+		l.connecting = nil
+	}
+	l.gen++
+}
+
+func shutdown(r Remote) {
+	if s, ok := r.(interface{ Shutdown(context.Context) error }); ok {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		defer cancel()
+		s.Shutdown(ctx)
+	}
+}
+
+// Probe checks that the remote answers by listing its root, connecting
+// first if needed. Unlike other calls it ignores the RetryAfter cache and
+// makes a fresh connection attempt rather than joining one in flight: the
+// connectivity monitor that calls it does its own pacing.
+func (l *Lazy) Probe(ctx context.Context) error {
+	l.mu.Lock()
+	if l.r == nil {
+		l.lastErr = nil
+		l.abandonLocked()
+	}
+	l.mu.Unlock()
+	r, err := l.get(ctx)
+	if err != nil {
+		return err
+	}
+	_, err = r.List(ctx, "")
+	return err
+}
+
+// Reset drops the current connection, so the next call connects afresh.
+// The connectivity monitor calls it when the remote goes offline: after a
+// connection dies mid-session, calls on it can hang for minutes even once
+// the network is back. The old remote is shut down in the background,
+// because shutting down a dead connection can block too.
+func (l *Lazy) Reset() {
+	l.mu.Lock()
+	old := l.r
+	l.r = nil
+	l.abandonLocked()
+	l.mu.Unlock()
+	if old != nil {
+		go shutdown(old)
+	}
 }
 
 // Dial connects now if not yet connected.
@@ -110,6 +172,51 @@ func (l *Lazy) Open(ctx context.Context, p string) (io.ReadCloser, store.Entry, 
 		return nil, store.Entry{}, err
 	}
 	return r.Open(ctx, p)
+}
+
+// Put implements Remote.
+func (l *Lazy) Put(ctx context.Context, p string, in io.Reader, size int64, mtime time.Time) (store.Entry, error) {
+	r, err := l.get(ctx)
+	if err != nil {
+		return store.Entry{}, err
+	}
+	return r.Put(ctx, p, in, size, mtime)
+}
+
+// Mkdir implements Remote.
+func (l *Lazy) Mkdir(ctx context.Context, p string) error {
+	r, err := l.get(ctx)
+	if err != nil {
+		return err
+	}
+	return r.Mkdir(ctx, p)
+}
+
+// Move implements Remote.
+func (l *Lazy) Move(ctx context.Context, from, to string, dir bool) error {
+	r, err := l.get(ctx)
+	if err != nil {
+		return err
+	}
+	return r.Move(ctx, from, to, dir)
+}
+
+// Delete implements Remote.
+func (l *Lazy) Delete(ctx context.Context, p string) error {
+	r, err := l.get(ctx)
+	if err != nil {
+		return err
+	}
+	return r.Delete(ctx, p)
+}
+
+// Rmdir implements Remote.
+func (l *Lazy) Rmdir(ctx context.Context, p string) error {
+	r, err := l.get(ctx)
+	if err != nil {
+		return err
+	}
+	return r.Rmdir(ctx, p)
 }
 
 // HashType implements Remote. It is hash.None until connected; the hydrator

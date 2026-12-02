@@ -1,0 +1,195 @@
+package conn
+
+import (
+	"context"
+	"errors"
+	"sync"
+	"testing"
+	"time"
+)
+
+// fakeProbe is a probe whose behaviour the test switches.
+type fakeProbe struct {
+	mu    sync.Mutex
+	mode  string // "ok", "fail", "hang", "stuck" (ignores ctx)
+	calls int
+	stuck chan struct{}
+}
+
+func (p *fakeProbe) set(mode string) { p.mu.Lock(); p.mode = mode; p.mu.Unlock() }
+func (p *fakeProbe) n() int          { p.mu.Lock(); defer p.mu.Unlock(); return p.calls }
+
+func (p *fakeProbe) probe(ctx context.Context) error {
+	p.mu.Lock()
+	p.calls++
+	mode := p.mode
+	p.mu.Unlock()
+	switch mode {
+	case "fail":
+		return errors.New("connection refused")
+	case "hang":
+		<-ctx.Done()
+		return ctx.Err()
+	case "stuck":
+		<-p.stuck
+		return errors.New("finally gave up")
+	}
+	return nil
+}
+
+func start(t *testing.T, p *fakeProbe, o Options) *Monitor {
+	t.Helper()
+	o.Probe = p.probe
+	if o.ProbeTimeout == 0 {
+		o.ProbeTimeout = 100 * time.Millisecond
+	}
+	if o.MinBackoff == 0 {
+		o.MinBackoff = 20 * time.Millisecond
+		o.MaxBackoff = 50 * time.Millisecond
+	}
+	m := New(o)
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	go m.Run(ctx)
+	return m
+}
+
+func waitState(t *testing.T, m *Monitor, want State, within time.Duration) time.Duration {
+	t.Helper()
+	start := time.Now()
+	for {
+		st, ch := m.Watch()
+		if st == want {
+			return time.Since(start)
+		}
+		select {
+		case <-ch:
+		case <-time.After(within - time.Since(start)):
+			t.Fatalf("state %v, want %v after %v", m.State(), want, within)
+		}
+	}
+}
+
+func TestStartsDegradedThenProbes(t *testing.T) {
+	p := &fakeProbe{mode: "ok"}
+	m := New(Options{Probe: p.probe})
+	if m.State() != Degraded {
+		t.Errorf("initial state %v", m.State())
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go m.Run(ctx)
+	waitState(t, m, Online, time.Second)
+}
+
+// Failure modes 3 and 4: the probe fails at once, so the monitor goes
+// offline at once.
+func TestFastFailure(t *testing.T) {
+	p := &fakeProbe{mode: "ok"}
+	offline := 0
+	m := start(t, p, Options{OnOffline: func() { offline++ }})
+	waitState(t, m, Online, time.Second)
+	p.set("fail")
+	m.Report(errors.New("connection refused"))
+	if m.State() != Degraded {
+		t.Errorf("after a failed request: %v, want degraded", m.State())
+	}
+	if d := waitState(t, m, Offline, time.Second); d > 500*time.Millisecond {
+		t.Errorf("went offline after %v", d)
+	}
+	if offline != 1 {
+		t.Errorf("OnOffline called %d times", offline)
+	}
+	p.set("ok")
+	waitState(t, m, Online, time.Second)
+}
+
+// Failure modes 1, 2 and 5: the probe hangs; the timeout decides.
+func TestHangingProbe(t *testing.T) {
+	p := &fakeProbe{mode: "ok"}
+	m := start(t, p, Options{})
+	waitState(t, m, Online, time.Second)
+	p.set("hang")
+	m.Kick()
+	d := waitState(t, m, Offline, time.Second)
+	if d < 100*time.Millisecond {
+		t.Errorf("offline after %v, before the probe timeout", d)
+	}
+	p.set("ok")
+	waitState(t, m, Online, time.Second)
+}
+
+// A probe that ignores cancellation (rclone's sftp on a dead connection)
+// doesn't stop the monitor, and no second probe piles up behind it.
+func TestStuckProbe(t *testing.T) {
+	p := &fakeProbe{mode: "ok", stuck: make(chan struct{})}
+	m := start(t, p, Options{})
+	waitState(t, m, Online, time.Second)
+	p.set("stuck")
+	m.Kick()
+	waitState(t, m, Offline, time.Second)
+	n := p.n()
+	time.Sleep(200 * time.Millisecond) // several backoff periods
+	if p.n() != n {
+		t.Errorf("probes piled up behind a stuck one: %d → %d", n, p.n())
+	}
+	if m.State() != Offline {
+		t.Errorf("state %v while the probe is stuck", m.State())
+	}
+	p.set("ok")
+	close(p.stuck)
+	waitState(t, m, Online, time.Second)
+}
+
+func TestSuccessfulRequestMeansOnline(t *testing.T) {
+	p := &fakeProbe{mode: "fail"}
+	m := start(t, p, Options{MinBackoff: time.Hour, MaxBackoff: time.Hour})
+	waitState(t, m, Offline, time.Second)
+	m.Report(nil)
+	if m.State() != Online {
+		t.Errorf("state %v after a successful request", m.State())
+	}
+}
+
+func TestKickProbesNow(t *testing.T) {
+	p := &fakeProbe{mode: "fail"}
+	m := start(t, p, Options{MinBackoff: time.Hour, MaxBackoff: time.Hour})
+	waitState(t, m, Offline, time.Second)
+	p.set("ok")
+	m.Kick()
+	if d := waitState(t, m, Online, time.Second); d > 500*time.Millisecond {
+		t.Errorf("online %v after kick", d)
+	}
+}
+
+func TestSubscribe(t *testing.T) {
+	p := &fakeProbe{mode: "ok"}
+	m := New(Options{Probe: p.probe})
+	var mu sync.Mutex
+	var got []State
+	m.Subscribe(func(s State) { mu.Lock(); got = append(got, s); mu.Unlock() })
+	m.Report(nil)
+	m.Report(nil)
+	m.Report(errors.New("x"))
+	mu.Lock()
+	defer mu.Unlock()
+	if len(got) != 2 || got[0] != Online || got[1] != Degraded {
+		t.Errorf("notifications %v", got)
+	}
+}
+
+func TestWatchNetworkStops(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- WatchNetwork(ctx, func() {}) }()
+	time.Sleep(50 * time.Millisecond)
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Errorf("WatchNetwork: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Error("WatchNetwork did not stop")
+	}
+}

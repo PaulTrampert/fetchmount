@@ -1,0 +1,679 @@
+package node
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path"
+	"syscall"
+	"time"
+
+	"golang.org/x/sys/unix"
+
+	"github.com/PaulTrampert/cloud-fs/internal/backing"
+	"github.com/PaulTrampert/cloud-fs/internal/store"
+)
+
+// Write-side settings (PLAN.md §8.5). Set before use.
+type WriteOptions struct {
+	// Debounce delays an upload (and a delete) after the last change, so
+	// a burst of writes or an editor's save sequence becomes one op.
+	Debounce time.Duration
+	// MaxDirtyAge is how long a file kept open and written to may go
+	// without an upload being queued.
+	MaxDirtyAge time.Duration
+	// Ignore matches local-only file names.
+	Ignore *Ignore
+}
+
+// SetWriteOptions configures local writes.
+func (m *Manager) SetWriteOptions(o WriteOptions) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.wo = o
+}
+
+// notify wakes the outbox worker.
+func (m *Manager) notify() {
+	if m.OnEnqueue != nil {
+		m.OnEnqueue()
+	}
+}
+
+// enqueueUpload queues an upload of node id to its current remote path.
+func (m *Manager) enqueueUpload(tx *store.Tx, id int64, delay time.Duration) error {
+	p, err := tx.RemotePath(id)
+	if err != nil {
+		return err
+	}
+	m.queued[id] = time.Now()
+	return tx.Enqueue(store.Op{Kind: store.OpUpload, NodeID: id, Path: p, NotBefore: time.Now().Add(delay)})
+}
+
+// child returns parent's child called name, with errors as errnos.
+func child(tx *store.Tx, parent int64, name string) (*store.Node, error) {
+	n, err := tx.Lookup(parent, name)
+	if errors.Is(err, store.ErrNotFound) {
+		return nil, syscall.ENOENT
+	}
+	return n, err
+}
+
+// dirFor returns the directory node parent and its local path, refusing
+// names that may not be created in it.
+func dirFor(tx *store.Tx, parent int64, name string) (string, error) {
+	p, err := tx.Get(parent)
+	if errors.Is(err, store.ErrNotFound) {
+		return "", syscall.ENOENT
+	}
+	if err != nil {
+		return "", err
+	}
+	if !p.IsDir() {
+		return "", syscall.ENOTDIR
+	}
+	if parent == store.RootID && name == store.ReservedName {
+		return "", syscall.EPERM
+	}
+	return tx.LocalPath(parent)
+}
+
+// Create creates and opens a new file (FUSE create). The returned file is
+// open read-write (append-only if flags has O_APPEND) and counts as a
+// writer until CloseWriter.
+func (m *Manager) Create(ctx context.Context, parent int64, name string, mode uint32, flags int) (*store.Node, *os.File, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var f *os.File
+	var id int64
+	var rel string
+	err := m.db.Update(ctx, func(tx *store.Tx) error {
+		prel, err := dirFor(tx, parent, name)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.Lookup(parent, name); err == nil {
+			return syscall.EEXIST
+		}
+		rel = path.Join(prel, name)
+		f, err = m.back.OpenFile(rel, unix.O_RDWR|unix.O_CREAT|unix.O_EXCL|(flags&unix.O_APPEND), mode&0o7777)
+		if err != nil {
+			return err
+		}
+		st, err := m.back.Stat(rel)
+		if err != nil {
+			return err
+		}
+		localOnly := m.wo.Ignore.Match(name)
+		state := store.StateDirty
+		if localOnly {
+			state = store.StateClean
+		}
+		id, err = tx.Insert(store.NewNode{Parent: parent, Name: name, Kind: store.KindFile, State: state,
+			Mode: mode & 0o7777, MTime: time.Unix(0, st.Mtim.Nano()), LocalOnly: localOnly})
+		if err != nil {
+			return err
+		}
+		if localOnly {
+			return nil
+		}
+		return m.enqueueUpload(tx, id, m.wo.Debounce)
+	})
+	if err != nil {
+		if f != nil {
+			f.Close()
+			m.back.Unlink(rel)
+		}
+		return nil, nil, err
+	}
+	m.writers[id]++
+	m.notify()
+	n, err := m.db.Get(ctx, id)
+	if err != nil {
+		f.Close()
+		return nil, nil, err
+	}
+	return n, f, nil
+}
+
+// Mkdir creates a directory.
+func (m *Manager) Mkdir(ctx context.Context, parent int64, name string, mode uint32) (*store.Node, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var id int64
+	var rel string
+	created := false
+	err := m.db.Update(ctx, func(tx *store.Tx) error {
+		prel, err := dirFor(tx, parent, name)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.Lookup(parent, name); err == nil {
+			return syscall.EEXIST
+		}
+		rel = path.Join(prel, name)
+		if err := m.back.Mkdir(rel, mode&0o7777); err != nil {
+			return err
+		}
+		created = true
+		if id, err = tx.Insert(store.NewNode{Parent: parent, Name: name, Kind: store.KindDir,
+			State: store.StateClean, Mode: mode & 0o7777, MTime: time.Now()}); err != nil {
+			return err
+		}
+		p, err := tx.RemotePath(id)
+		if err != nil {
+			return err
+		}
+		return tx.Enqueue(store.Op{Kind: store.OpMkdir, NodeID: id, Path: p})
+	})
+	if err != nil {
+		if created {
+			m.back.Rmdir(rel)
+		}
+		return nil, err
+	}
+	m.notify()
+	return m.db.Get(ctx, id)
+}
+
+// Unlink deletes a file. A file that is on the remote is deleted there too
+// (after the debounce, so that an editor that deletes and recreates it
+// produces an update instead).
+func (m *Manager) Unlink(ctx context.Context, parent int64, name string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	err := m.apply(ctx, func(tx *store.Tx) (journal, error) {
+		n, err := child(tx, parent, name)
+		if err != nil {
+			return journal{}, err
+		}
+		if n.IsDir() {
+			return journal{}, syscall.EISDIR
+		}
+		rel, err := tx.LocalPath(n.ID)
+		if err != nil {
+			return journal{}, err
+		}
+		if !n.LocalOnly {
+			running, err := tx.HasRunning(n.ID)
+			if err != nil {
+				return journal{}, err
+			}
+			if err := tx.DropPending(n.ID); err != nil {
+				return journal{}, err
+			}
+			if n.OnRemote || running {
+				p, err := tx.RemotePath(n.ID)
+				if err != nil {
+					return journal{}, err
+				}
+				if err := tx.Enqueue(store.Op{Kind: store.OpDelete, Path: p, NotBefore: time.Now().Add(m.wo.Debounce)}); err != nil {
+					return journal{}, err
+				}
+			}
+		}
+		if err := tx.Delete(n.ID); err != nil {
+			return journal{}, err
+		}
+		delete(m.queued, n.ID)
+		return journal{Op: "unlink", From: rel}, nil
+	})
+	if err == nil {
+		m.notify()
+	}
+	return err
+}
+
+// Rmdir removes an empty directory.
+func (m *Manager) Rmdir(ctx context.Context, parent int64, name string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	err := m.apply(ctx, func(tx *store.Tx) (journal, error) {
+		n, err := child(tx, parent, name)
+		if err != nil {
+			return journal{}, err
+		}
+		if !n.IsDir() {
+			return journal{}, syscall.ENOTDIR
+		}
+		kids, err := tx.Children(n.ID)
+		if err != nil {
+			return journal{}, err
+		}
+		if len(kids) > 0 {
+			return journal{}, syscall.ENOTEMPTY
+		}
+		rel, err := tx.LocalPath(n.ID)
+		if err != nil {
+			return journal{}, err
+		}
+		p, err := tx.RemotePath(n.ID)
+		if err != nil {
+			return journal{}, err
+		}
+		running, err := tx.HasRunning(n.ID)
+		if err != nil {
+			return journal{}, err
+		}
+		// A directory that never reached the remote needs no op, unless
+		// queued ops still use its path (e.g. a move into and back out of
+		// it): those need its mkdir, and so the rmdir.
+		others, err := tx.OthersTouching(p, n.ID)
+		if err != nil {
+			return journal{}, err
+		}
+		if n.OnRemote || running || others > 0 {
+			if err := tx.Enqueue(store.Op{Kind: store.OpRmdir, Path: p, NotBefore: time.Now().Add(m.wo.Debounce)}); err != nil {
+				return journal{}, err
+			}
+		} else if err := tx.DropPending(n.ID); err != nil {
+			return journal{}, err
+		}
+		if err := tx.Delete(n.ID); err != nil {
+			return journal{}, err
+		}
+		return journal{Op: "rmdir", From: rel}, nil
+	})
+	if err == nil {
+		m.notify()
+	}
+	return err
+}
+
+// Rename moves a file or directory, replacing the destination like
+// rename(2). For files, it also implements the editor save patterns
+// (PLAN.md §8.5):
+//
+//   - a temporary file (local-only, or never uploaded) renamed over a
+//     synced file becomes an update of that file, which keeps its remote
+//     identity and history;
+//   - a synced file renamed to an ignored name (vim's "file~" backup) is
+//     deleted on the remote after the debounce, which a new file at the
+//     old name cancels.
+//
+// Stubs are always moved on the remote, whatever the new name, since their
+// content exists nowhere else.
+func (m *Manager) Rename(ctx context.Context, parent int64, name string, newParent int64, newName string, noReplace bool) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	err := m.apply(ctx, func(tx *store.Tx) (journal, error) {
+		src, err := child(tx, parent, name)
+		if err != nil {
+			return journal{}, err
+		}
+		nprel, err := dirFor(tx, newParent, newName)
+		if err != nil {
+			return journal{}, err
+		}
+		dst, err := tx.Lookup(newParent, newName)
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			return journal{}, err
+		}
+		if dst != nil {
+			switch {
+			case dst.ID == src.ID:
+				return journal{}, nil
+			case noReplace:
+				return journal{}, syscall.EEXIST
+			case src.IsDir() && !dst.IsDir():
+				return journal{}, syscall.ENOTDIR
+			case !src.IsDir() && dst.IsDir():
+				return journal{}, syscall.EISDIR
+			case dst.IsDir():
+				kids, err := tx.Children(dst.ID)
+				if err != nil {
+					return journal{}, err
+				}
+				if len(kids) > 0 {
+					return journal{}, syscall.ENOTEMPTY
+				}
+			}
+		}
+		fromRel, err := tx.LocalPath(src.ID)
+		if err != nil {
+			return journal{}, err
+		}
+		from, err := tx.RemotePath(src.ID)
+		if err != nil {
+			return journal{}, err
+		}
+		npRemote, err := tx.RemotePath(newParent)
+		if err != nil {
+			return journal{}, err
+		}
+		to := path.Join(npRemote, newName)
+		srcRunning, err := tx.HasRunning(src.ID)
+		if err != nil {
+			return journal{}, err
+		}
+		srcSynced := src.OnRemote || srcRunning
+
+		// The destination: forget its queued uploads, and remember whether
+		// the remote has a file there that src could take over.
+		dstOnRemote := false
+		if dst != nil {
+			running, err := tx.HasRunning(dst.ID)
+			if err != nil {
+				return journal{}, err
+			}
+			dstOnRemote = !dst.LocalOnly && (dst.OnRemote || running)
+			if err := tx.DropPending(dst.ID); err != nil {
+				return journal{}, err
+			}
+		}
+		// takeOver makes src a new upload to "to", inheriting the remote
+		// identity of dst if the remote has it.
+		takeOver := func() error {
+			if dst != nil && dstOnRemote {
+				if err := tx.InheritRemote(src.ID, dst.ID); err != nil {
+					return err
+				}
+				if err := tx.SetOnRemote(src.ID, true); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+
+		srcIgnored := src.LocalOnly
+		dstIgnored := !src.IsDir() && src.State != store.StateStub && m.wo.Ignore.Match(newName)
+		var upload bool
+		switch {
+		case src.IsDir():
+			if err := tx.Enqueue(store.Op{Kind: store.OpMove, Path: from, Path2: to, IsDir: true}); err != nil {
+				return journal{}, err
+			}
+		case !srcIgnored && !dstIgnored:
+			if srcSynced {
+				if err := tx.Enqueue(store.Op{Kind: store.OpMove, Path: from, Path2: to}); err != nil {
+					return journal{}, err
+				}
+				break
+			}
+			// Never uploaded (an editor's temporary file): upload it
+			// straight to its new name.
+			if err := tx.DropPending(src.ID); err != nil {
+				return journal{}, err
+			}
+			if err := takeOver(); err != nil {
+				return journal{}, err
+			}
+			upload = true
+		case !srcIgnored && dstIgnored:
+			if err := tx.DropPending(src.ID); err != nil {
+				return journal{}, err
+			}
+			if srcSynced {
+				if err := tx.Enqueue(store.Op{Kind: store.OpDelete, Path: from, NotBefore: time.Now().Add(m.wo.Debounce)}); err != nil {
+					return journal{}, err
+				}
+			}
+			if err := tx.SetLocalOnly(src.ID, true); err != nil {
+				return journal{}, err
+			}
+		case srcIgnored && !dstIgnored:
+			if err := tx.SetLocalOnly(src.ID, false); err != nil {
+				return journal{}, err
+			}
+			if err := tx.MarkDirty(src.ID); err != nil {
+				return journal{}, err
+			}
+			if err := takeOver(); err != nil {
+				return journal{}, err
+			}
+			upload = true
+		}
+		if dst != nil {
+			if err := tx.Delete(dst.ID); err != nil {
+				return journal{}, err
+			}
+			delete(m.queued, dst.ID)
+		}
+		if err := tx.Move(src.ID, newParent, newName); err != nil {
+			return journal{}, err
+		}
+		if upload {
+			if err := m.enqueueUpload(tx, src.ID, m.wo.Debounce); err != nil {
+				return journal{}, err
+			}
+		}
+		return journal{Op: "rename", From: fromRel, To: path.Join(nprel, newName)}, nil
+	})
+	if err == nil {
+		m.notify()
+	}
+	return err
+}
+
+// OpenWriter records a handle that may write to node id.
+func (m *Manager) OpenWriter(id int64) {
+	m.mu.Lock()
+	m.writers[id]++
+	m.mu.Unlock()
+}
+
+// CloseWriter records that such a handle was released. If it wrote, the
+// change is queued for upload (after the debounce).
+func (m *Manager) CloseWriter(ctx context.Context, id int64, wrote bool) error {
+	m.mu.Lock()
+	if m.writers[id]--; m.writers[id] <= 0 {
+		delete(m.writers, id)
+	}
+	m.mu.Unlock()
+	if !wrote {
+		return nil
+	}
+	return m.Changed(ctx, id)
+}
+
+// Changed queues an upload of node id after the debounce (on close or
+// fsync of a handle that wrote).
+func (m *Manager) Changed(ctx context.Context, id int64) error {
+	return m.Written(ctx, id, m.wo.Debounce)
+}
+
+// MarkDirty records the first write through a handle. It must be called
+// before the data is written, so the DB never says clean about a changed
+// file.
+func (m *Manager) MarkDirty(ctx context.Context, id int64) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.db.Update(ctx, func(tx *store.Tx) error {
+		n, err := tx.Get(id)
+		if err != nil || n.LocalOnly {
+			return err
+		}
+		return tx.MarkDirty(id)
+	})
+}
+
+// Written records a content change (bumping local_seq, so an upload
+// already in flight doesn't make the file clean) and queues an upload to
+// run after delay.
+func (m *Manager) Written(ctx context.Context, id int64, delay time.Duration) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	err := m.db.Update(ctx, func(tx *store.Tx) error {
+		n, err := tx.Get(id)
+		if errors.Is(err, store.ErrNotFound) {
+			return nil // deleted while open
+		}
+		if err != nil {
+			return err
+		}
+		rel, err := tx.LocalPath(id)
+		if err != nil {
+			return err
+		}
+		if st, err := m.back.Stat(rel); err == nil {
+			if err := tx.SetSize(id, st.Size, time.Unix(0, st.Mtim.Nano())); err != nil {
+				return err
+			}
+		}
+		if n.LocalOnly {
+			return nil
+		}
+		if err := tx.MarkDirty(id); err != nil {
+			return err
+		}
+		return m.enqueueUpload(tx, id, delay)
+	})
+	if err == nil {
+		m.notify()
+	}
+	return err
+}
+
+// FlushIfOld queues an upload of a file that is being written through a
+// handle kept open, if none has been queued for MaxDirtyAge (log files,
+// databases, …).
+func (m *Manager) FlushIfOld(ctx context.Context, id int64) error {
+	m.mu.Lock()
+	last, ok := m.queued[id]
+	if !ok {
+		m.queued[id] = time.Now()
+	}
+	m.mu.Unlock()
+	if !ok || time.Since(last) < m.wo.MaxDirtyAge {
+		return nil
+	}
+	return m.Written(ctx, id, 0)
+}
+
+// Truncate sets a file's size (truncate(2), or open with O_TRUNC). A stub
+// truncated to zero becomes an empty local file without being downloaded;
+// truncating a stub to any other size needs its content first (the caller
+// hydrates it).
+func (m *Manager) Truncate(ctx context.Context, id int64, size int64) error {
+	n, err := m.db.Get(ctx, id)
+	if err != nil {
+		return err
+	}
+	if n.IsDir() {
+		return syscall.EISDIR
+	}
+	if n.State == store.StateStub {
+		if size != 0 {
+			return syscall.EIO // caller must hydrate first
+		}
+		if err := m.replaceStub(ctx, n); err != nil {
+			return err
+		}
+		return m.Written(ctx, id, m.wo.Debounce)
+	}
+	if err := m.MarkDirty(ctx, id); err != nil {
+		return err
+	}
+	f, err := m.OpenContent(ctx, id, unix.O_WRONLY)
+	if err != nil {
+		return err
+	}
+	err = f.Truncate(size)
+	f.Close()
+	if err != nil {
+		return err
+	}
+	return m.Written(ctx, id, m.wo.Debounce)
+}
+
+// replaceStub puts an empty file in place of stub n.
+func (m *Manager) replaceStub(ctx context.Context, n *store.Node) error {
+	f, tmp, err := m.back.CreateTemp(n.ID)
+	if err != nil {
+		return err
+	}
+	if _, err := backing.Finish(f, n.Mode, time.Now()); err != nil {
+		m.back.Discard(f, tmp)
+		return err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	done := false
+	err = m.apply(ctx, func(tx *store.Tx) (journal, error) {
+		cur, err := tx.Get(n.ID)
+		if err != nil || cur.State != store.StateStub {
+			return journal{}, err
+		}
+		rel, err := tx.LocalPath(n.ID)
+		if err != nil {
+			return journal{}, err
+		}
+		if err := tx.MarkDirty(n.ID); err != nil {
+			return journal{}, err
+		}
+		if err := tx.SetSize(n.ID, 0, time.Now()); err != nil {
+			return journal{}, err
+		}
+		done = true
+		return journal{Op: "rename", From: tmp, To: rel}, nil
+	})
+	if !done {
+		m.back.Discard(f, tmp)
+	}
+	return err
+}
+
+// SetTimes sets a node's access and modification times (nil leaves one
+// alone). For a stub only the recorded mtime changes.
+func (m *Manager) SetTimes(ctx context.Context, id int64, atime, mtime *time.Time) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.db.Update(ctx, func(tx *store.Tx) error {
+		n, err := tx.Get(id)
+		if err != nil {
+			return err
+		}
+		if n.IsDir() || n.State != store.StateStub {
+			rel, err := tx.LocalPath(id)
+			if err != nil {
+				return err
+			}
+			if err := m.back.Utimes(rel, atime, mtime); err != nil {
+				return err
+			}
+			if st, err := m.back.Stat(rel); err == nil && n.State == store.StateClean && !n.IsDir() {
+				// Not a content change: stay clean at the next start.
+				if err := tx.SetSig(id, backing.Sig(st)); err != nil {
+					return err
+				}
+			}
+		}
+		if mtime != nil {
+			return tx.SetMTime(id, *mtime)
+		}
+		return nil
+	})
+}
+
+// Chmod sets a node's permission bits. Remotes don't store them (PLAN.md
+// §8.6): they're kept in the DB and on the local file only.
+func (m *Manager) Chmod(ctx context.Context, id int64, mode uint32) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.db.Update(ctx, func(tx *store.Tx) error {
+		n, err := tx.Get(id)
+		if err != nil {
+			return err
+		}
+		if n.IsDir() || n.State != store.StateStub {
+			rel, err := tx.LocalPath(id)
+			if err != nil {
+				return err
+			}
+			if err := m.back.Chmod(rel, mode); err != nil {
+				return err
+			}
+		}
+		return tx.SetMode(id, mode)
+	})
+}
+
+// Stat returns the backing file's attributes for a node whose content is
+// local (size and times are the file's own while it is being written).
+func (m *Manager) Stat(ctx context.Context, id int64) (*unix.Stat_t, error) {
+	rel, err := m.db.LocalPath(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	return m.back.Stat(rel)
+}

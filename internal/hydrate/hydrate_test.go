@@ -8,10 +8,13 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/PaulTrampert/cloud-fs/internal/backing"
+	"github.com/PaulTrampert/cloud-fs/internal/conn"
+	"github.com/PaulTrampert/cloud-fs/internal/node"
 	"github.com/PaulTrampert/cloud-fs/internal/remote/remotetest"
 	"github.com/PaulTrampert/cloud-fs/internal/store"
 )
@@ -22,8 +25,9 @@ type env struct {
 	db   *store.DB
 	r    *remotetest.Fake
 	back *backing.Dir
+	m    *node.Manager
 	h    *Hydrator
-	dir  string
+	dir  string // backing root
 }
 
 func setup(t *testing.T, timeout time.Duration) *env {
@@ -50,11 +54,40 @@ func setup(t *testing.T, timeout time.Duration) *env {
 			t.Fatal(err)
 		}
 	}
-	back, err := backing.Open(filepath.Join(dir, "cache"))
+	root := filepath.Join(dir, "local")
+	os.Mkdir(root, 0o755)
+	back, err := backing.Open(root)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &env{db: db, r: r, back: back, h: New(db, r, back, timeout, quiet), dir: dir}
+	t.Cleanup(func() { back.Close() })
+	m := node.New(db, back, quiet)
+	if err := m.Recover(ctx); err != nil {
+		t.Fatal(err)
+	}
+	return &env{db: db, r: r, back: back, m: m, h: New(db, r, m, timeout, quiet), dir: root}
+}
+
+// content returns the local content of node id.
+func (e *env) content(id int64) (string, error) {
+	f, err := e.m.OpenContent(context.Background(), id, os.O_RDONLY)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	b, err := io.ReadAll(f)
+	return string(b), err
+}
+
+// hasContent reports whether node id's local file has content (isn't a stub).
+func (e *env) hasContent(t *testing.T, id int64) bool {
+	t.Helper()
+	p, _ := e.db.LocalPath(context.Background(), id)
+	st, err := e.back.Stat(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return !backing.IsStub(st)
 }
 
 func (e *env) id(t *testing.T, p string) int64 {
@@ -71,7 +104,7 @@ func (e *env) id(t *testing.T, p string) int64 {
 
 func (e *env) noTemps(t *testing.T) {
 	t.Helper()
-	ents, _ := os.ReadDir(filepath.Join(e.dir, "cache", "tmp"))
+	ents, _ := os.ReadDir(filepath.Join(e.dir, backing.TmpDir))
 	if len(ents) != 0 {
 		t.Errorf("temporary files left: %v", ents)
 	}
@@ -84,8 +117,8 @@ func TestEnsureDownloads(t *testing.T) {
 	if err := e.h.Ensure(ctx, id); err != nil {
 		t.Fatal(err)
 	}
-	b, err := os.ReadFile(e.back.Path(id))
-	if err != nil || string(b) != "hello world" {
+	b, err := e.content(id)
+	if err != nil || b != "hello world" {
 		t.Fatalf("content = %q, %v", b, err)
 	}
 	n, _ := e.db.Get(ctx, id)
@@ -134,8 +167,8 @@ func TestEnsureSharesOneDownload(t *testing.T) {
 	if n := e.r.Calls(remotetest.OpOpen, "d/b.bin"); n != 1 {
 		t.Errorf("Open called %d times", n)
 	}
-	if fi, _ := os.Stat(e.back.Path(id)); fi.Size() != 100000 {
-		t.Errorf("size = %d", fi.Size())
+	if b, _ := e.content(id); len(b) != 100000 {
+		t.Errorf("size = %d", len(b))
 	}
 }
 
@@ -165,8 +198,8 @@ func TestStallTimesOut(t *testing.T) {
 		t.Errorf("took %v", d)
 	}
 	n, _ := e.db.Get(ctx, id)
-	if n.State != store.StateStub || e.back.Exists(id) {
-		t.Errorf("after stall: state %s, exists %v", n.State, e.back.Exists(id))
+	if n.State != store.StateStub || e.hasContent(t, id) {
+		t.Errorf("after stall: state %s, has content %v", n.State, e.hasContent(t, id))
 	}
 	e.noTemps(t)
 
@@ -241,7 +274,7 @@ func (l lying) Open(ctx context.Context, p string) (io.ReadCloser, store.Entry, 
 func TestMismatchRejected(t *testing.T) {
 	e := setup(t, time.Second)
 	ctx := context.Background()
-	h := New(e.db, lying{e.r}, e.back, time.Second, quiet)
+	h := New(e.db, lying{e.r}, e.m, time.Second, quiet)
 	id := e.id(t, "a.txt")
 	if err := h.Ensure(ctx, id); !errors.Is(err, ErrMismatch) {
 		t.Fatalf("size mismatch err = %v", err)
@@ -251,7 +284,7 @@ func TestMismatchRejected(t *testing.T) {
 	es := []store.Entry{{Name: "a.txt", Kind: store.KindFile, Size: 11, MTime: e.r.MTime(), Hash: remotetest.MD5("HELLO WORLD")}}
 	e.db.ApplyListing(ctx, store.RootID, es)
 	noHash := hashless{e.r}
-	h = New(e.db, noHash, e.back, time.Second, quiet)
+	h = New(e.db, noHash, e.m, time.Second, quiet)
 	if err := h.Ensure(ctx, id); !errors.Is(err, ErrMismatch) {
 		t.Fatalf("hash mismatch err = %v", err)
 	}
@@ -268,23 +301,6 @@ func (l hashless) Open(ctx context.Context, p string) (io.ReadCloser, store.Entr
 	rc, en, err := l.Fake.Open(ctx, p)
 	en.Hash = ""
 	return rc, en, err
-}
-
-func TestReconcile(t *testing.T) {
-	e := setup(t, time.Second)
-	ctx := context.Background()
-	a, b := e.id(t, "a.txt"), e.id(t, "b")
-	e.h.Ensure(ctx, a)
-	e.h.Ensure(ctx, b)
-	os.Remove(e.back.Path(b))
-	if err := e.h.Reconcile(ctx); err != nil {
-		t.Fatal(err)
-	}
-	na, _ := e.db.Get(ctx, a)
-	nb, _ := e.db.Get(ctx, b)
-	if na.State != store.StateClean || nb.State != store.StateStub {
-		t.Errorf("states = %s, %s", na.State, nb.State)
-	}
 }
 
 // A backend call that ignores cancellation must not hold readers past the
@@ -326,5 +342,135 @@ func TestStallWithUncancellableBackend(t *testing.T) {
 			t.Fatalf("no recovery: %v", err)
 		}
 		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// monitor returns a running connectivity monitor whose probe follows *up.
+func monitor(t *testing.T, up *atomic.Bool) *conn.Monitor {
+	t.Helper()
+	m := conn.New(conn.Options{
+		Probe: func(ctx context.Context) error {
+			if up.Load() {
+				return nil
+			}
+			<-ctx.Done() // a blackholed remote: the probe times out
+			return ctx.Err()
+		},
+		ProbeTimeout: 100 * time.Millisecond,
+		MinBackoff:   time.Hour, MaxBackoff: time.Hour,
+		Log: quiet,
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	go m.Run(ctx)
+	return m
+}
+
+func waitState(t *testing.T, m *conn.Monitor, want conn.State) {
+	t.Helper()
+	deadline := time.After(2 * time.Second)
+	for {
+		st, ch := m.Watch()
+		if st == want {
+			return
+		}
+		select {
+		case <-ch:
+		case <-deadline:
+			t.Fatalf("monitor state %v, want %v", st, want)
+		}
+	}
+}
+
+// Once the monitor knows the remote is down, reads of stubs fail at once
+// without touching the remote; a read already waiting gives up as soon as
+// the monitor finds out, well before the hydrate timeout.
+func TestOffline(t *testing.T) {
+	e := setup(t, 10*time.Second)
+	ctx := context.Background()
+	var up atomic.Bool
+	up.Store(true)
+	e.h.Conn = monitor(t, &up)
+	waitState(t, e.h.Conn, conn.Online)
+
+	// The remote starts hanging; the first read is waiting when it does.
+	up.Store(false)
+	e.r.SetFault(func(ctx context.Context, op, p string) error {
+		<-ctx.Done()
+		return ctx.Err()
+	})
+	start := time.Now()
+	errc := make(chan error, 1)
+	go func() { errc <- e.h.Ensure(ctx, e.id(t, "a.txt")) }()
+	time.Sleep(20 * time.Millisecond)
+	e.h.Conn.Report(errors.New("a request to the remote failed")) // e.g. the walker or uploader
+	if err := <-errc; !errors.Is(err, conn.ErrOffline) {
+		t.Errorf("waiting read: %v, want ErrOffline", err)
+	}
+	if d := time.Since(start); d > time.Second {
+		t.Errorf("waiting read took %v", d)
+	}
+
+	opens := e.r.Calls(remotetest.OpOpen, "d/b.bin")
+	start = time.Now()
+	if err := e.h.Ensure(ctx, e.id(t, "b")); !errors.Is(err, conn.ErrOffline) {
+		t.Errorf("read while offline: %v", err)
+	}
+	if d := time.Since(start); d > 50*time.Millisecond {
+		t.Errorf("read while offline took %v", d)
+	}
+	if e.r.Calls(remotetest.OpOpen, "d/b.bin") != opens {
+		t.Error("read while offline touched the remote")
+	}
+
+	// Back online: reads work again, first time.
+	e.r.SetFault(nil)
+	up.Store(true)
+	e.h.Conn.Kick()
+	waitState(t, e.h.Conn, conn.Online)
+	if err := e.h.Ensure(ctx, e.id(t, "b")); err != nil {
+		t.Errorf("read after reconnect: %v", err)
+	}
+}
+
+// A stalled download tells the monitor, which then probes.
+func TestStallReported(t *testing.T) {
+	e := setup(t, 100*time.Millisecond)
+	var up atomic.Bool
+	e.h.Conn = monitor(t, &up)
+	waitState(t, e.h.Conn, conn.Offline) // the initial probe fails
+	e.h.Conn.Report(nil)                 // pretend a request got through
+	e.r.SetFault(func(ctx context.Context, op, p string) error {
+		<-ctx.Done()
+		return ctx.Err()
+	})
+	err := e.h.Ensure(context.Background(), e.id(t, "a.txt"))
+	if !errors.Is(err, ErrStalled) && !errors.Is(err, conn.ErrOffline) {
+		t.Errorf("err = %v", err)
+	}
+	waitState(t, e.h.Conn, conn.Offline)
+}
+
+// A download that hangs (without failing) asks the monitor for a probe
+// after SlowAfter, so the read fails long before the hydrate timeout.
+func TestHangKicksProbe(t *testing.T) {
+	e := setup(t, 10*time.Second)
+	var up atomic.Bool
+	up.Store(true)
+	e.h.Conn = monitor(t, &up)
+	e.h.SlowAfter = 50 * time.Millisecond
+	waitState(t, e.h.Conn, conn.Online)
+	up.Store(false)
+	e.r.SetFault(func(ctx context.Context, op, p string) error {
+		<-ctx.Done()
+		return ctx.Err()
+	})
+	start := time.Now()
+	err := e.h.Ensure(context.Background(), e.id(t, "a.txt"))
+	if !errors.Is(err, conn.ErrOffline) {
+		t.Errorf("err = %v", err)
+	}
+	if d := time.Since(start); d > time.Second {
+		t.Errorf("hung read took %v", d)
 	}
 }

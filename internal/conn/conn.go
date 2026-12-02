@@ -1,0 +1,287 @@
+// Package conn is the connectivity monitor (PLAN.md §8.9). It decides whether
+// the remote can be reached, so that requests which need the network (stub
+// hydration, uploads) fail at once while it can't, instead of each waiting
+// for its own timeout.
+//
+// The state is driven by two things: the results of real requests, which
+// callers pass to Report, and a cheap probe (listing the remote root) that
+// the monitor runs itself. NetworkManager's view is not trusted: it still
+// says "connected" when packets to the remote are silently dropped, so
+// network change events only trigger an early probe (Kick).
+//
+// The failure modes it has to tell apart (§8.9):
+//
+//  1. remote silently unreachable: requests hang, so the probe times out;
+//  2. the connection dies mid-session: calls on it hang (and rclone's sftp
+//     ignores cancellation), so the probe times out and OnOffline lets the
+//     owner throw the connection away;
+//  3. no network at all: the probe fails at once (ENETUNREACH);
+//  4. server up, service down: the probe fails at once (ECONNREFUSED);
+//  5. server accepts TCP but never answers: the probe times out.
+package conn
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"sync"
+	"time"
+)
+
+// State is the monitor's view of the remote.
+type State int32
+
+const (
+	// Degraded: unknown, or a request just failed and a probe is due.
+	// Requests are still attempted.
+	Degraded State = iota
+	// Online: the last probe or request succeeded.
+	Online
+	// Offline: the last probe failed. Requests that need the network fail
+	// at once until a probe succeeds.
+	Offline
+)
+
+func (s State) String() string {
+	switch s {
+	case Online:
+		return "online"
+	case Offline:
+		return "offline"
+	default:
+		return "degraded"
+	}
+}
+
+// ErrOffline is returned (wrapped) by callers that refuse to use the network
+// because the monitor says the remote can't be reached.
+var ErrOffline = errors.New("remote is offline")
+
+// Options configures a Monitor.
+type Options struct {
+	// Probe checks that the remote answers. It should honour ctx, but the
+	// monitor doesn't rely on it: a probe still running at ProbeTimeout
+	// counts as failed.
+	Probe func(ctx context.Context) error
+	// ProbeTimeout bounds one probe (default 10s).
+	ProbeTimeout time.Duration
+	// IdleInterval is how often to probe while online and no request has
+	// succeeded recently (default 1m).
+	IdleInterval time.Duration
+	// MinBackoff and MaxBackoff bound the probe interval while offline
+	// (defaults 1s and 30s). It doubles after each failed probe.
+	MinBackoff, MaxBackoff time.Duration
+	// OnOffline is called (from the monitor's goroutine) each time the state
+	// becomes Offline, e.g. to drop connections that may be stuck.
+	OnOffline func()
+	Log       *slog.Logger
+}
+
+// Monitor tracks connectivity to one remote.
+type Monitor struct {
+	o    Options
+	kick chan struct{}
+
+	mu      sync.Mutex
+	state   State
+	changed chan struct{} // closed and replaced on every state change
+	lastOK  time.Time
+	backoff time.Duration
+	probing bool // a probe goroutine is still running (maybe stuck)
+	subs    []func(State)
+}
+
+// New returns a monitor in the Degraded (unknown) state. Call Run to start
+// probing.
+func New(o Options) *Monitor {
+	if o.ProbeTimeout <= 0 {
+		o.ProbeTimeout = 10 * time.Second
+	}
+	if o.IdleInterval <= 0 {
+		o.IdleInterval = time.Minute
+	}
+	if o.MinBackoff <= 0 {
+		o.MinBackoff = time.Second
+	}
+	if o.MaxBackoff < o.MinBackoff {
+		o.MaxBackoff = max(30*time.Second, o.MinBackoff)
+	}
+	if o.Log == nil {
+		o.Log = slog.New(slog.DiscardHandler)
+	}
+	return &Monitor{o: o, kick: make(chan struct{}, 1), changed: make(chan struct{}), backoff: o.MinBackoff}
+}
+
+// State returns the current state.
+func (m *Monitor) State() State {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.state
+}
+
+// Offline reports whether requests needing the network should fail at once.
+func (m *Monitor) Offline() bool { return m.State() == Offline }
+
+// Watch returns the current state and a channel that is closed at the next
+// state change.
+func (m *Monitor) Watch() (State, <-chan struct{}) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.state, m.changed
+}
+
+// Subscribe registers f to be called (synchronously, from whichever
+// goroutine changed the state) after every state change. f must not block.
+func (m *Monitor) Subscribe(f func(State)) {
+	m.mu.Lock()
+	m.subs = append(m.subs, f)
+	m.mu.Unlock()
+}
+
+// Report records the outcome of a real request that needed the network. A
+// success proves the remote is reachable. A failure makes the state
+// Degraded and triggers a probe; only the probe declares the remote
+// offline, because one failed request may just be a bad file. Callers
+// should not report errors that say nothing about connectivity (not found,
+// cancelled by the user, …).
+func (m *Monitor) Report(err error) {
+	if err == nil {
+		m.mu.Lock()
+		m.lastOK = time.Now()
+		m.mu.Unlock()
+		m.set(Online)
+		return
+	}
+	m.mu.Lock()
+	st := m.state
+	m.mu.Unlock()
+	if st == Online {
+		m.set(Degraded)
+	}
+	m.Kick()
+}
+
+// Kick asks for a probe as soon as possible (network configuration changed,
+// a request failed, …). Kicks are coalesced.
+func (m *Monitor) Kick() {
+	select {
+	case m.kick <- struct{}{}:
+	default:
+	}
+}
+
+func (m *Monitor) set(s State) {
+	m.mu.Lock()
+	if m.state == s {
+		m.mu.Unlock()
+		return
+	}
+	old := m.state
+	m.state = s
+	close(m.changed)
+	m.changed = make(chan struct{})
+	if s == Online {
+		m.backoff = m.o.MinBackoff
+	}
+	subs := append([]func(State){}, m.subs...)
+	m.mu.Unlock()
+
+	m.o.Log.Info("connectivity changed", "from", old, "to", s)
+	if s == Offline && m.o.OnOffline != nil {
+		m.o.OnOffline()
+	}
+	for _, f := range subs {
+		f(s)
+	}
+}
+
+// Run probes until ctx ends: at once, then on the schedule for the current
+// state, and whenever kicked.
+func (m *Monitor) Run(ctx context.Context) {
+	timer := time.NewTimer(0)
+	defer timer.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-timer.C:
+		case <-m.kick:
+			// Coalesce bursts (a link change produces several events).
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(100 * time.Millisecond):
+			}
+			select {
+			case <-m.kick:
+			default:
+			}
+		}
+		m.probe(ctx)
+		timer.Reset(m.nextProbe())
+	}
+}
+
+// nextProbe returns how long to wait before the next scheduled probe.
+func (m *Monitor) nextProbe() time.Duration {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	switch m.state {
+	case Online:
+		// Real traffic counts as a probe.
+		if d := time.Until(m.lastOK.Add(m.o.IdleInterval)); d > 0 {
+			return d
+		}
+		return m.o.IdleInterval
+	case Offline:
+		d := m.backoff
+		m.backoff = min(m.backoff*2, m.o.MaxBackoff)
+		return d
+	default:
+		return m.o.MinBackoff
+	}
+}
+
+// probe runs one probe and updates the state.
+func (m *Monitor) probe(ctx context.Context) {
+	m.mu.Lock()
+	if m.probing {
+		// The previous probe is still stuck in the backend: that's an answer.
+		m.mu.Unlock()
+		m.o.Log.Debug("previous probe still running")
+		m.set(Offline)
+		return
+	}
+	m.probing = true
+	m.mu.Unlock()
+
+	pctx, cancel := context.WithTimeout(ctx, m.o.ProbeTimeout)
+	defer cancel()
+	res := make(chan error, 1)
+	start := time.Now()
+	go func() {
+		err := m.o.Probe(pctx)
+		m.mu.Lock()
+		m.probing = false
+		m.mu.Unlock()
+		res <- err
+	}()
+	var err error
+	select {
+	case err = <-res:
+	case <-pctx.Done():
+		err = pctx.Err()
+	}
+	if ctx.Err() != nil {
+		return
+	}
+	if err != nil {
+		m.o.Log.Debug("probe failed", "err", err, "after", time.Since(start).Round(time.Millisecond))
+		m.set(Offline)
+		return
+	}
+	m.mu.Lock()
+	m.lastOK = time.Now()
+	m.mu.Unlock()
+	m.set(Online)
+}

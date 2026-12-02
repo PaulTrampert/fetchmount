@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -67,4 +68,86 @@ func TestLazySlowConnectDoesNotBlockCallers(t *testing.T) {
 		t.Error("caller waited for the connection attempt")
 	}
 	close(release)
+}
+
+type shutdownRemote struct {
+	Remote
+	shut chan struct{}
+}
+
+func (s *shutdownRemote) Shutdown(context.Context) error { close(s.shut); return nil }
+
+func TestLazyResetAndProbe(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	tries := 0
+	up := false
+	var last *shutdownRemote
+	l := NewLazy(dir)
+	l.RetryAfter = time.Hour
+	l.Connect = func(ctx context.Context, spec string) (Remote, error) {
+		tries++
+		if !up {
+			return nil, errors.New("connection refused")
+		}
+		r, err := New(ctx, spec)
+		if err != nil {
+			return nil, err
+		}
+		last = &shutdownRemote{Remote: r, shut: make(chan struct{})}
+		return last, nil
+	}
+	if err := l.Probe(ctx); err == nil {
+		t.Fatal("probe succeeded while down")
+	}
+	up = true
+	// Probe ignores the RetryAfter cache that other calls honour.
+	if _, err := l.List(ctx, ""); err == nil {
+		t.Error("List should return the cached error")
+	}
+	if err := l.Probe(ctx); err != nil || tries != 2 {
+		t.Fatalf("probe: %v, tries %d", err, tries)
+	}
+	first := last
+	l.Reset()
+	select {
+	case <-first.shut:
+	case <-time.After(time.Second):
+		t.Error("old remote not shut down")
+	}
+	if _, err := l.List(ctx, ""); err != nil || tries != 3 {
+		t.Errorf("after reset: %v, tries %d", err, tries)
+	}
+}
+
+// A probe doesn't wait behind a connection attempt that is stuck (made
+// while the network was down); it starts a new one.
+func TestProbeAbandonsStuckAttempt(t *testing.T) {
+	dir := t.TempDir()
+	stuck := make(chan struct{})
+	defer close(stuck)
+	var mu sync.Mutex
+	calls := 0
+	l := NewLazy(dir)
+	l.Connect = func(ctx context.Context, spec string) (Remote, error) {
+		mu.Lock()
+		calls++
+		first := calls == 1
+		mu.Unlock()
+		if first {
+			<-stuck
+			return nil, errors.New("too late")
+		}
+		return New(ctx, spec)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	if err := l.Probe(ctx); err == nil {
+		t.Fatal("first probe succeeded")
+	}
+	ctx2, cancel2 := context.WithTimeout(context.Background(), time.Second)
+	defer cancel2()
+	if err := l.Probe(ctx2); err != nil {
+		t.Errorf("second probe: %v", err)
+	}
 }

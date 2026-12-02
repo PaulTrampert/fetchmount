@@ -301,3 +301,47 @@ func TestWaitListedTimeout(t *testing.T) {
 		t.Error(err)
 	}
 }
+
+// Directories given up on while offline are listed again on Retry (which
+// the daemon calls when the remote comes back online).
+func TestRetryAfterGivingUp(t *testing.T) {
+	db, r := setup(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	w := New(db, r, 2, quiet)
+	w.Retry() // before Start: no-op
+	var mu sync.Mutex
+	offline := true
+	r.Fault = func(ctx context.Context, op, p string) error {
+		mu.Lock()
+		defer mu.Unlock()
+		if op == remotetest.OpList && p != "" && offline {
+			return errors.New("network down")
+		}
+		return nil
+	}
+	w.MaxAttempts = 1
+	w.Start(ctx)
+	waitDone(t, w)
+	if w.Failed() == 0 {
+		t.Fatal("expected failures")
+	}
+	mu.Lock()
+	offline = false
+	mu.Unlock()
+	w.Retry()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		st, _ := db.Stats(ctx)
+		if st.Unlisted == 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("unlisted dirs remain: %+v", st)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if w.Failed() != 0 {
+		t.Errorf("failed = %d after retry", w.Failed())
+	}
+}

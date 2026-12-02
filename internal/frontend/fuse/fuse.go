@@ -3,9 +3,11 @@
 // Metadata operations (lookup, getattr, readdir, statfs, getxattr) are
 // answered from the local DB only. The one exception is a directory the
 // first walk hasn't reached yet: it is listed first, with a bounded wait.
-// Content is hydrated on the first read, never on open.
+// Content is hydrated on the first read or write, never on open.
 //
-// M0 is read-only: the filesystem is mounted "ro".
+// Writes and structural changes go to the local directory through the node
+// manager, which queues them for the remote (§8.5, §8.6); none of them
+// waits for the network.
 package fuse
 
 import (
@@ -21,17 +23,24 @@ import (
 	"github.com/hanwen/go-fuse/v2/fs"
 	"github.com/hanwen/go-fuse/v2/fuse"
 
-	"github.com/PaulTrampert/cloud-fs/internal/backing"
+	"github.com/PaulTrampert/cloud-fs/internal/conn"
+	nodemgr "github.com/PaulTrampert/cloud-fs/internal/node"
 	"github.com/PaulTrampert/cloud-fs/internal/store"
 )
 
 // StatusXattr exposes a node's sync state (PLAN.md §10.1).
 const StatusXattr = "user.cloudfs.status"
 
+// ConnectivityXattr, on the mount root only, exposes the connectivity
+// monitor's state: online, degraded or offline.
+const ConnectivityXattr = "user.cloudfs.connectivity"
+
 // Status values reported through StatusXattr.
 const (
-	StatusCloudOnly = "cloud-only" // stub
-	StatusLocal     = "local"      // hydrated
+	StatusCloudOnly = "cloud-only"     // stub
+	StatusLocal     = "local"          // hydrated, in sync
+	StatusPending   = "pending-upload" // changed locally, upload queued
+	StatusLocalOnly = "local-only"     // matches the ignore list; never synced
 	StatusDir       = "dir"
 )
 
@@ -50,8 +59,11 @@ type Options struct {
 	DB       *store.DB
 	Lister   Lister
 	Hydrator Hydrator
-	Backing  *backing.Dir
-	Log      *slog.Logger
+	Nodes    *nodemgr.Manager
+	// Conn, if set, is the connectivity monitor: while it says offline,
+	// lookups don't wait for unlisted directories.
+	Conn *conn.Monitor
+	Log  *slog.Logger
 	// ListWait bounds how long lookup/readdir wait for an unlisted directory.
 	ListWait time.Duration
 	// FsName is shown as the mount source (e.g. "cloudfs:work").
@@ -83,6 +95,15 @@ var (
 	_ fs.NodeGetxattrer  = (*node)(nil)
 	_ fs.NodeListxattrer = (*node)(nil)
 	_ fs.NodeStatfser    = (*node)(nil)
+	_ fs.NodeWriter      = (*node)(nil)
+	_ fs.NodeFsyncer     = (*node)(nil)
+	_ fs.NodeSetattrer   = (*node)(nil)
+	_ fs.NodeCreater     = (*node)(nil)
+	_ fs.NodeMkdirer     = (*node)(nil)
+	_ fs.NodeUnlinker    = (*node)(nil)
+	_ fs.NodeRmdirer     = (*node)(nil)
+	_ fs.NodeRenamer     = (*node)(nil)
+	_ fs.NodeLinker      = (*node)(nil)
 )
 
 // Mount mounts the filesystem on dir. Call Unmount (or Wait) afterwards.
@@ -97,7 +118,7 @@ func Mount(dir string, o Options) (*FS, error) {
 		MountOptions: fuse.MountOptions{
 			FsName:  o.FsName,
 			Name:    "cloudfs",
-			Options: []string{"ro", "default_permissions"},
+			Options: []string{"default_permissions"},
 			// Max readahead/write are left at go-fuse defaults for M0.
 			Debug: o.Debug,
 		},
@@ -121,7 +142,11 @@ func (f *FS) Unmount() error { return f.server.Unmount() }
 // Wait blocks until the filesystem is unmounted.
 func (f *FS) Wait() { f.server.Wait() }
 
-func (f *FS) fillAttr(n *store.Node, a *fuse.Attr) {
+// fillAttr reports a node's attributes. A file whose content is local
+// reports its local file's size and times (which change as it is written);
+// a stub reports the remote's, with no blocks, so du shows real local
+// usage (§8.2). Either way it's local: no network.
+func (f *FS) fillAttr(ctx context.Context, n *store.Node, a *fuse.Attr) {
 	a.Ino = uint64(n.ID)
 	a.Size = uint64(n.Size)
 	a.Uid, a.Gid = f.uid, f.gid
@@ -132,8 +157,14 @@ func (f *FS) fillAttr(n *store.Node, a *fuse.Attr) {
 	} else {
 		a.Mode = fuse.S_IFREG | n.Mode
 		a.Nlink = 1
-		// Stubs use no disk blocks, so du shows real local usage (§8.2).
 		if n.State != store.StateStub {
+			if st, err := f.opts.Nodes.Stat(ctx, n.ID); err == nil {
+				a.Size, a.Blocks = uint64(st.Size), uint64(st.Blocks)
+				mt, ct := time.Unix(0, st.Mtim.Nano()), time.Unix(0, st.Ctim.Nano())
+				at := time.Unix(0, st.Atim.Nano())
+				a.SetTimes(&at, &mt, &ct)
+				return
+			}
 			a.Blocks = (a.Size + 511) / 512
 		}
 	}
@@ -153,7 +184,7 @@ func (f *FS) stable(n *store.Node) fs.StableAttr {
 // waitListed lists directory id if the walk hasn't yet; errors are logged
 // and otherwise ignored (the caller serves what the DB has).
 func (f *FS) waitListed(ctx context.Context, dir *store.Node) {
-	if dir.Listed || f.opts.Lister == nil {
+	if dir.Listed || f.opts.Lister == nil || (f.opts.Conn != nil && f.opts.Conn.Offline()) {
 		return
 	}
 	ctx, cancel := context.WithTimeout(ctx, f.opts.ListWait)
@@ -164,9 +195,12 @@ func (f *FS) waitListed(ctx context.Context, dir *store.Node) {
 }
 
 func errno(err error) syscall.Errno {
+	var en syscall.Errno
 	switch {
 	case err == nil:
 		return 0
+	case errors.As(err, &en):
+		return en
 	case errors.Is(err, store.ErrNotFound):
 		return syscall.ENOENT
 	case errors.Is(err, context.Canceled):
@@ -203,7 +237,7 @@ func (n *node) Lookup(ctx context.Context, name string, out *fuse.EntryOut) (*fs
 	if err != nil {
 		return nil, errno(err)
 	}
-	n.fsys.fillAttr(child, &out.Attr)
+	n.fsys.fillAttr(ctx, child, &out.Attr)
 	return n.NewInode(ctx, &node{fsys: n.fsys, id: child.ID}, n.fsys.stable(child)), 0
 }
 
@@ -213,7 +247,7 @@ func (n *node) Getattr(ctx context.Context, fh fs.FileHandle, out *fuse.AttrOut)
 	if e != 0 {
 		return e
 	}
-	n.fsys.fillAttr(sn, &out.Attr)
+	n.fsys.fillAttr(ctx, sn, &out.Attr)
 	return 0
 }
 
@@ -236,26 +270,47 @@ func (n *node) Readdir(ctx context.Context) (fs.DirStream, syscall.Errno) {
 	return fs.NewListDirStream(ents), 0
 }
 
-// handle is an open file. Content is hydrated on the first read.
+// handle is an open file. Content is hydrated on the first read or write.
 type handle struct {
-	mu  sync.Mutex
-	f   *os.File
-	err syscall.Errno // hydration failed; later reads on this handle fail at once
+	mu       sync.Mutex
+	f        *os.File
+	err      syscall.Errno // hydration failed; later reads on this handle fail at once
+	writable bool
+	append   bool
+	wrote    bool // written since opened (or last fsync)
 }
 
-// Open implements fs.NodeOpener. It never touches the network.
+// Open implements fs.NodeOpener. It never touches the network: a stub is
+// hydrated on the first read or write, and one opened with O_TRUNC never
+// needs to be.
 func (n *node) Open(ctx context.Context, flags uint32) (fs.FileHandle, uint32, syscall.Errno) {
-	if flags&syscall.O_ACCMODE != syscall.O_RDONLY {
-		return nil, 0, syscall.EROFS
+	h := &handle{
+		writable: flags&syscall.O_ACCMODE != syscall.O_RDONLY,
+		append:   flags&syscall.O_APPEND != 0,
 	}
-	// Content never changes under an open file in M0, so the kernel may keep
-	// its page cache across opens.
-	return &handle{}, fuse.FOPEN_KEEP_CACHE, 0
+	if !h.writable {
+		// Nothing changes content under a reader except writes through
+		// this mount, which keep the kernel's page cache up to date.
+		return h, fuse.FOPEN_KEEP_CACHE, 0
+	}
+	nodes := n.fsys.opts.Nodes
+	if flags&syscall.O_TRUNC != 0 {
+		if err := nodes.Truncate(ctx, n.id, 0); err != nil {
+			return nil, 0, errno(err)
+		}
+		h.wrote = true
+	}
+	nodes.OpenWriter(n.id)
+	return h, 0, 0
 }
 
 func (n *node) file(ctx context.Context, h *handle) (*os.File, syscall.Errno) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	return n.fileLocked(ctx, h)
+}
+
+func (n *node) fileLocked(ctx context.Context, h *handle) (*os.File, syscall.Errno) {
 	if h.f != nil {
 		return h.f, 0
 	}
@@ -275,9 +330,16 @@ func (n *node) file(ctx context.Context, h *handle) (*os.File, syscall.Errno) {
 		}
 		return nil, errno(err)
 	}
-	f, err := n.fsys.opts.Backing.OpenFile(n.id)
+	flags := os.O_RDONLY
+	if h.writable {
+		flags = os.O_RDWR
+		if h.append {
+			flags |= os.O_APPEND
+		}
+	}
+	f, err := n.fsys.opts.Nodes.OpenContent(ctx, n.id, flags)
 	if err != nil {
-		n.fsys.opts.Log.Error("opening hydrated content", "node", n.id, "err", err)
+		n.fsys.opts.Log.Error("opening local content", "node", n.id, "err", err)
 		return nil, syscall.EIO
 	}
 	h.f = f
@@ -308,17 +370,180 @@ func (n *node) Read(ctx context.Context, fh fs.FileHandle, dest []byte, off int6
 	return fuse.ReadResultData(dest[:m]), 0
 }
 
-// Release implements fs.NodeReleaser.
-func (n *node) Release(ctx context.Context, fh fs.FileHandle) syscall.Errno {
-	if h, ok := fh.(*handle); ok {
-		h.mu.Lock()
-		if h.f != nil {
-			h.f.Close()
-			h.f = nil
+// Write implements fs.NodeWriter.
+func (n *node) Write(ctx context.Context, fh fs.FileHandle, data []byte, off int64) (uint32, syscall.Errno) {
+	h, ok := fh.(*handle)
+	if !ok || !h.writable {
+		return 0, syscall.EBADF
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	f, e := n.fileLocked(ctx, h)
+	if e != 0 {
+		return 0, e
+	}
+	nodes := n.fsys.opts.Nodes
+	if !h.wrote {
+		// Recorded before the data is written, so the DB never says clean
+		// about a changed file.
+		if err := nodes.MarkDirty(context.WithoutCancel(ctx), n.id); err != nil {
+			n.fsys.opts.Log.Error("recording a write", "node", n.id, "err", err)
+			return 0, errno(err)
 		}
-		h.mu.Unlock()
+		h.wrote = true
+	}
+	// pwrite on an O_APPEND descriptor appends, whatever the offset.
+	w, err := syscall.Pwrite(int(f.Fd()), data, off)
+	if err != nil {
+		return uint32(max(w, 0)), fs.ToErrno(err)
+	}
+	if err := nodes.FlushIfOld(context.WithoutCancel(ctx), n.id); err != nil {
+		n.fsys.opts.Log.Warn("queueing upload", "node", n.id, "err", err)
+	}
+	return uint32(w), 0
+}
+
+// Fsync implements fs.NodeFsyncer: the data is synced locally and an
+// upload is queued.
+func (n *node) Fsync(ctx context.Context, fh fs.FileHandle, flags uint32) syscall.Errno {
+	h, ok := fh.(*handle)
+	if !ok {
+		return 0
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.f != nil {
+		if err := h.f.Sync(); err != nil {
+			return fs.ToErrno(err)
+		}
+	}
+	if h.wrote {
+		if err := n.fsys.opts.Nodes.Changed(context.WithoutCancel(ctx), n.id); err != nil {
+			return errno(err)
+		}
+		h.wrote = false
 	}
 	return 0
+}
+
+// Release implements fs.NodeReleaser. Changes made through the handle are
+// queued for upload (after the debounce).
+func (n *node) Release(ctx context.Context, fh fs.FileHandle) syscall.Errno {
+	h, ok := fh.(*handle)
+	if !ok {
+		return 0
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.f != nil {
+		h.f.Close()
+		h.f = nil
+	}
+	if h.writable {
+		if err := n.fsys.opts.Nodes.CloseWriter(context.Background(), n.id, h.wrote); err != nil {
+			n.fsys.opts.Log.Error("queueing upload", "node", n.id, "err", err)
+		}
+	}
+	return 0
+}
+
+// Setattr implements fs.NodeSetattrer (truncate, chmod, utimes).
+func (n *node) Setattr(ctx context.Context, fh fs.FileHandle, in *fuse.SetAttrIn, out *fuse.AttrOut) syscall.Errno {
+	nodes := n.fsys.opts.Nodes
+	if uid, ok := in.GetUID(); ok && uid != n.fsys.uid {
+		return syscall.EPERM
+	}
+	if gid, ok := in.GetGID(); ok && gid != n.fsys.gid {
+		return syscall.EPERM
+	}
+	if size, ok := in.GetSize(); ok {
+		sn, e := n.get(ctx)
+		if e != 0 {
+			return e
+		}
+		if sn.State == store.StateStub && size != 0 {
+			// Keeping part of the content means having it first.
+			if err := n.fsys.opts.Hydrator.Ensure(ctx, n.id); err != nil {
+				return errno(err)
+			}
+		}
+		if err := nodes.Truncate(ctx, n.id, int64(size)); err != nil {
+			return errno(err)
+		}
+	}
+	if mode, ok := in.GetMode(); ok {
+		if err := nodes.Chmod(ctx, n.id, mode); err != nil {
+			return errno(err)
+		}
+	}
+	at, aok := in.GetATime()
+	mt, mok := in.GetMTime()
+	if aok || mok {
+		var ap, mp *time.Time
+		if aok {
+			ap = &at
+		}
+		if mok {
+			mp = &mt
+		}
+		if err := nodes.SetTimes(ctx, n.id, ap, mp); err != nil {
+			return errno(err)
+		}
+	}
+	return n.Getattr(ctx, fh, out)
+}
+
+// newChild returns the inode for a node just created in n.
+func (n *node) newChild(ctx context.Context, c *store.Node, out *fuse.EntryOut) *fs.Inode {
+	n.fsys.fillAttr(ctx, c, &out.Attr)
+	return n.NewInode(ctx, &node{fsys: n.fsys, id: c.ID}, n.fsys.stable(c))
+}
+
+// Create implements fs.NodeCreater.
+func (n *node) Create(ctx context.Context, name string, flags uint32, mode uint32, out *fuse.EntryOut) (*fs.Inode, fs.FileHandle, uint32, syscall.Errno) {
+	c, f, err := n.fsys.opts.Nodes.Create(ctx, n.id, name, mode&0o7777, int(flags))
+	if err != nil {
+		return nil, nil, 0, errno(err)
+	}
+	h := &handle{f: f, writable: true, append: flags&syscall.O_APPEND != 0}
+	return n.newChild(ctx, c, out), h, 0, 0
+}
+
+// Mkdir implements fs.NodeMkdirer.
+func (n *node) Mkdir(ctx context.Context, name string, mode uint32, out *fuse.EntryOut) (*fs.Inode, syscall.Errno) {
+	c, err := n.fsys.opts.Nodes.Mkdir(ctx, n.id, name, mode&0o7777)
+	if err != nil {
+		return nil, errno(err)
+	}
+	return n.newChild(ctx, c, out), 0
+}
+
+// Unlink implements fs.NodeUnlinker.
+func (n *node) Unlink(ctx context.Context, name string) syscall.Errno {
+	return errno(n.fsys.opts.Nodes.Unlink(ctx, n.id, name))
+}
+
+// Rmdir implements fs.NodeRmdirer.
+func (n *node) Rmdir(ctx context.Context, name string) syscall.Errno {
+	return errno(n.fsys.opts.Nodes.Rmdir(ctx, n.id, name))
+}
+
+// Rename implements fs.NodeRenamer. RENAME_EXCHANGE isn't supported.
+func (n *node) Rename(ctx context.Context, name string, newParent fs.InodeEmbedder, newName string, flags uint32) syscall.Errno {
+	const noReplace, exchange, whiteout = 1, 2, 4
+	if flags&(exchange|whiteout) != 0 {
+		return syscall.EINVAL
+	}
+	np, ok := newParent.(*node)
+	if !ok {
+		return syscall.EXDEV
+	}
+	return errno(n.fsys.opts.Nodes.Rename(ctx, n.id, name, np.id, newName, flags&noReplace != 0))
+}
+
+// Link implements fs.NodeLinker: hard links aren't supported (§8.6).
+func (n *node) Link(ctx context.Context, target fs.InodeEmbedder, name string, out *fuse.EntryOut) (*fs.Inode, syscall.Errno) {
+	return nil, syscall.EPERM
 }
 
 func status(n *store.Node) string {
@@ -327,6 +552,10 @@ func status(n *store.Node) string {
 		return StatusDir
 	case n.State == store.StateStub:
 		return StatusCloudOnly
+	case n.LocalOnly:
+		return StatusLocalOnly
+	case n.State == store.StateDirty:
+		return StatusPending
 	default:
 		return StatusLocal
 	}
@@ -334,14 +563,23 @@ func status(n *store.Node) string {
 
 // Getxattr implements fs.NodeGetxattrer.
 func (n *node) Getxattr(ctx context.Context, attr string, dest []byte) (uint32, syscall.Errno) {
-	if attr != StatusXattr {
+	var v string
+	switch {
+	case attr == StatusXattr:
+		sn, e := n.get(ctx)
+		if e != 0 {
+			return 0, e
+		}
+		v = status(sn)
+	case attr == ConnectivityXattr && n.id == store.RootID && n.fsys.opts.Conn != nil:
+		v = n.fsys.opts.Conn.State().String()
+	default:
 		return 0, syscall.ENODATA
 	}
-	sn, e := n.get(ctx)
-	if e != 0 {
-		return 0, e
-	}
-	v := status(sn)
+	return xattrValue(v, dest)
+}
+
+func xattrValue(v string, dest []byte) (uint32, syscall.Errno) {
 	if len(dest) == 0 {
 		return uint32(len(v)), 0
 	}
@@ -354,19 +592,16 @@ func (n *node) Getxattr(ctx context.Context, attr string, dest []byte) (uint32, 
 // Listxattr implements fs.NodeListxattrer.
 func (n *node) Listxattr(ctx context.Context, dest []byte) (uint32, syscall.Errno) {
 	v := StatusXattr + "\x00"
-	if len(dest) == 0 {
-		return uint32(len(v)), 0
+	if n.id == store.RootID && n.fsys.opts.Conn != nil {
+		v += ConnectivityXattr + "\x00"
 	}
-	if len(dest) < len(v) {
-		return uint32(len(v)), syscall.ERANGE
-	}
-	return uint32(copy(dest, v)), 0
+	return xattrValue(v, dest)
 }
 
 // Statfs implements fs.NodeStatfser: the local filesystem's numbers (§8.2).
 func (n *node) Statfs(ctx context.Context, out *fuse.StatfsOut) syscall.Errno {
 	var st syscall.Statfs_t
-	if err := syscall.Statfs(n.fsys.opts.Backing.Root(), &st); err != nil {
+	if err := n.fsys.opts.Nodes.Backing().Statfs(&st); err != nil {
 		return fs.ToErrno(err)
 	}
 	out.FromStatfsT(&st)

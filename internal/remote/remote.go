@@ -9,11 +9,13 @@ import (
 	"io"
 	"path"
 	"sync"
+	"time"
 
 	"github.com/rclone/rclone/fs"
 	"github.com/rclone/rclone/fs/config"
 	"github.com/rclone/rclone/fs/config/configfile"
 	"github.com/rclone/rclone/fs/hash"
+	"github.com/rclone/rclone/fs/object"
 
 	"github.com/PaulTrampert/cloud-fs/internal/store"
 )
@@ -21,12 +23,27 @@ import (
 // ErrNotFound is returned when a remote path doesn't exist.
 var ErrNotFound = errors.New("remote: not found")
 
-// Remote is what the walker and hydrator need from a backend.
+// Remote is what the walker, hydrator and uploader need from a backend.
+// Paths use "/" with no leading slash; "" is the remote root.
 type Remote interface {
 	// List returns the entries of dir ("" is the remote root).
 	List(ctx context.Context, dir string) ([]store.Entry, error)
 	// Open starts downloading the file at p.
 	Open(ctx context.Context, p string) (io.ReadCloser, store.Entry, error)
+	// Put uploads size bytes from r to the file at p, replacing any file
+	// already there (as an update, so backends that keep version history
+	// keep it), and returns the new file's metadata.
+	Put(ctx context.Context, p string, r io.Reader, size int64, mtime time.Time) (store.Entry, error)
+	// Mkdir creates directory p. It succeeds if p already exists.
+	Mkdir(ctx context.Context, p string) error
+	// Move renames the file or directory at from to to, replacing a file
+	// (or empty directory) already at to. It returns ErrNotFound if from
+	// doesn't exist.
+	Move(ctx context.Context, from, to string, dir bool) error
+	// Delete removes the file at p, or ErrNotFound.
+	Delete(ctx context.Context, p string) error
+	// Rmdir removes the empty directory at p, or ErrNotFound.
+	Rmdir(ctx context.Context, p string) error
 	// HashType is the hash the hydrator should compute while downloading
 	// (hash.None if the backend has none).
 	HashType() hash.Type
@@ -146,6 +163,122 @@ func (r *Rclone) Open(ctx context.Context, p string) (io.ReadCloser, store.Entry
 		return nil, store.Entry{}, err
 	}
 	return rc, r.entry(ctx, o), nil
+}
+
+// Put implements Remote.
+func (r *Rclone) Put(ctx context.Context, p string, in io.Reader, size int64, mtime time.Time) (store.Entry, error) {
+	info := object.NewStaticObjectInfo(p, mtime, size, true, nil, r.f)
+	var o fs.Object
+	old, err := r.f.NewObject(ctx, p)
+	switch {
+	case err == nil:
+		// Update keeps the object's identity (and version history, on
+		// backends that have it); Put would create a duplicate on Drive.
+		err = old.Update(ctx, in, info)
+		o = old
+	case errors.Is(err, fs.ErrorObjectNotFound):
+		o, err = r.f.Put(ctx, in, info)
+	}
+	if err != nil {
+		return store.Entry{}, err
+	}
+	return r.entry(ctx, o), nil
+}
+
+// Mkdir implements Remote.
+func (r *Rclone) Mkdir(ctx context.Context, p string) error { return r.f.Mkdir(ctx, p) }
+
+// Move implements Remote.
+func (r *Rclone) Move(ctx context.Context, from, to string, dir bool) error {
+	if dir {
+		mv := r.f.Features().DirMove
+		if mv == nil {
+			return fmt.Errorf("remote %s can't move directories", r)
+		}
+		if _, err := r.f.List(ctx, from); errors.Is(err, fs.ErrorDirNotFound) {
+			return fmt.Errorf("%w: %s", ErrNotFound, from)
+		}
+		// DirMove refuses an existing destination; rename(2) replaces an
+		// empty one.
+		if _, err := r.f.List(ctx, to); err == nil {
+			if err := r.f.Rmdir(ctx, to); err != nil {
+				return err
+			}
+		}
+		return mv(ctx, r.f, from, to)
+	}
+	src, err := r.f.NewObject(ctx, from)
+	if errors.Is(err, fs.ErrorObjectNotFound) || errors.Is(err, fs.ErrorIsDir) {
+		return fmt.Errorf("%w: %s", ErrNotFound, from)
+	}
+	if err != nil {
+		return err
+	}
+	// Server-side moves (sftp rename, Drive/OneDrive PATCH) don't all
+	// replace an existing file, so remove it first.
+	if dst, err := r.f.NewObject(ctx, to); err == nil {
+		if err := dst.Remove(ctx); err != nil {
+			return err
+		}
+	} else if !errors.Is(err, fs.ErrorObjectNotFound) {
+		return err
+	}
+	if mv := r.f.Features().Move; mv != nil {
+		_, err := mv(ctx, src, to)
+		if !errors.Is(err, fs.ErrorCantMove) {
+			return err
+		}
+	}
+	// No server-side move: copy the content, then delete the source.
+	err = fs.ErrorCantCopy
+	if cp := r.f.Features().Copy; cp != nil {
+		_, err = cp(ctx, src, to)
+	}
+	if errors.Is(err, fs.ErrorCantCopy) {
+		var rc io.ReadCloser
+		if rc, err = src.Open(ctx); err == nil {
+			_, err = r.f.Put(ctx, rc, object.NewStaticObjectInfo(to, src.ModTime(ctx), src.Size(), true, nil, r.f))
+			rc.Close()
+		}
+	}
+	if err != nil {
+		return err
+	}
+	return src.Remove(ctx)
+}
+
+// Delete implements Remote.
+func (r *Rclone) Delete(ctx context.Context, p string) error {
+	o, err := r.f.NewObject(ctx, p)
+	if errors.Is(err, fs.ErrorObjectNotFound) || errors.Is(err, fs.ErrorIsDir) {
+		return fmt.Errorf("%w: %s", ErrNotFound, p)
+	}
+	if err != nil {
+		return err
+	}
+	return o.Remove(ctx)
+}
+
+// Rmdir implements Remote.
+func (r *Rclone) Rmdir(ctx context.Context, p string) error {
+	err := r.f.Rmdir(ctx, p)
+	if err == nil {
+		return nil
+	}
+	// Backends report a missing directory in different ways.
+	if _, lerr := r.f.List(ctx, p); errors.Is(lerr, fs.ErrorDirNotFound) {
+		return fmt.Errorf("%w: %s", ErrNotFound, p)
+	}
+	return err
+}
+
+// Shutdown releases the backend's connections. It may block on a dead
+// connection, so callers that can't wait run it in the background.
+func (r *Rclone) Shutdown(ctx context.Context) error {
+	if s, ok := r.f.(fs.Shutdowner); ok {
+		return s.Shutdown(ctx)
+	}
+	return nil
 }
 
 // FormatHash renders a hash as "type:hex", the form stored in the DB.

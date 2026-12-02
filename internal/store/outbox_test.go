@@ -1,0 +1,248 @@
+package store
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+)
+
+func ops(t *testing.T, d *DB) string {
+	t.Helper()
+	all, err := d.Outbox(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var s []string
+	for _, o := range all {
+		x := fmt.Sprintf("%s %s", o.Kind, o.Path)
+		if o.Path2 != "" {
+			x += "->" + o.Path2
+		}
+		s = append(s, x)
+	}
+	return strings.Join(s, ", ")
+}
+
+func enqueue(t *testing.T, d *DB, o Op) {
+	t.Helper()
+	if err := d.Update(context.Background(), func(tx *Tx) error { return tx.Enqueue(o) }); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestEnqueueMerges(t *testing.T) {
+	ctx := context.Background()
+	d := openTest(t)
+	now := time.Now()
+	enqueue(t, d, Op{Kind: OpUpload, NodeID: 5, Path: "a", NotBefore: now})
+	enqueue(t, d, Op{Kind: OpUpload, NodeID: 5, Path: "a", NotBefore: now.Add(time.Second)})
+	if got := ops(t, d); got != "upload a" {
+		t.Errorf("repeated upload: %s", got)
+	}
+	head, _ := d.NextOp(ctx)
+	if !head.NotBefore.Equal(now.Add(time.Second)) {
+		t.Errorf("debounce not extended: %v", head.NotBefore)
+	}
+	// Not folded once it is running, or when something else came after.
+	d.ClaimOp(ctx, head.ID)
+	enqueue(t, d, Op{Kind: OpUpload, NodeID: 5, Path: "a"})
+	enqueue(t, d, Op{Kind: OpMove, Path: "a", Path2: "b"})
+	enqueue(t, d, Op{Kind: OpUpload, NodeID: 5, Path: "b"})
+	if got := ops(t, d); got != "upload a, upload a, move a->b, upload b" {
+		t.Errorf("got %s", got)
+	}
+}
+
+func TestDeleteThenCreateIsUpdate(t *testing.T) {
+	ctx := context.Background()
+	d := openTest(t)
+	var id int64
+	d.Update(ctx, func(tx *Tx) error {
+		var err error
+		id, err = tx.Insert(NewNode{Parent: RootID, Name: "f", Kind: KindFile, State: StateDirty, Mode: 0o644})
+		return err
+	})
+	enqueue(t, d, Op{Kind: OpDelete, Path: "dir/f"})
+	enqueue(t, d, Op{Kind: OpUpload, NodeID: id, Path: "dir/f"})
+	if got := ops(t, d); got != "upload dir/f" {
+		t.Errorf("delete+upload: %s", got)
+	}
+	if n, _ := d.Get(ctx, id); !n.OnRemote {
+		t.Error("node not marked on remote after cancelling the delete")
+	}
+	// Not when something in between touches the path (here: its parent).
+	d.FinishOp(ctx, mustHead(t, d).ID)
+	enqueue(t, d, Op{Kind: OpDelete, Path: "dir/f"})
+	enqueue(t, d, Op{Kind: OpMove, Path: "dir", Path2: "dir2", IsDir: true})
+	enqueue(t, d, Op{Kind: OpMkdir, Path: "dir"})
+	enqueue(t, d, Op{Kind: OpUpload, NodeID: 9, Path: "dir/f"})
+	if got := ops(t, d); got != "delete dir/f, move dir->dir2, mkdir dir, upload dir/f" {
+		t.Errorf("got %s", got)
+	}
+	// rmdir then mkdir: nothing to do.
+	for o, _ := d.NextOp(ctx); o != nil; o, _ = d.NextOp(ctx) {
+		d.FinishOp(ctx, o.ID)
+	}
+	enqueue(t, d, Op{Kind: OpRmdir, Path: "x"})
+	enqueue(t, d, Op{Kind: OpMkdir, Path: "x"})
+	if got := ops(t, d); got != "" {
+		t.Errorf("rmdir+mkdir: %s", got)
+	}
+	// A running delete is not cancelled.
+	enqueue(t, d, Op{Kind: OpDelete, Path: "g"})
+	d.ClaimOp(ctx, mustHead(t, d).ID)
+	enqueue(t, d, Op{Kind: OpUpload, NodeID: 9, Path: "g"})
+	if got := ops(t, d); got != "delete g, upload g" {
+		t.Errorf("running delete: %s", got)
+	}
+}
+
+// Names with LIKE wildcards don't confuse the "touching" test.
+func TestTouchingIsLiteral(t *testing.T) {
+	d := openTest(t)
+	enqueue(t, d, Op{Kind: OpDelete, Path: "a_b"})
+	enqueue(t, d, Op{Kind: OpMkdir, Path: "a%"})
+	enqueue(t, d, Op{Kind: OpUpload, NodeID: 1, Path: "a_b"})
+	if got := ops(t, d); got != "mkdir a%, upload a_b" {
+		t.Errorf("got %s", got)
+	}
+}
+
+func mustHead(t *testing.T, d *DB) *Op {
+	t.Helper()
+	o, err := d.NextOp(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return o
+}
+
+func TestOutboxLifecycle(t *testing.T) {
+	ctx := context.Background()
+	d := openTest(t)
+	if _, err := d.NextOp(ctx); !errors.Is(err, ErrNotFound) {
+		t.Errorf("empty outbox: %v", err)
+	}
+	enqueue(t, d, Op{Kind: OpMkdir, NodeID: 3, Path: "d"})
+	enqueue(t, d, Op{Kind: OpUpload, NodeID: 4, Path: "d/f"})
+	o := mustHead(t, d)
+	if o.Kind != OpMkdir || o.NodeID != 3 || o.Running {
+		t.Errorf("head = %+v", o)
+	}
+	d.ClaimOp(ctx, o.ID)
+	var running bool
+	d.Update(ctx, func(tx *Tx) error { running, _ = tx.HasRunning(3); return nil })
+	if !running {
+		t.Error("claimed op not running")
+	}
+	nb := time.Unix(2000000000, 0)
+	d.RetryOp(ctx, o.ID, 1, nb, "boom")
+	o = mustHead(t, d)
+	if o.Running || o.Attempts != 1 || !o.NotBefore.Equal(nb) || o.LastError != "boom" {
+		t.Errorf("after retry = %+v", o)
+	}
+	d.ClaimOp(ctx, o.ID)
+	d.ResetRunning(ctx)
+	if o = mustHead(t, d); o.Running {
+		t.Error("ResetRunning")
+	}
+	if ok, _ := d.HasUpload(ctx, 4); !ok {
+		t.Error("HasUpload")
+	}
+	d.Update(ctx, func(tx *Tx) error { return tx.DropPending(4) })
+	if got := ops(t, d); got != "mkdir d" {
+		t.Errorf("after DropPending: %s", got)
+	}
+}
+
+func TestNodeMutations(t *testing.T) {
+	ctx := context.Background()
+	d := openTest(t)
+	mt := time.Unix(1700000000, 0)
+	d.ApplyListing(ctx, RootID, []Entry{
+		{Name: "old", Kind: KindFile, Size: 3, MTime: mt, RemoteID: "rid", Hash: "md5:o"},
+		{Name: ReservedName, Kind: KindDir},
+	})
+	if _, err := d.Lookup(ctx, RootID, ReservedName); !errors.Is(err, ErrNotFound) {
+		t.Error("reserved name listed at the root")
+	}
+	old, _ := d.Lookup(ctx, RootID, "old")
+	if !old.OnRemote || old.LocalOnly {
+		t.Errorf("listed node = %+v", old)
+	}
+	var dir, f int64
+	err := d.Update(ctx, func(tx *Tx) error {
+		var err error
+		if dir, err = tx.Insert(NewNode{Parent: RootID, Name: "d", Kind: KindDir, State: StateClean, Mode: 0o755}); err != nil {
+			return err
+		}
+		if f, err = tx.Insert(NewNode{Parent: dir, Name: ".f.swp", Kind: KindFile, State: StateClean, Mode: 0o600, LocalOnly: true}); err != nil {
+			return err
+		}
+		if _, err := tx.Insert(NewNode{Parent: dir, Name: ".f.swp", Kind: KindFile}); err == nil {
+			return errors.New("duplicate name accepted")
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dn, _ := d.Get(ctx, dir)
+	fn, _ := d.Get(ctx, f)
+	if !dn.Listed || dn.OnRemote || !fn.LocalOnly || fn.Mode != 0o600 {
+		t.Errorf("inserted: %+v %+v", dn, fn)
+	}
+	// Editor save: the temp file is renamed over "old" and takes its identity.
+	err = d.Update(ctx, func(tx *Tx) error {
+		if err := tx.InheritRemote(f, old.ID); err != nil {
+			return err
+		}
+		if err := tx.Delete(old.ID); err != nil {
+			return err
+		}
+		if err := tx.Move(f, RootID, "old"); err != nil {
+			return err
+		}
+		if err := tx.SetLocalOnly(f, false); err != nil {
+			return err
+		}
+		return tx.MarkDirty(f)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	n, _ := d.Lookup(ctx, RootID, "old")
+	if n.ID != f || n.RemoteID != "rid" || !n.OnRemote || n.LocalOnly || n.State != StateDirty || n.LocalSeq != 2 {
+		t.Errorf("after save = %+v", n)
+	}
+	if p, _ := d.LocalPath(ctx, f); p != "old" {
+		t.Errorf("LocalPath = %q", p)
+	}
+	if ds, _ := d.Dirty(ctx); len(ds) != 1 || ds[0].ID != f {
+		t.Errorf("Dirty = %v", ds)
+	}
+
+	// Upload completion: clean only if nothing changed since.
+	v := Version{Size: 7, MTime: mt, Hash: "md5:n"}
+	var clean bool
+	d.Update(ctx, func(tx *Tx) error { clean, err = tx.MarkUploaded(f, 1, v, "sig", true); return err })
+	if n, _ := d.Get(ctx, f); clean || n.State != StateDirty || n.Base.Hash != "md5:n" {
+		t.Errorf("stale upload made it clean: %v %+v", clean, n)
+	}
+	d.Update(ctx, func(tx *Tx) error { clean, err = tx.MarkUploaded(f, 2, v, "sig", true); return err })
+	if n, _ := d.Get(ctx, f); !clean || n.State != StateClean || n.LocalSig != "sig" {
+		t.Errorf("upload not recorded: %v %+v", clean, n)
+	}
+	// Deleting a directory deletes its subtree.
+	d.Update(ctx, func(tx *Tx) error { return tx.Move(f, dir, "x") })
+	d.Update(ctx, func(tx *Tx) error { return tx.Delete(dir) })
+	if _, err := d.Get(ctx, f); !errors.Is(err, ErrNotFound) {
+		t.Errorf("child survived: %v", err)
+	}
+	if err := d.Update(ctx, func(tx *Tx) error { return tx.MarkDirty(f) }); !errors.Is(err, ErrNotFound) {
+		t.Errorf("MarkDirty(missing) = %v", err)
+	}
+}

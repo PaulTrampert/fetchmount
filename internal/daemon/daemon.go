@@ -15,8 +15,11 @@ import (
 
 	"github.com/PaulTrampert/cloud-fs/internal/backing"
 	"github.com/PaulTrampert/cloud-fs/internal/config"
+	"github.com/PaulTrampert/cloud-fs/internal/conn"
 	"github.com/PaulTrampert/cloud-fs/internal/frontend/fuse"
 	"github.com/PaulTrampert/cloud-fs/internal/hydrate"
+	"github.com/PaulTrampert/cloud-fs/internal/node"
+	"github.com/PaulTrampert/cloud-fs/internal/outbox"
 	"github.com/PaulTrampert/cloud-fs/internal/remote"
 	"github.com/PaulTrampert/cloud-fs/internal/store"
 	"github.com/PaulTrampert/cloud-fs/internal/walker"
@@ -67,7 +70,8 @@ func OpenDB(ctx context.Context, stateDir string, p *config.Profile) (*store.DB,
 }
 
 // Run serves the profile until ctx is cancelled.
-// Start-up order follows §8.10: DB → reconcile → mount → walk.
+// Start-up order follows §8.10: DB → reconcile the local directory (it
+// holds the content, underneath the mount) → mount → walk.
 func Run(ctx context.Context, o Options) error {
 	p, log := o.Profile, o.Log
 	db, err := OpenDB(ctx, o.StateDir, p)
@@ -76,25 +80,42 @@ func Run(ctx context.Context, o Options) error {
 	}
 	defer db.Close()
 
-	back, err := backing.Open(filepath.Join(o.StateDir, "cache"))
+	if err := prepareMountpoint(p.Local, log); err != nil {
+		return err
+	}
+	back, err := backing.Open(p.Local)
 	if err != nil {
 		return err
+	}
+	defer back.Close()
+	ignore, err := node.NewIgnore(p.Ignore)
+	if err != nil {
+		return err
+	}
+	nodes := node.New(db, back, log)
+	nodes.SetWriteOptions(node.WriteOptions{Debounce: p.UploadDelay.Duration, MaxDirtyAge: time.Minute, Ignore: ignore})
+	if err := nodes.Recover(ctx); err != nil {
+		return fmt.Errorf("recover: %w", err)
+	}
+	// M0 kept content in a cache under the state directory; it has been
+	// reconciled away (those files are stubs again).
+	if err := os.RemoveAll(filepath.Join(o.StateDir, "cache")); err != nil {
+		log.Warn("removing the old content cache", "err", err)
 	}
 	r := o.Remote
 	if r == nil {
 		r = remote.NewLazy(p.Remote)
 	}
-	h := hydrate.New(db, r, back, p.HydrateTimeout.Duration, log)
-	if err := h.Reconcile(ctx); err != nil {
-		return fmt.Errorf("reconcile: %w", err)
-	}
+	mon := newMonitor(r, p, log)
+	h := hydrate.New(db, r, nodes, p.HydrateTimeout.Duration, log)
+	h.Conn = mon
+	ob := outbox.New(db, r, nodes, mon, p.HydrateTimeout.Duration, log)
+	nodes.OnEnqueue = ob.Wake
 
-	if err := prepareMountpoint(p.Local, log); err != nil {
-		return err
-	}
 	w := walker.New(db, r, p.WalkWorkers, log)
+	w.OnListed = nodes.Materialize
 	f, err := fuse.Mount(p.Local, fuse.Options{
-		DB: db, Lister: w, Hydrator: h, Backing: back, Log: log,
+		DB: db, Lister: w, Hydrator: h, Nodes: nodes, Conn: mon, Log: log,
 		FsName: "cloudfs:" + p.Name, Debug: o.FuseDebug,
 	})
 	if err != nil {
@@ -109,6 +130,19 @@ func Run(ctx context.Context, o Options) error {
 		f.Unmount()
 		return err
 	}
+	mon.Subscribe(func(s conn.State) {
+		if s == conn.Online {
+			go w.Retry()
+		}
+	})
+	go mon.Run(wctx)
+	obDone := make(chan struct{})
+	go func() { ob.Run(wctx); close(obDone) }()
+	go func() {
+		if err := conn.WatchNetwork(wctx, mon.Kick); err != nil {
+			log.Warn("not watching network changes", "err", err)
+		}
+	}()
 
 	unmounted := make(chan struct{})
 	go func() { f.Wait(); close(unmounted) }()
@@ -116,11 +150,14 @@ func Run(ctx context.Context, o Options) error {
 	case <-ctx.Done():
 	case <-unmounted:
 		log.Warn("filesystem unmounted externally")
+		stopWalk()
+		<-obDone
 		return nil
 	}
 
 	notifySystemd("STOPPING=1")
 	stopWalk()
+	<-obDone
 	for i := 0; ; i++ {
 		err := f.Unmount()
 		if err == nil {
@@ -135,6 +172,23 @@ func Run(ctx context.Context, o Options) error {
 	}
 	log.Info("unmounted", "local", p.Local)
 	return nil
+}
+
+// newMonitor returns the connectivity monitor for remote r.
+func newMonitor(r remote.Remote, p *config.Profile, log *slog.Logger) *conn.Monitor {
+	o := conn.Options{
+		ProbeTimeout: p.ProbeTimeout.Duration,
+		Log:          log,
+		Probe: func(ctx context.Context) error {
+			_, err := r.List(ctx, "")
+			return err
+		},
+	}
+	if l, ok := r.(*remote.Lazy); ok {
+		o.Probe = l.Probe
+		o.OnOffline = l.Reset
+	}
+	return conn.New(o)
 }
 
 // prepareMountpoint creates the mount directory and clears a dead mount

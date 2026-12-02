@@ -3,6 +3,8 @@
 // v1 downloads the whole file before the first read returns. Concurrent
 // requests for the same file share one download. A download that makes no
 // progress for the configured timeout is aborted, so callers never hang.
+// While the connectivity monitor says the remote is offline, requests fail
+// at once, and waiters leave as soon as it goes offline.
 package hydrate
 
 import (
@@ -11,12 +13,13 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"os"
 	"sync"
 	"time"
 
 	"github.com/rclone/rclone/fs/hash"
 
-	"github.com/PaulTrampert/cloud-fs/internal/backing"
+	"github.com/PaulTrampert/cloud-fs/internal/conn"
 	"github.com/PaulTrampert/cloud-fs/internal/remote"
 	"github.com/PaulTrampert/cloud-fs/internal/store"
 )
@@ -28,13 +31,30 @@ var (
 	ErrNotFile  = errors.New("hydrate: not a regular file")
 )
 
+// Committer stores downloaded content (the node manager).
+type Committer interface {
+	// CreateTemp creates a file to download node id into.
+	CreateTemp(id int64) (*os.File, string, error)
+	// Discard removes a temporary file.
+	Discard(f *os.File, rel string)
+	// CommitHydration puts the downloaded file in place of the stub.
+	CommitHydration(ctx context.Context, id int64, f *os.File, rel string, v store.Version) error
+}
+
 // Hydrator turns stubs into local files.
 type Hydrator struct {
 	db      *store.DB
 	r       remote.Remote
-	back    *backing.Dir
+	back    Committer
 	timeout time.Duration // without progress
 	log     *slog.Logger
+
+	// Conn, if set, is told the outcome of every download and is asked
+	// before starting one.
+	Conn *conn.Monitor
+	// SlowAfter: a download that gets no data for this long asks Conn for
+	// a probe, so a hung connection is noticed well before the timeout.
+	SlowAfter time.Duration
 
 	mu       sync.Mutex
 	inflight map[int64]*call
@@ -50,26 +70,8 @@ type call struct {
 
 // New returns a hydrator. timeout is the longest a download may go without
 // receiving any data.
-func New(db *store.DB, r remote.Remote, back *backing.Dir, timeout time.Duration, log *slog.Logger) *Hydrator {
+func New(db *store.DB, r remote.Remote, back Committer, timeout time.Duration, log *slog.Logger) *Hydrator {
 	return &Hydrator{db: db, r: r, back: back, timeout: timeout, log: log, inflight: map[int64]*call{}}
-}
-
-// Reconcile fixes up the DB after a restart: files recorded as hydrated whose
-// content is missing become stubs again.
-func (h *Hydrator) Reconcile(ctx context.Context) error {
-	ids, err := h.db.FilesInState(ctx, store.StateClean)
-	if err != nil {
-		return err
-	}
-	for _, id := range ids {
-		if !h.back.Exists(id) {
-			h.log.Warn("hydrated content missing; reverting to stub", "node", id)
-			if err := h.db.MarkStub(ctx, id); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
 }
 
 // Ensure makes sure node id's content is local, downloading it if needed.
@@ -83,8 +85,15 @@ func (h *Hydrator) Ensure(ctx context.Context, id int64) error {
 	if n.Kind != store.KindFile {
 		return ErrNotFile
 	}
-	if n.State != store.StateStub && h.back.Exists(id) {
+	if n.State != store.StateStub {
 		return nil
+	}
+	var connChanged <-chan struct{}
+	if h.Conn != nil {
+		var st conn.State
+		if st, connChanged = h.Conn.Watch(); st == conn.Offline {
+			return fmt.Errorf("hydrate: %w", conn.ErrOffline)
+		}
 	}
 
 	h.mu.Lock()
@@ -115,31 +124,46 @@ func (h *Hydrator) Ensure(ctx context.Context, id int64) error {
 	if c.ctx != nil {
 		stalled = c.ctx.Done()
 	}
-	select {
-	case <-c.done:
-		return c.err
-	case <-stalled:
-		if cause := context.Cause(c.ctx); errors.Is(cause, ErrStalled) {
-			h.mu.Lock()
-			c.waiters--
-			h.mu.Unlock()
-			return cause
-		}
-		// Finished normally (cancel(nil) after download): use its result.
-		<-c.done
-		return c.err
-	case <-ctx.Done():
-		h.mu.Lock()
-		c.waiters--
-		if c.waiters == 0 {
-			// Nobody wants it any more. A later Ensure starts afresh.
-			c.cancel()
-			if h.inflight[id] == c {
-				delete(h.inflight, id)
+	for {
+		select {
+		case <-c.done:
+			return c.err
+		case <-stalled:
+			if cause := context.Cause(c.ctx); errors.Is(cause, ErrStalled) {
+				h.mu.Lock()
+				c.waiters--
+				h.mu.Unlock()
+				return cause
 			}
+			// Finished normally (cancel(nil) after download): use its result.
+			<-c.done
+			return c.err
+		case <-connChanged:
+			var st conn.State
+			if st, connChanged = h.Conn.Watch(); st == conn.Offline {
+				// The download is stuck or about to fail; don't wait for
+				// its timeout.
+				h.leave(id, c)
+				return fmt.Errorf("hydrate: %w", conn.ErrOffline)
+			}
+		case <-ctx.Done():
+			h.leave(id, c)
+			return ctx.Err()
 		}
-		h.mu.Unlock()
-		return ctx.Err()
+	}
+}
+
+// leave stops waiting for c, cancelling the download if nobody else wants it.
+func (h *Hydrator) leave(id int64, c *call) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	c.waiters--
+	if c.waiters == 0 {
+		// A later Ensure starts afresh.
+		c.cancel()
+		if h.inflight[id] == c {
+			delete(h.inflight, id)
+		}
 	}
 }
 
@@ -163,24 +187,33 @@ func (h *Hydrator) download(ctx context.Context, cancel context.CancelCauseFunc,
 
 	// Watchdog: cancel if no bytes arrive for h.timeout (including the
 	// time to open the object).
-	wd := time.AfterFunc(h.timeout, func() { cancel(ErrStalled) })
+	wd := time.AfterFunc(h.timeout, func() {
+		cancel(ErrStalled)
+		h.report(ErrStalled)
+	})
 	defer wd.Stop()
+	slow := h.slowTimer()
+	defer slow.Stop()
 
 	rc, entry, err := h.r.Open(ctx, p)
+	slow.Reset(h.slowAfter())
 	if err != nil {
+		if ctx.Err() == nil && !errors.Is(err, remote.ErrNotFound) {
+			h.report(err)
+		}
 		return err
 	}
 	defer rc.Close()
 	wd.Reset(h.timeout)
 
-	tmp, err := h.back.CreateTemp(n.ID)
+	tmp, tmpRel, err := h.back.CreateTemp(n.ID)
 	if err != nil {
 		return err
 	}
 	committed := false
 	defer func() {
 		if !committed {
-			h.back.Discard(tmp)
+			h.back.Discard(tmp, tmpRel)
 		}
 	}()
 
@@ -194,10 +227,20 @@ func (h *Hydrator) download(ctx context.Context, cancel context.CancelCauseFunc,
 		}
 		w = io.MultiWriter(tmp, hasher)
 	}
-	size, err := io.Copy(w, &progressReader{ctx: ctx, r: rc, onProgress: func() { wd.Reset(h.timeout) }})
+	pr := &progressReader{ctx: ctx, r: rc, onProgress: func() {
+		wd.Reset(h.timeout)
+		slow.Reset(h.slowAfter())
+	}}
+	size, err := io.Copy(w, pr)
 	if err != nil {
+		if ctx.Err() == nil && pr.err != nil {
+			h.report(pr.err)
+		}
 		return err
 	}
+	// The remote answered in full; whatever goes wrong now is not about
+	// connectivity.
+	h.report(nil)
 	if entry.Size >= 0 && size != entry.Size {
 		return fmt.Errorf("%w: got %d bytes, remote says %d", ErrMismatch, size, entry.Size)
 	}
@@ -218,15 +261,31 @@ func (h *Hydrator) download(ctx context.Context, cancel context.CancelCauseFunc,
 			return fmt.Errorf("%w: hash %s, remote says %s", ErrMismatch, v.Hash, want)
 		}
 	}
-	if err := h.back.Commit(tmp, n.ID); err != nil {
-		return err
-	}
 	committed = true
-	if err := h.db.MarkHydrated(context.WithoutCancel(ctx), n.ID, v); err != nil {
-		h.back.Remove(n.ID)
-		return err
+	return h.back.CommitHydration(context.WithoutCancel(ctx), n.ID, tmp, tmpRel, v)
+}
+
+func (h *Hydrator) slowAfter() time.Duration {
+	if h.SlowAfter > 0 {
+		return h.SlowAfter
 	}
-	return nil
+	return 2 * time.Second
+}
+
+// slowTimer kicks the connectivity monitor when a download goes quiet.
+func (h *Hydrator) slowTimer() *time.Timer {
+	return time.AfterFunc(h.slowAfter(), func() {
+		if h.Conn != nil {
+			h.Conn.Kick()
+		}
+	})
+}
+
+// report tells the connectivity monitor how a request went.
+func (h *Hydrator) report(err error) {
+	if h.Conn != nil {
+		h.Conn.Report(err)
+	}
 }
 
 // progressReader reports every successful read and stops on cancellation.
@@ -234,6 +293,7 @@ type progressReader struct {
 	ctx        context.Context
 	r          io.Reader
 	onProgress func()
+	err        error // the last read error from the remote (not EOF)
 }
 
 func (p *progressReader) Read(b []byte) (int, error) {
@@ -243,6 +303,9 @@ func (p *progressReader) Read(b []byte) (int, error) {
 	n, err := p.r.Read(b)
 	if n > 0 {
 		p.onProgress()
+	}
+	if err != nil && err != io.EOF {
+		p.err = err
 	}
 	return n, err
 }
