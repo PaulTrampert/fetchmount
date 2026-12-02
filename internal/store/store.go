@@ -30,7 +30,8 @@ const (
 // as HYDRATING live only in memory, so a crash can't leave them behind.
 type State string
 
-// Persisted states. M2 adds conflict.
+// Persisted states. Conflicts are not a state: they are recorded in the
+// conflicts table, and both versions are ordinary files (PLAN.md §9).
 const (
 	// StateStub: metadata only, content not downloaded.
 	StateStub State = "stub"
@@ -55,6 +56,37 @@ type Version struct {
 	ETag  string // backend object ID / etag, empty if unknown
 	Size  int64
 	MTime time.Time
+}
+
+// Same reports whether a and b are the same version of a file's content:
+// equal hashes when both are known (and of the same type), otherwise equal
+// sizes and modification times no further apart than precision (the
+// backend's mtime precision). ETags aren't compared: rclone gives object
+// IDs, which survive content changes.
+func (a Version) Same(b Version, precision time.Duration) bool {
+	if a.Hash != "" && b.Hash != "" && hashType(a.Hash) == hashType(b.Hash) {
+		return a.Hash == b.Hash
+	}
+	if a.Size != b.Size {
+		return false
+	}
+	d := a.MTime.Sub(b.MTime)
+	if d < 0 {
+		d = -d
+	}
+	return d <= precision
+}
+
+// IsZero reports whether v records no version at all.
+func (v Version) IsZero() bool { return v == Version{} }
+
+func hashType(h string) string {
+	for i := 0; i < len(h); i++ {
+		if h[i] == ':' {
+			return h[:i]
+		}
+	}
+	return ""
 }
 
 // Node is one row of the nodes table.
@@ -99,6 +131,11 @@ type Entry struct {
 	MTime    time.Time
 	RemoteID string
 	Hash     string
+}
+
+// Version returns the content version the entry describes.
+func (e Entry) Version() Version {
+	return Version{Hash: e.Hash, ETag: e.RemoteID, Size: e.Size, MTime: e.MTime}
 }
 
 // DB is the metadata database.
@@ -181,6 +218,25 @@ var migrations = []string{
 	   created_at  INTEGER NOT NULL
 	 );
 	 CREATE INDEX outbox_node ON outbox(node_id);`,
+	// 3: remote changes and conflicts (M2).
+	`ALTER TABLE outbox ADD COLUMN expect_hash  TEXT NOT NULL DEFAULT '';
+	 ALTER TABLE outbox ADD COLUMN expect_size  INTEGER NOT NULL DEFAULT -1; -- -1: nothing expected
+	 ALTER TABLE outbox ADD COLUMN expect_mtime INTEGER NOT NULL DEFAULT 0;
+	 ALTER TABLE outbox ADD COLUMN touched INTEGER NOT NULL DEFAULT 0;
+	 CREATE TABLE conflicts(
+	   id          INTEGER PRIMARY KEY,
+	   kind        TEXT NOT NULL CHECK(kind IN ('both-changed','remote-deleted','local-deleted')),
+	   node_id     INTEGER NOT NULL DEFAULT 0, -- the file at path (no FK: it may go)
+	   copy_id     INTEGER NOT NULL DEFAULT 0, -- the conflict copy, if one was made
+	   path        TEXT NOT NULL,              -- local paths when detected
+	   copy_path   TEXT NOT NULL DEFAULT '',
+	   remote_json TEXT NOT NULL DEFAULT '',   -- the remote version that conflicted
+	   created_at  INTEGER NOT NULL,
+	   resolved_at INTEGER NOT NULL DEFAULT 0,
+	   resolution  TEXT NOT NULL DEFAULT ''
+	 );
+	 CREATE INDEX conflicts_node ON conflicts(node_id) WHERE resolved_at = 0;
+	 CREATE INDEX conflicts_copy ON conflicts(copy_id) WHERE resolved_at = 0;`,
 }
 
 func (d *DB) migrate(ctx context.Context) error {

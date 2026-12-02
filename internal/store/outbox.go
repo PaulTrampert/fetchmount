@@ -39,14 +39,25 @@ type Op struct {
 	NotBefore time.Time
 	LastError string
 	Created   time.Time
+	// Expect, for a delete, is the remote version the local file was
+	// based on: if the remote has changed since, deleting it would lose
+	// someone else's work (PLAN.md §9). Nil means don't check.
+	Expect *Version
+	// Touched is set once an attempt may have changed the remote (an
+	// upload started writing). A retry can't tell its own partial write
+	// from someone else's change, so it doesn't check for conflicts.
+	Touched bool
 }
 
-const opCols = `id, op, coalesce(node_id, 0), path, path2, is_dir, running, attempts, not_before, last_error, created_at`
+const opCols = `id, op, coalesce(node_id, 0), path, path2, is_dir, running, attempts, not_before, last_error, created_at,
+	expect_hash, expect_size, expect_mtime, touched`
 
 func scanOp(s scanner) (*Op, error) {
 	var o Op
-	var nb, created int64
-	err := s.Scan(&o.ID, &o.Kind, &o.NodeID, &o.Path, &o.Path2, &o.IsDir, &o.Running, &o.Attempts, &nb, &o.LastError, &created)
+	var nb, created, emtime, esize int64
+	var ehash string
+	err := s.Scan(&o.ID, &o.Kind, &o.NodeID, &o.Path, &o.Path2, &o.IsDir, &o.Running, &o.Attempts, &nb, &o.LastError, &created,
+		&ehash, &esize, &emtime, &o.Touched)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -54,6 +65,9 @@ func scanOp(s scanner) (*Op, error) {
 		return nil, err
 	}
 	o.NotBefore, o.Created = timeFromDB(nb), timeFromDB(created)
+	if esize >= 0 {
+		o.Expect = &Version{Hash: ehash, Size: esize, MTime: timeFromDB(emtime)}
+	}
 	return &o, nil
 }
 
@@ -115,9 +129,14 @@ func (t *Tx) Enqueue(op Op) error {
 	if op.NodeID != 0 {
 		node = op.NodeID
 	}
+	ehash, esize, emtime := "", int64(-1), int64(0)
+	if op.Expect != nil {
+		ehash, esize, emtime = op.Expect.Hash, op.Expect.Size, timeToDB(op.Expect.MTime)
+	}
 	_, err := t.tx.ExecContext(t.ctx, `
-		INSERT INTO outbox(op, node_id, path, path2, is_dir, not_before, created_at) VALUES(?, ?, ?, ?, ?, ?, ?)`,
-		op.Kind, node, op.Path, op.Path2, op.IsDir, timeToDB(op.NotBefore), time.Now().UnixNano())
+		INSERT INTO outbox(op, node_id, path, path2, is_dir, not_before, created_at, expect_hash, expect_size, expect_mtime)
+		VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		op.Kind, node, op.Path, op.Path2, op.IsDir, timeToDB(op.NotBefore), time.Now().UnixNano(), ehash, esize, emtime)
 	return err
 }
 
@@ -157,6 +176,12 @@ func (d *DB) ClaimOp(ctx context.Context, id int64) error {
 		return ErrNotFound
 	}
 	return nil
+}
+
+// TouchOp records that op id may have changed the remote (see Op.Touched).
+func (d *DB) TouchOp(ctx context.Context, id int64) error {
+	_, err := d.db.ExecContext(ctx, `UPDATE outbox SET touched = 1 WHERE id = ?`, id)
+	return err
 }
 
 // FinishOp removes a completed op.
@@ -201,6 +226,16 @@ func (d *DB) Outbox(ctx context.Context) ([]*Op, error) {
 func (d *DB) HasUpload(ctx context.Context, nodeID int64) (bool, error) {
 	var n int
 	err := d.db.QueryRowContext(ctx, `SELECT count(*) FROM outbox WHERE node_id = ? AND op = 'upload'`, nodeID).Scan(&n)
+	return n > 0, err
+}
+
+// Touching reports whether any queued or running op's path or destination
+// is p, above p or below p: the remote may not yet (or no longer) show
+// what the local tree has there.
+func (t *Tx) Touching(p string) (bool, error) {
+	var n int
+	err := t.tx.QueryRowContext(t.ctx, `SELECT count(*) FROM outbox WHERE `+touching,
+		sql.Named("p", p)).Scan(&n)
 	return n > 0, err
 }
 
