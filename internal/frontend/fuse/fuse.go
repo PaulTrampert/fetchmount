@@ -488,6 +488,10 @@ type handle struct {
 	writable bool
 	append   bool
 	wrote    bool // written since opened (or last fsync)
+	// probe: opened read-only with O_NOATIME. Programs scanning files
+	// (GIO's content type sniffing, indexers, backup tools) open them so;
+	// opening a document doesn't. A probe never downloads a stub.
+	probe bool
 }
 
 // Open implements fs.NodeOpener. It never touches the network: a stub is
@@ -498,6 +502,7 @@ func (n *node) Open(ctx context.Context, flags uint32) (fs.FileHandle, uint32, s
 		writable: flags&syscall.O_ACCMODE != syscall.O_RDONLY,
 		append:   flags&syscall.O_APPEND != 0,
 	}
+	h.probe = !h.writable && flags&syscall.O_NOATIME != 0
 	if !h.writable {
 		// Nothing changes content under a reader except writes through
 		// this mount, which keep the kernel's page cache up to date.
@@ -534,7 +539,7 @@ func (n *node) fileLocked(ctx context.Context, h *handle) (*os.File, syscall.Err
 		return nil, e
 	}
 	if before.State == store.StateStub {
-		if n.fsys.refused(ctx, n.id) {
+		if n.fsys.refused(ctx, n.id, h.probe) {
 			h.err = syscall.EIO
 			return nil, h.err
 		}
@@ -577,16 +582,22 @@ func (n *node) fileLocked(ctx context.Context, h *handle) (*os.File, syscall.Err
 	return f, 0
 }
 
-// refused reports whether the process making request ctx may not download
-// node id. Each refused program is logged once.
-func (f *FS) refused(ctx context.Context, id int64) bool {
+// refused reports whether the request ctx may not download node id: the
+// program is on the no-hydrate list, or (probe) it opened the file as a
+// probe. Each refused program is logged once.
+func (f *FS) refused(ctx context.Context, id int64, probe bool) bool {
 	caller, ok := fuse.FromContext(ctx)
 	if !ok || f.opts.NoHydrate == nil {
-		return false
+		return probe
 	}
 	p, pat, refused := f.opts.NoHydrate.Refused(caller.Pid)
+	msg := "not downloading cloud-only files for this program (no_hydrate)"
 	if !refused {
-		return false
+		if !probe {
+			return false
+		}
+		p, pat = f.opts.NoHydrate.Read(caller.Pid), "O_NOATIME"
+		msg = "not downloading cloud-only files for this program's probes (opened with O_NOATIME: content sniffing, indexing, backups)"
 	}
 	key := pat + "\x00" + p.Argv0
 	f.rmu.Lock()
@@ -594,8 +605,7 @@ func (f *FS) refused(ctx context.Context, id int64) bool {
 	f.refusedSeen[key] = true
 	f.rmu.Unlock()
 	if first {
-		f.opts.Log.Info("not downloading cloud-only files for this program (no_hydrate)",
-			"program", p.String(), "pattern", pat, "node", id)
+		f.opts.Log.Info(msg, "program", p.String(), "pattern", pat, "node", id)
 	} else {
 		f.opts.Log.Debug("refused download", "pid", caller.Pid, "program", p.Argv0, "node", id)
 	}

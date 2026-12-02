@@ -842,3 +842,38 @@ func TestRemoteChangesInotify(t *testing.T) {
 		t.Errorf("revealing queued %+v", ops)
 	}
 }
+
+// A read-only open with O_NOATIME is a probe (GIO's content type sniffing,
+// indexers, backup tools): it gets EIO on a stub rather than downloading
+// it. Other opens, and probes of downloaded files, work as usual.
+func TestProbeDoesNotHydrate(t *testing.T) {
+	e := mount(t, true)
+	read := func(flags int) (string, error) {
+		fd, err := unix.Open(e.p("hello.txt"), flags|unix.O_CLOEXEC, 0)
+		if err != nil {
+			return "", err
+		}
+		defer unix.Close(fd)
+		buf := make([]byte, 4096)
+		n, err := unix.Read(fd, buf)
+		if err != nil {
+			return "", err
+		}
+		return string(buf[:n]), nil
+	}
+	if _, err := read(unix.O_RDONLY | unix.O_NOATIME); !errors.Is(err, syscall.EIO) {
+		t.Errorf("probe of a stub: %v, want EIO", err)
+	}
+	if n := e.r.Calls(remotetest.OpOpen, "hello.txt"); n != 0 {
+		t.Errorf("the probe downloaded the file (%d calls)", n)
+	}
+	if xattr(t, e.p("hello.txt")) != StatusCloudOnly {
+		t.Error("a probe changed the status")
+	}
+	if b, err := read(unix.O_RDONLY); err != nil || b != "hello, world\n" {
+		t.Fatalf("plain read: %q, %v", b, err)
+	}
+	if b, err := read(unix.O_RDONLY | unix.O_NOATIME); err != nil || b != "hello, world\n" {
+		t.Errorf("probe of a downloaded file: %q, %v", b, err)
+	}
+}
