@@ -1,0 +1,419 @@
+// Package watch is the remote watcher (PLAN.md §8.7): it finds changes made
+// on the remote by others and has the node manager apply them.
+//
+// Backends with change notifications (Drive, OneDrive, …) are watched
+// through them: each notification re-lists the directory it concerns, and
+// a full listing runs only every FullInterval as a safety net. Other
+// backends (SMB, SFTP, …) are polled with a full listing every
+// PollInterval. Either way a full listing runs at start-up, to catch up
+// with changes made while the daemon was down, and again whenever the
+// remote comes back after a poll was missed.
+//
+// A full listing walks the remote tree breadth-first and applies each
+// directory as soon as it is listed. Listings never block anyone: they
+// run in the background, and the manager applies each one in a single
+// short transaction.
+package watch
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"path"
+	"sync"
+	"time"
+
+	"github.com/PaulTrampert/cloud-fs/internal/conn"
+	"github.com/PaulTrampert/cloud-fs/internal/node"
+	"github.com/PaulTrampert/cloud-fs/internal/remote"
+	"github.com/PaulTrampert/cloud-fs/internal/store"
+)
+
+// Applier applies remote listings (the node manager).
+type Applier interface {
+	Gen() uint64
+	ApplyRemote(ctx context.Context, dir int64, entries []store.Entry, gen uint64, precision time.Duration) error
+}
+
+// ErrOffline is returned by Refresh while the remote can't be reached.
+var ErrOffline = errors.New("watch: remote is offline")
+
+// Options configures a Watcher.
+type Options struct {
+	DB    *store.DB
+	R     remote.Remote
+	Nodes Applier
+	// Conn, if set, is the connectivity monitor: nothing is listed while
+	// it says offline.
+	Conn *conn.Monitor
+	Log  *slog.Logger
+	// PollInterval is how often a backend without change notifications
+	// is listed in full.
+	PollInterval time.Duration
+	// FullInterval is how often a backend with change notifications is
+	// listed in full anyway (0: never, after the first).
+	FullInterval time.Duration
+	// NotifyInterval is how often rclone checks a backend's change feed.
+	NotifyInterval time.Duration
+	// Workers is the number of directories listed at once.
+	Workers int
+	// ListTimeout bounds one directory listing.
+	ListTimeout time.Duration
+	// Settle is how long change notifications are collected before the
+	// directories they name are listed.
+	Settle time.Duration
+	// RetryDelay is the first delay before a failed full listing is tried
+	// again (default 1s); it doubles up to PollInterval (or a minute).
+	RetryDelay time.Duration
+	// AfterPoll, if set, is called after every full listing.
+	AfterPoll func(err error)
+}
+
+// Watcher watches one remote.
+type Watcher struct {
+	o Options
+
+	refresh chan chan error
+	relist  chan string
+
+	mu     sync.Mutex
+	notify bool // the backend's change notifications are in use
+}
+
+// New returns a watcher; call Run to start it.
+func New(o Options) *Watcher {
+	if o.Workers <= 0 {
+		o.Workers = 4
+	}
+	if o.ListTimeout <= 0 {
+		o.ListTimeout = time.Minute
+	}
+	if o.Settle <= 0 {
+		o.Settle = 500 * time.Millisecond
+	}
+	if o.RetryDelay <= 0 {
+		o.RetryDelay = time.Second
+	}
+	if o.NotifyInterval <= 0 {
+		o.NotifyInterval = time.Minute
+	}
+	if o.Log == nil {
+		o.Log = slog.New(slog.DiscardHandler)
+	}
+	return &Watcher{o: o, refresh: make(chan chan error), relist: make(chan string, 64)}
+}
+
+// Notifying reports whether the backend's change notifications are used
+// (rather than polling).
+func (w *Watcher) Notifying() bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.notify
+}
+
+// Refresh lists the whole remote now and waits until the changes are
+// applied (cloudfs refresh). It fails at once while the remote is offline.
+func (w *Watcher) Refresh(ctx context.Context) error {
+	if w.offline() {
+		return ErrOffline
+	}
+	done := make(chan error, 1)
+	select {
+	case w.refresh <- done:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	select {
+	case err := <-done:
+		return err
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// Relist asks for remote directory dir ("" is the root) to be listed again
+// soon. It never blocks.
+func (w *Watcher) Relist(dir string) {
+	select {
+	case w.relist <- dir:
+	default: // the queue is full: a full listing is due anyway
+		w.o.Log.Debug("relist queue full; dropping", "dir", dir)
+	}
+}
+
+func (w *Watcher) offline() bool { return w.o.Conn != nil && w.o.Conn.Offline() }
+
+// Run watches until ctx ends. It starts once ready is closed (the first
+// walk is complete).
+func (w *Watcher) Run(ctx context.Context, ready <-chan struct{}) {
+	select {
+	case <-ready:
+	case <-ctx.Done():
+		return
+	}
+	// Whether the backend can notify is only known once connected.
+	notifySet := false
+	tryNotify := func() {
+		if notifySet || w.offline() {
+			return
+		}
+		n, ok := w.o.R.(remote.Notifier)
+		if !ok {
+			notifySet = true
+			return
+		}
+		on, err := n.ChangeNotify(ctx, func(p string, dir bool) {
+			parent := path.Dir(p)
+			if parent == "." {
+				parent = ""
+			}
+			w.Relist(parent)
+			if dir {
+				w.Relist(p)
+			}
+		}, w.o.NotifyInterval)
+		if err != nil {
+			w.o.Log.Debug("change notifications not set up yet", "err", err)
+			return
+		}
+		notifySet = true
+		w.mu.Lock()
+		w.notify = on
+		w.mu.Unlock()
+		if on {
+			w.o.Log.Info("watching the remote's change notifications")
+		} else {
+			w.o.Log.Info("polling the remote", "every", w.o.PollInterval)
+		}
+	}
+	tryNotify()
+
+	pending := true // a full listing is due
+	failures := 0
+	var next <-chan time.Time
+	schedule := func(err error) {
+		if err != nil {
+			// Try again later, or as soon as the remote is back.
+			failures++
+			limit := w.o.PollInterval
+			if limit <= 0 || limit > time.Minute {
+				limit = time.Minute
+			}
+			next = time.After(min(w.o.RetryDelay<<min(failures-1, 16), limit))
+			return
+		}
+		failures = 0
+		d := w.o.PollInterval
+		if w.Notifying() {
+			d = w.o.FullInterval
+		}
+		if d <= 0 {
+			next = nil
+			return
+		}
+		next = time.After(d)
+	}
+	dirs := map[string]bool{}
+	var settle <-chan time.Time
+	for ctx.Err() == nil {
+		var connChanged <-chan struct{}
+		if w.o.Conn != nil {
+			_, connChanged = w.o.Conn.Watch()
+		}
+		if pending && !w.offline() {
+			pending = false
+			schedule(w.poll(ctx))
+			continue
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-next:
+			pending = true
+		case done := <-w.refresh:
+			err := w.poll(ctx)
+			pending = false
+			schedule(err)
+			done <- err
+		case d := <-w.relist:
+			dirs[d] = true
+			if settle == nil {
+				settle = time.After(w.o.Settle)
+			}
+		case <-settle:
+			settle = nil
+			if w.offline() {
+				pending = true // the notifications are lost: catch up later
+				dirs = map[string]bool{}
+				continue
+			}
+			for d := range dirs {
+				if err := w.listFrom(ctx, d); err != nil {
+					w.o.Log.Warn("listing a changed directory failed", "dir", d, "err", err)
+					pending = true
+				}
+			}
+			dirs = map[string]bool{}
+		case <-connChanged:
+			tryNotify()
+			if failures > 0 && w.o.Conn.State() == conn.Online {
+				pending = true
+			}
+		}
+	}
+}
+
+// poll lists the whole remote.
+func (w *Watcher) poll(ctx context.Context) error {
+	start := time.Now()
+	n, err := w.walk(ctx, store.RootID, func(*store.Node) bool { return true })
+	if err != nil {
+		w.o.Log.Warn("listing the remote failed; will try again", "dirs", n, "err", err)
+	} else {
+		w.o.Log.Info("remote listed", "dirs", n, "took", time.Since(start).Round(time.Millisecond))
+	}
+	if w.o.AfterPoll != nil {
+		w.o.AfterPoll(err)
+	}
+	return err
+}
+
+// listFrom lists remote directory dir again, and any directory below it
+// that is new. If dir isn't known locally, its nearest known ancestor is
+// listed (it is new itself).
+func (w *Watcher) listFrom(ctx context.Context, dir string) error {
+	var n *store.Node
+	for {
+		var err error
+		n, err = w.o.DB.LookupPath(ctx, dir)
+		if err == nil && n.IsDir() {
+			break
+		}
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			return err
+		}
+		if dir == "" {
+			return nil
+		}
+		if dir = path.Dir(dir); dir == "." {
+			dir = ""
+		}
+	}
+	_, err := w.walk(ctx, n.ID, func(c *store.Node) bool { return !c.Listed })
+	return err
+}
+
+// walk lists directory id and applies the listing, then does the same for
+// the subdirectories that descend(child) accepts, breadth-first with
+// Options.Workers at once. It stops at the first error, other than a
+// directory that is gone, and returns how many directories it listed.
+func (w *Watcher) walk(ctx context.Context, id int64, descend func(*store.Node) bool) (int, error) {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	var (
+		mu      sync.Mutex
+		cond    = sync.NewCond(&mu)
+		queue   = []int64{id}
+		active  = 0
+		listed  = 0
+		failure error
+	)
+	var wg sync.WaitGroup
+	for range w.o.Workers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				mu.Lock()
+				for len(queue) == 0 && active > 0 && failure == nil {
+					cond.Wait()
+				}
+				if len(queue) == 0 || failure != nil {
+					mu.Unlock()
+					cond.Broadcast()
+					return
+				}
+				d := queue[0]
+				queue = queue[1:]
+				active++
+				mu.Unlock()
+
+				kids, err := w.listDir(ctx, d, descend)
+
+				mu.Lock()
+				active--
+				if err != nil && failure == nil {
+					failure = err
+					cancel()
+				}
+				if err == nil {
+					listed++
+					queue = append(queue, kids...)
+				}
+				mu.Unlock()
+				cond.Broadcast()
+			}
+		}()
+	}
+	wg.Wait()
+	return listed, failure
+}
+
+// listDir lists and applies directory id, and returns the subdirectories
+// to list next.
+func (w *Watcher) listDir(ctx context.Context, id int64, descend func(*store.Node) bool) ([]int64, error) {
+	p, err := w.o.DB.RemotePath(ctx, id)
+	if errors.Is(err, store.ErrNotFound) {
+		return nil, nil // deleted (its parent's listing said so)
+	}
+	if err != nil {
+		return nil, err
+	}
+	var entries []store.Entry
+	for attempt := 1; ; attempt++ {
+		gen := w.o.Nodes.Gen()
+		lctx, cancel := context.WithTimeout(ctx, w.o.ListTimeout)
+		entries, err = w.o.R.List(lctx, p)
+		cancel()
+		if errors.Is(err, remote.ErrNotFound) {
+			return nil, nil
+		}
+		if err != nil {
+			if w.o.Conn != nil && ctx.Err() == nil {
+				w.o.Conn.Report(err)
+			}
+			return nil, err
+		}
+		if w.o.Conn != nil {
+			w.o.Conn.Report(nil)
+		}
+		err = w.o.Nodes.ApplyRemote(ctx, id, entries, gen, w.o.R.Precision())
+		if errors.Is(err, node.ErrStale) && attempt < 3 {
+			continue // one of our own changes reached the remote meanwhile
+		}
+		if errors.Is(err, store.ErrNotFound) {
+			return nil, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		break
+	}
+	var kids []int64
+	for _, e := range entries {
+		if e.Kind != store.KindDir {
+			continue
+		}
+		c, err := w.o.DB.Lookup(ctx, id, e.Name)
+		if errors.Is(err, store.ErrNotFound) {
+			continue // skipped (queued local changes)
+		}
+		if err != nil {
+			return nil, err
+		}
+		if c.IsDir() && descend(c) {
+			kids = append(kids, c.ID)
+		}
+	}
+	return kids, nil
+}
