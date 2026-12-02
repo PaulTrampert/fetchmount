@@ -546,7 +546,7 @@ func (n *node) fileLocked(ctx context.Context, h *handle) (*os.File, syscall.Err
 		// Which program downloads what: the way to find unwanted downloads.
 		if caller, ok := fuse.FromContext(ctx); ok && n.fsys.opts.NoHydrate != nil {
 			p := n.fsys.opts.NoHydrate.Read(caller.Pid)
-			n.fsys.opts.Log.Info("download on first read", "node", n.id, "pid", caller.Pid, "program", p.String())
+			n.fsys.opts.Log.Info("download on first read", "node", n.id, "pid", caller.Pid, "thread", p.Comm, "main", p.Main, "program", p.String())
 		}
 	}
 	if err := n.fsys.opts.Hydrator.Ensure(ctx, n.id); err != nil {
