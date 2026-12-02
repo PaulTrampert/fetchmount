@@ -56,6 +56,9 @@ type Manager struct {
 	OnStale func(id int64)
 	// OnConflict, if set, is told about every new conflict (same rules).
 	OnConflict func(*store.Conflict)
+	// OnResolved, if set, is told the ID of every conflict resolved
+	// (same rules).
+	OnResolved func(id int64)
 	// Host names this machine in conflict copies' names.
 	Host string
 

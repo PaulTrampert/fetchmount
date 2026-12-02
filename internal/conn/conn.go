@@ -82,13 +82,15 @@ type Monitor struct {
 	o    Options
 	kick chan struct{}
 
-	mu      sync.Mutex
-	state   State
-	changed chan struct{} // closed and replaced on every state change
-	lastOK  time.Time
-	backoff time.Duration
-	probing bool // a probe goroutine is still running (maybe stuck)
-	subs    []func(State)
+	mu       sync.Mutex
+	state    State
+	changed  chan struct{} // closed and replaced on every state change
+	lastOK   time.Time
+	backoff  time.Duration
+	probing  bool      // a probe goroutine is still running (maybe stuck)
+	probeAt  time.Time // when it started
+	probeGen int       // which probe that is: an abandoned one doesn't clear probing
+	subs     []func(State)
 }
 
 // New returns a monitor in the Degraded (unknown) state. Call Run to start
@@ -166,7 +168,12 @@ func (m *Monitor) Report(err error) {
 // restarts the probe backoff: the network may need a few seconds after
 // the event to become usable, so the probes right after it come quickly
 // instead of after a backoff that grew during a long outage.
-func (m *Monitor) NetworkChanged() {
+func (m *Monitor) NetworkChanged() { m.Retry() }
+
+// Retry probes now and, while offline, restarts the probe backoff: the
+// user asked to sync, so they shouldn't wait for a backoff that grew while
+// the remote was away.
+func (m *Monitor) Retry() {
 	m.mu.Lock()
 	m.backoff = m.o.MinBackoff
 	m.mu.Unlock()
@@ -258,13 +265,25 @@ func (m *Monitor) nextProbe() time.Duration {
 func (m *Monitor) probe(ctx context.Context) {
 	m.mu.Lock()
 	if m.probing {
-		// The previous probe is still stuck in the backend: that's an answer.
-		m.mu.Unlock()
-		m.o.Log.Debug("previous probe still running")
-		m.set(Offline)
-		return
+		// The previous probe is still stuck in the backend: that's an
+		// answer, unless a real request has succeeded since it started.
+		// Then it is left over from an outage that is over (rclone's sftp
+		// can sit in a dead dial long after the network is back): it is
+		// abandoned, and a new probe decides. Calling the remote offline on
+		// its account would flap the state, and fail reads, until it
+		// returned. Only a success abandons one, so they can't pile up.
+		if !m.lastOK.After(m.probeAt) {
+			m.mu.Unlock()
+			m.o.Log.Debug("previous probe still running")
+			m.set(Offline)
+			return
+		}
+		m.o.Log.Debug("abandoning a probe stuck since before the last success")
 	}
 	m.probing = true
+	m.probeAt = time.Now()
+	m.probeGen++
+	gen := m.probeGen
 	m.mu.Unlock()
 
 	pctx, cancel := context.WithTimeout(ctx, m.o.ProbeTimeout)
@@ -274,7 +293,9 @@ func (m *Monitor) probe(ctx context.Context) {
 	go func() {
 		err := m.o.Probe(pctx)
 		m.mu.Lock()
-		m.probing = false
+		if m.probeGen == gen {
+			m.probing = false
+		}
 		m.mu.Unlock()
 		res <- err
 	}()

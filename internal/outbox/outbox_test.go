@@ -12,9 +12,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/PaulTrampert/cloud-fs/internal/activity"
 	"github.com/PaulTrampert/cloud-fs/internal/backing"
 	"github.com/PaulTrampert/cloud-fs/internal/conn"
 	"github.com/PaulTrampert/cloud-fs/internal/node"
+	"github.com/PaulTrampert/cloud-fs/internal/pause"
 	"github.com/PaulTrampert/cloud-fs/internal/remote/remotetest"
 	"github.com/PaulTrampert/cloud-fs/internal/store"
 )
@@ -297,5 +299,62 @@ func TestNotBefore(t *testing.T) {
 	e.drained(t)
 	if d := time.Since(start); d < 150*time.Millisecond {
 		t.Errorf("ran after %v", d)
+	}
+}
+
+func TestPaused(t *testing.T) {
+	e := setup(t)
+	g := pause.New(true)
+	e.w.Pause = g
+	e.run(t)
+	e.enqueue(t, store.Op{Kind: store.OpDelete, Path: "old.txt"})
+	time.Sleep(50 * time.Millisecond)
+	if _, ok := e.r.Content("old.txt"); !ok {
+		t.Fatal("an op ran while paused")
+	}
+	g.Set(false)
+	e.drained(t)
+	if _, ok := e.r.Content("old.txt"); ok {
+		t.Error("op didn't run after resume")
+	}
+}
+
+func TestActivity(t *testing.T) {
+	e := setup(t)
+	act := activity.New()
+	e.w.Activity = act
+	e.w.MaxAttempts = 2
+	id := e.file(t, "new.txt", "content")
+	var fail atomic.Bool
+	fail.Store(true)
+	e.r.SetFault(func(ctx context.Context, op, p string) error {
+		if p == "new.txt" && fail.Load() && op != remotetest.OpStat {
+			return errors.New("quota exceeded")
+		}
+		return nil
+	})
+	e.run(t)
+	e.enqueue(t, store.Op{Kind: store.OpUpload, NodeID: id, Path: "new.txt"})
+	e.drained(t) // given up after two attempts
+	msg, ok := act.Failed(id)
+	if !ok || !strings.Contains(msg, "quota exceeded") {
+		t.Fatalf("Failed = %q, %v", msg, ok)
+	}
+	if evs := act.Events(); len(evs) != 2 || evs[0].Kind != activity.Upload || evs[0].Err == "" {
+		t.Errorf("events %+v", evs)
+	}
+	fail.Store(false)
+	e.enqueue(t, store.Op{Kind: store.OpUpload, NodeID: id, Path: "new.txt"},
+		store.Op{Kind: store.OpMove, Path: "new.txt", Path2: "moved.txt"})
+	e.drained(t)
+	if _, ok := act.Failed(id); ok {
+		t.Error("a successful upload didn't clear the error")
+	}
+	evs := act.Events()
+	if evs[0].Kind != activity.Move || evs[0].To != "moved.txt" || evs[1].Kind != activity.Upload || evs[1].Err != "" {
+		t.Errorf("events %+v", evs[:2])
+	}
+	if n, _ := act.Counts(); n != 0 {
+		t.Errorf("%d transfers still counted", n)
 	}
 }

@@ -1,0 +1,152 @@
+"""The tray against the fake daemon (test/desktop/fakedaemon) on a private
+session bus, without a display. Run through run_tests.sh."""
+
+import os
+import subprocess
+import sys
+import time
+import unittest
+
+import dbus
+import dbus.mainloop.glib
+
+dbus.mainloop.glib.DBusGMainLoop(set_as_default=True)
+
+from PySide6.QtCore import QEventLoop, QTimer  # noqa: E402
+from PySide6.QtWidgets import QApplication, QPushButton  # noqa: E402
+
+from cloudfs_tray import state  # noqa: E402
+from cloudfs_tray.conflicts import ConflictWindow  # noqa: E402
+from cloudfs_tray.daemons import Daemons  # noqa: E402
+from cloudfs_tray.tray import Tray  # noqa: E402
+
+FAKE = os.environ.get("FAKEDAEMON", "fakedaemon")
+app = QApplication.instance() or QApplication(sys.argv[:1])
+
+
+def spin(ms=50):
+    loop = QEventLoop()
+    QTimer.singleShot(ms, loop.quit)
+    loop.exec()
+
+
+def until(what, f, timeout=5.0):
+    deadline = time.time() + timeout
+    while not f():
+        if time.time() > deadline:
+            raise AssertionError("timed out: " + what)
+        spin(20)
+
+
+class Fake:
+    def __init__(self, profile, root):
+        self.p = subprocess.Popen([FAKE, "-profile", profile, "-root", root], stdin=subprocess.PIPE,
+                                  stdout=subprocess.PIPE, text=True, bufsize=1)
+        self.calls = []
+        assert self.p.stdout.readline().startswith("ready")
+
+    def do(self, line):
+        self.p.stdin.write(line + "\n")
+        while True:
+            out = self.p.stdout.readline()
+            if out.startswith("call "):
+                self.calls.append(out.strip())
+                continue
+            assert out.strip() == "ok", out
+            return
+
+    def drain_calls(self):
+        # Calls are printed as they happen; an empty command flushes them.
+        self.do("syncing 0")
+        return self.calls
+
+    def stop(self):
+        self.p.kill()
+        self.p.wait()
+        self.p.stdin.close()
+        self.p.stdout.close()
+
+
+class TrayTest(unittest.TestCase):
+    def setUp(self):
+        self.fake = Fake("work", "/tmp/Cloud")
+        self.addCleanup(self.fake.stop)
+        self.daemons = Daemons(dbus.SessionBus())
+        self.window = ConflictWindow(self.daemons)
+        self.tray = Tray(self.daemons, self.window)
+        until("profile found", lambda: self.daemons.profiles)
+
+    def labels(self, menu=None):
+        menu = menu or self.tray.menu
+        out = []
+        for a in menu.actions():
+            if a.menu():
+                out.append(a.text() + " ▸")
+            elif not a.isSeparator():
+                out.append(a.text())
+        return out
+
+    def action(self, text, menu=None):
+        for a in (menu or self.tray.menu).actions():
+            if a.text() == text:
+                return a
+        raise AssertionError(f"no {text!r} in {self.labels(menu)}")
+
+    def test_status_menu_and_pause(self):
+        until("info read", lambda: "Open Folder" in self.labels())
+        self.assertEqual(self.labels(), ["work — Up to date", "Open Folder", "Sync Now", "Pause Syncing", "Quit"])
+        self.assertEqual(self.tray.icon.toolTip(), "work: Up to date")
+
+        self.fake.do("syncing 2")
+        until("syncing", lambda: "work — Syncing 2 files" in self.labels())
+        self.assertEqual(state.tray_icon(self.daemons.sorted()), state.ICON_SYNCING)
+
+        self.action("Pause Syncing").trigger()
+        until("paused", lambda: "Resume Syncing" in self.labels())
+        self.assertNotIn("Sync Now", self.labels())
+        self.assertIn("call Pause [true]", self.fake.drain_calls())
+
+        self.action("Resume Syncing").trigger()
+        until("resumed", lambda: "Pause Syncing" in self.labels())
+        self.action("Sync Now").trigger()
+        until("refresh call", lambda: "call Refresh []" in self.fake.drain_calls())
+
+        self.fake.do("connectivity offline")
+        until("offline", lambda: "work — Offline" in self.labels())
+        self.assertNotIn("Sync Now", self.labels())
+
+    def test_activity(self):
+        self.fake.do("event upload d/report.txt")
+        self.fake.do("event download d/big.bin quota exceeded")
+        until("activity", lambda: "Recent Activity ▸" in self.labels())
+        sub = self.action("Recent Activity").menu()
+        self.assertEqual([a.text() for a in sub.actions()],
+                         ["Download failed: d/big.bin — just now", "Uploaded d/report.txt — just now"])
+
+    def test_conflicts(self):
+        self.fake.do("conflict both-changed d/a.txt d/a (conflict).txt")
+        self.fake.do("conflict local-deleted b.txt")
+        until("conflicts in menu", lambda: "Resolve Conflicts (2)…" in self.labels())
+        self.assertEqual(state.tray_icon(self.daemons.sorted()), state.ICON_ATTENTION)
+        self.action("Resolve Conflicts (2)…").trigger()
+        until("window rows", lambda: self.window.summary.text() == "2 unresolved conflicts")
+        self.assertTrue(self.window.isVisible())
+        row = self.window.body.findChild(object, "conflict:/tmp/Cloud/d/a.txt")
+        self.assertEqual([b.text() for b in row.findChildren(QPushButton) if b.objectName().startswith("keep-")],
+                         ["Keep Mine", "Keep Theirs", "Keep Both"])
+        row.findChild(QPushButton, "keep-local").click()
+        until("resolved", lambda: self.window.summary.text() == "1 unresolved conflict")
+        self.assertIn("call Resolve [100 local]", self.fake.drain_calls())
+        until("menu updated", lambda: "Resolve Conflicts (1)…" in self.labels())
+
+    def test_daemon_comes_and_goes(self):
+        other = Fake("nas", "/tmp/Nas")
+        until("two profiles", lambda: len(self.daemons.profiles) == 2)
+        until("submenus", lambda: self.labels()[:2] == ["nas — Up to date ▸", "work — Up to date ▸"])
+        other.stop()
+        until("one profile", lambda: len(self.daemons.profiles) == 1)
+        until("flat menu", lambda: self.labels()[0] == "work — Up to date")
+
+
+if __name__ == "__main__":
+    unittest.main()

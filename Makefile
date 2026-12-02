@@ -3,7 +3,11 @@ export CGO_ENABLED = 0
 GO ?= go
 BIN := bin
 
-.PHONY: build test test-fuse e2e-tools vet e2e clean
+PREFIX ?= /usr/local
+SYSCONFDIR ?= /etc
+DESTDIR ?=
+
+.PHONY: build test test-fuse test-tray e2e-tools vet e2e clean install install-dolphin
 
 build:
 	$(GO) build -trimpath -o $(BIN)/ ./cmd/...
@@ -20,13 +24,46 @@ test:
 test-fuse:
 	$(GO) test -tags fuse -c -o $(BIN)/fuse.test ./internal/frontend/fuse
 
-# Tools the e2e VMs need (a stand-in notification server).
+# Tools the tests need: a stand-in notification server (e2e VMs) and a
+# stand-in daemon (tray tests).
 e2e-tools:
-	$(GO) build -trimpath -o $(BIN)/ ./test/e2e/fakenotifyd
+	$(GO) build -trimpath -o $(BIN)/ ./test/e2e/fakenotifyd ./test/desktop/fakedaemon
+
+# The tray's tests, headless, on a private session bus (needs PySide6 and
+# dbus-python).
+test-tray: e2e-tools
+	desktop/tray/run_tests.sh
 
 # End-to-end test in VMs (test/e2e/README.md).
 e2e: build test-fuse e2e-tools
 	test/e2e/run.sh
 
 clean:
-	rm -rf $(BIN)
+	rm -rf $(BIN) desktop/dolphin/build
+
+# Installs what `make build` built, the systemd user unit, icons and the
+# tray (PLAN.md §12). The Dolphin plugins have their own target. Packagers:
+#   make build && make install PREFIX=/usr DESTDIR=$$pkgdir
+install:
+	install -Dm755 $(BIN)/cloudfsd $(DESTDIR)$(PREFIX)/bin/cloudfsd
+	install -Dm755 $(BIN)/cloudfs $(DESTDIR)$(PREFIX)/bin/cloudfs
+	install -dm755 $(DESTDIR)$(PREFIX)/lib/systemd/user
+	sed 's|/usr/bin/cloudfsd|$(PREFIX)/bin/cloudfsd|' packaging/systemd/cloudfsd@.service \
+		> $(DESTDIR)$(PREFIX)/lib/systemd/user/cloudfsd@.service
+	for d in apps emblems status; do \
+		install -Dm644 -t $(DESTDIR)$(PREFIX)/share/icons/hicolor/scalable/$$d desktop/icons/hicolor/scalable/$$d/*.svg; \
+	done
+	install -Dm644 -t $(DESTDIR)$(PREFIX)/share/cloudfs/tray/cloudfs_tray desktop/tray/cloudfs_tray/*.py
+	install -dm755 $(DESTDIR)$(PREFIX)/bin
+	sed 's|/usr/share/cloudfs/tray|$(PREFIX)/share/cloudfs/tray|' desktop/tray/cloudfs-tray \
+		> $(DESTDIR)$(PREFIX)/bin/cloudfs-tray
+	chmod 755 $(DESTDIR)$(PREFIX)/bin/cloudfs-tray
+	install -Dm644 desktop/tray/org.cloudfs.Tray.desktop $(DESTDIR)$(PREFIX)/share/applications/org.cloudfs.Tray.desktop
+	install -Dm644 desktop/tray/org.cloudfs.Tray.desktop $(DESTDIR)$(SYSCONFDIR)/xdg/autostart/org.cloudfs.Tray.desktop
+	if [ -z "$(DESTDIR)" ]; then gtk-update-icon-cache -q -t $(PREFIX)/share/icons/hicolor 2>/dev/null || true; fi
+
+# The Dolphin plugins (KF6; needs extra-cmake-modules and the KIO headers).
+install-dolphin:
+	cmake -S desktop/dolphin -B desktop/dolphin/build -DCMAKE_INSTALL_PREFIX=$(PREFIX) -DCMAKE_BUILD_TYPE=Release
+	cmake --build desktop/dolphin/build
+	DESTDIR=$(DESTDIR) cmake --install desktop/dolphin/build

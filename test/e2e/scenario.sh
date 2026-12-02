@@ -435,8 +435,9 @@ remote-changes)
   check "its size follows" test "$(stat -c %s "$S/changed.txt")" = 30
   check "a new remote tree appears, cloud-only" eventually 10 status_is Shared/new/deep/new.txt cloud-only
   check "and reads right" test "$(cat "$S/new/deep/new.txt")" = "new on the server"
-  check "a downloaded file deleted on the remote goes" test ! -e "$S/deleted.txt"
-  check "a stub deleted on the remote goes" test ! -e "$S/stub-gone.txt"
+  # Within the kernel's 1 s entry timeout: invalidations are asynchronous.
+  check "a downloaded file deleted on the remote goes" eventually 3 test ! -e "$S/deleted.txt"
+  check "a stub deleted on the remote goes" eventually 3 test ! -e "$S/stub-gone.txt"
   check "a rename on the remote shows" sh -c "[ ! -e '$S/renamed.txt' ] && [ \"\$(cat '$S/renamed2.txt')\" = 'original renamed' ]"
   check "a changed stub stays cloud-only with the new size" \
     sh -c "[ \"\$(stat -c %s '$S/stub-changed.txt')\" = 27 ] && [ \"\$(cloudfs status '$S/stub-changed.txt' | cut -d' ' -f1)\" = cloud-only ]"

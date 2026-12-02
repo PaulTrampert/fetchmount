@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/PaulTrampert/cloud-fs/internal/activity"
 	"github.com/PaulTrampert/cloud-fs/internal/dbusapi"
 	"github.com/PaulTrampert/cloud-fs/internal/dbustest"
 	"github.com/PaulTrampert/cloud-fs/internal/store"
@@ -21,6 +22,7 @@ type fakeDaemon struct {
 	mu        sync.Mutex
 	conflicts []*store.Conflict
 	resolved  string
+	paused    *bool
 	hydrated  []string
 	refreshed bool
 }
@@ -61,6 +63,17 @@ func (f *fakeDaemon) get() (resolved string, hydrated []string, refreshed bool) 
 	defer f.mu.Unlock()
 	return f.resolved, append([]string{}, f.hydrated...), f.refreshed
 }
+func (f *fakeDaemon) Pause(ctx context.Context, paused bool) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.paused = &paused
+	return nil
+}
+
+func (f *fakeDaemon) Activity(ctx context.Context) ([]activity.Event, error) {
+	return []activity.Event{{Time: time.Unix(1800000000, 0), Kind: activity.Download, Path: "docs/a.txt"}}, nil
+}
+
 func (f *fakeDaemon) Info(ctx context.Context) (map[string]any, error) {
 	return map[string]any{"remote": "srv:data", "pending_ops": int64(2)}, nil
 }
@@ -168,5 +181,29 @@ func TestOutsideAnyProfile(t *testing.T) {
 	os.Chdir(t.TempDir())
 	if out, err := run("conflicts"); err != nil || !strings.Contains(out, "No conflicts.") {
 		t.Errorf("only profile: %q, %v", out, err)
+	}
+}
+
+func TestPauseResumeLog(t *testing.T) {
+	d := &fakeDaemon{}
+	run, local := cli(t, d)
+	out, err := run("pause")
+	d.mu.Lock()
+	p := d.paused
+	d.mu.Unlock()
+	if err != nil || p == nil || !*p || !strings.Contains(out, local+" is paused") {
+		t.Errorf("pause: %q, %v", out, err)
+	}
+	out, err = run("resume", "work")
+	d.mu.Lock()
+	p = d.paused
+	d.mu.Unlock()
+	if err != nil || *p || !strings.Contains(out, "resumed") {
+		t.Errorf("resume: %q, %v", out, err)
+	}
+	out, err = run("log")
+	if err != nil || !strings.Contains(out, "download") || !strings.Contains(out, filepath.Join(local, "docs/a.txt")) ||
+		!strings.Contains(out, "ok") {
+		t.Errorf("log: %q, %v", out, err)
 	}
 }

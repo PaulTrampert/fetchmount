@@ -64,6 +64,14 @@ remote = "x:"`,
 local = "/a"
 remote = "x:"
 poll_interval = "often"`,
+		"blank no_hydrate": `[profiles.a]
+local = "/a"
+remote = "x:"
+no_hydrate = ["rsync", ""]`,
+		"blank main no_hydrate": `[profiles.a]
+local = "/a"
+remote = "x:"
+no_hydrate = ["main:"]`,
 		"nested": `[profiles.a]
 local = "/c"
 remote = "x:"

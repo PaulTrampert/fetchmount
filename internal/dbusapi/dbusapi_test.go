@@ -3,6 +3,7 @@ package dbusapi
 import (
 	"context"
 	"errors"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/godbus/dbus/v5"
 
+	"github.com/PaulTrampert/cloud-fs/internal/activity"
 	"github.com/PaulTrampert/cloud-fs/internal/dbustest"
 	"github.com/PaulTrampert/cloud-fs/internal/store"
 )
@@ -19,6 +21,21 @@ type fake struct {
 	mu       sync.Mutex
 	hydrated []string
 	resolved []string
+	paused   []bool
+}
+
+func (f *fake) Pause(ctx context.Context, paused bool) error {
+	f.mu.Lock()
+	f.paused = append(f.paused, paused)
+	f.mu.Unlock()
+	return nil
+}
+
+func (f *fake) Activity(ctx context.Context) ([]activity.Event, error) {
+	return []activity.Event{
+		{Time: time.Unix(1800000100, 0), Kind: activity.Move, Path: "a.txt", To: "d/a.txt"},
+		{Time: time.Unix(1800000000, 0), Kind: activity.Upload, Path: "a.txt", Err: "quota exceeded"},
+	}, nil
 }
 
 func (f *fake) Status(ctx context.Context, rel string) (string, bool, error) {
@@ -140,6 +157,40 @@ func TestNotRunning(t *testing.T) {
 	}
 }
 
+func TestDirChanged(t *testing.T) {
+	s, _, _, cc := setup(t)
+	cc.AddMatchSignal(dbus.WithMatchInterface(KDirNotify))
+	ch := make(chan *dbus.Signal, 10)
+	cc.Signal(ch)
+	for range 5 {
+		s.DirChanged("Photos")
+	}
+	s.DirChanged("My Docs")
+	s.DirChanged("")
+	var urls []string
+	timeout := time.After(2 * time.Second)
+	for len(urls) < 3 {
+		select {
+		case sig := <-ch:
+			if sig.Name != KDirNotify+".FilesAdded" {
+				t.Fatalf("signal %s", sig.Name)
+			}
+			urls = append(urls, sig.Body[0].(string))
+		case <-timeout:
+			t.Fatalf("signals %v", urls)
+		}
+	}
+	sort.Strings(urls)
+	if got := strings.Join(urls, " "); got != "file:///home/u/Cloud file:///home/u/Cloud/My%20Docs file:///home/u/Cloud/Photos" {
+		t.Errorf("FilesAdded for %s", got)
+	}
+	select {
+	case sig := <-ch:
+		t.Errorf("extra %v (should be one batch)", sig.Body)
+	case <-time.After(3 * Interval):
+	}
+}
+
 func TestOneDaemonPerProfile(t *testing.T) {
 	addr := dbustest.Bus(t)
 	if _, err := Serve(dbustest.Conn(t, addr), "p", "/m", &fake{}); err != nil {
@@ -161,12 +212,18 @@ func TestSignals(t *testing.T) {
 	s.StatusChanged("d/b.txt")
 	s.ConflictDetected(&store.Conflict{Kind: store.ConflictLocalDeleted, Path: "x.txt"})
 	s.ConnectivityChanged("offline")
+	s.PauseChanged(true)
+	for range 5 {
+		s.ActivityChanged()
+	}
 	got := map[string][]any{}
+	count := map[string]int{}
 	timeout := time.After(2 * time.Second)
-	for len(got) < 3 {
+	for len(got) < 5 {
 		select {
 		case sig := <-ch:
 			got[sig.Name] = sig.Body
+			count[sig.Name]++
 		case <-timeout:
 			t.Fatalf("signals %v", got)
 		}
@@ -181,5 +238,39 @@ func TestSignals(t *testing.T) {
 	}
 	if b := got[Iface+".ConnectivityChanged"]; b[0] != "offline" {
 		t.Errorf("ConnectivityChanged %v", b)
+	}
+	if b := got[Iface+".PauseChanged"]; b[0] != true {
+		t.Errorf("PauseChanged %v", b)
+	}
+	time.Sleep(3 * Interval)
+	if n := count[Iface+".ActivityChanged"]; n != 1 {
+		t.Errorf("%d ActivityChanged signals, want one batch", n)
+	}
+}
+
+func TestPauseAndActivity(t *testing.T) {
+	_, c, f, _ := setup(t)
+	ctx := context.Background()
+	if err := c.Pause(ctx, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Pause(ctx, false); err != nil {
+		t.Fatal(err)
+	}
+	f.mu.Lock()
+	if len(f.paused) != 2 || !f.paused[0] || f.paused[1] {
+		t.Errorf("paused %v", f.paused)
+	}
+	f.mu.Unlock()
+	evs, err := c.Activity(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []ActivityEntry{
+		{Time: 1800000100, Kind: "move", Path: "/home/u/Cloud/a.txt", To: "/home/u/Cloud/d/a.txt"},
+		{Time: 1800000000, Kind: "upload", Path: "/home/u/Cloud/a.txt", Error: "quota exceeded"},
+	}
+	if !slices.Equal(evs, want) {
+		t.Errorf("activity %+v", evs)
 	}
 }

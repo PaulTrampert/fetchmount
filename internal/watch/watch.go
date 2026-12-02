@@ -25,6 +25,7 @@ import (
 
 	"github.com/PaulTrampert/cloud-fs/internal/conn"
 	"github.com/PaulTrampert/cloud-fs/internal/node"
+	"github.com/PaulTrampert/cloud-fs/internal/pause"
 	"github.com/PaulTrampert/cloud-fs/internal/remote"
 	"github.com/PaulTrampert/cloud-fs/internal/store"
 )
@@ -35,8 +36,11 @@ type Applier interface {
 	ApplyRemote(ctx context.Context, dir int64, entries []store.Entry, gen uint64, precision time.Duration) error
 }
 
-// ErrOffline is returned by Refresh while the remote can't be reached.
-var ErrOffline = errors.New("watch: remote is offline")
+// Errors returned by Refresh.
+var (
+	ErrOffline = errors.New("watch: remote is offline")
+	ErrPaused  = errors.New("watch: syncing is paused")
+)
 
 // Options configures a Watcher.
 type Options struct {
@@ -46,7 +50,10 @@ type Options struct {
 	// Conn, if set, is the connectivity monitor: nothing is listed while
 	// it says offline.
 	Conn *conn.Monitor
-	Log  *slog.Logger
+	// Pause, if set, stops all listing while paused; a full listing runs
+	// on resume.
+	Pause *pause.Gate
+	Log   *slog.Logger
 	// PollInterval is how often a backend without change notifications
 	// is listed in full.
 	PollInterval time.Duration
@@ -114,6 +121,9 @@ func (w *Watcher) Notifying() bool {
 // Refresh lists the whole remote now and waits until the changes are
 // applied (cloudfs refresh). It fails at once while the remote is offline.
 func (w *Watcher) Refresh(ctx context.Context) error {
+	if w.o.Pause.Paused() {
+		return ErrPaused
+	}
 	if w.offline() {
 		return ErrOffline
 	}
@@ -220,7 +230,8 @@ func (w *Watcher) Run(ctx context.Context, ready <-chan struct{}) {
 		if w.o.Conn != nil {
 			_, connChanged = w.o.Conn.Watch()
 		}
-		if pending && !w.offline() {
+		paused, pauseChanged := w.o.Pause.Watch()
+		if pending && !w.offline() && !paused {
 			pending = false
 			schedule(w.poll(ctx))
 			continue
@@ -231,6 +242,10 @@ func (w *Watcher) Run(ctx context.Context, ready <-chan struct{}) {
 		case <-next:
 			pending = true
 		case done := <-w.refresh:
+			if w.o.Pause.Paused() {
+				done <- ErrPaused
+				continue
+			}
 			err := w.poll(ctx)
 			pending = false
 			schedule(err)
@@ -240,9 +255,13 @@ func (w *Watcher) Run(ctx context.Context, ready <-chan struct{}) {
 			if settle == nil {
 				settle = time.After(w.o.Settle)
 			}
+		case <-pauseChanged:
+			if !w.o.Pause.Paused() {
+				pending = true // catch up with what changed meanwhile
+			}
 		case <-settle:
 			settle = nil
-			if w.offline() {
+			if w.offline() || w.o.Pause.Paused() {
 				pending = true // the notifications are lost: catch up later
 				dirs = map[string]bool{}
 				continue

@@ -6,6 +6,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/godbus/dbus/v5"
+
 	"github.com/PaulTrampert/cloud-fs/internal/dbustest"
 	"github.com/PaulTrampert/cloud-fs/internal/notify/notifytest"
 	"github.com/PaulTrampert/cloud-fs/internal/store"
@@ -31,6 +33,13 @@ func (r *resolved) get() string {
 
 func setup(t *testing.T, show ...func([]string)) (*Notifier, *notifytest.Server, *resolved) {
 	t.Helper()
+	n, srv, r, _ := setupBus(t, show...)
+	return n, srv, r
+}
+
+// setupBus is setup, also returning the bus address.
+func setupBus(t *testing.T, show ...func([]string)) (*Notifier, *notifytest.Server, *resolved, string) {
+	t.Helper()
 	addr := dbustest.Bus(t)
 	srv, err := notifytest.Serve(dbustest.Conn(t, addr))
 	if err != nil {
@@ -45,7 +54,7 @@ func setup(t *testing.T, show ...func([]string)) (*Notifier, *notifytest.Server,
 	if err != nil {
 		t.Fatal(err)
 	}
-	return n, srv, r
+	return n, srv, r, addr
 }
 
 func waitFor(t *testing.T, what string, f func() bool) {
@@ -77,18 +86,19 @@ func TestConflictNotificationAndActions(t *testing.T) {
 		!strings.Contains(note.Body, "work") {
 		t.Errorf("note %+v", note)
 	}
-	if got := strings.Join(note.Actions, "|"); got != "keep-local|Keep mine|keep-remote|Keep theirs|keep-both|Keep both|default|Show files" {
+	if got := strings.Join(note.Actions, "|"); got != "keep-local|Keep mine|keep-remote|Keep theirs|keep-both|Keep both|default|Show conflict" {
 		t.Errorf("actions %s", got)
 	}
 
-	// "Show files" asks the file manager, and leaves the choice open.
+	// Without the tray, the default action asks the file manager, and
+	// leaves the choice open.
 	srv.Invoke(note.ID, ActionDefault)
 	waitFor(t, "files shown", func() bool { mu.Lock(); defer mu.Unlock(); return len(shown) == 2 })
 	if shown[0] != "file:///home/u/Cloud/docs/report.odt" {
 		t.Errorf("shown %v", shown)
 	}
 	if srv.Notes()[0].Closed {
-		t.Error("closed after Show files")
+		t.Error("closed after the default action")
 	}
 
 	// A button resolves the conflict and closes the notification.
@@ -101,6 +111,70 @@ func TestConflictNotificationAndActions(t *testing.T) {
 	time.Sleep(50 * time.Millisecond)
 	if r.get() != store.KeepLocal {
 		t.Errorf("acted on someone else's notification: %s", r.get())
+	}
+}
+
+func TestClosedWhenResolvedElsewhere(t *testing.T) {
+	n, srv, _ := setup(t)
+	n.Conflict(bothChanged)
+	n.Wait() // in order: notes[0] is conflict 7's
+	other := *bothChanged
+	other.ID = 8
+	n.Conflict(&other)
+	n.Wait()
+	if len(srv.Notes()) != 2 {
+		t.Fatalf("notes %+v", srv.Notes())
+	}
+
+	// Resolved from the tray, say: its notification goes, the other stays.
+	n.Resolved(7)
+	n.Wait()
+	notes := srv.Notes()
+	if !notes[0].Closed || notes[1].Closed {
+		t.Fatalf("after resolving 7: %+v", notes)
+	}
+	n.Resolved(7) // again: nothing left to close
+	n.Wait()
+
+	// The daemon stops: the rest go.
+	n.CloseAll()
+	if !srv.Notes()[1].Closed {
+		t.Errorf("after CloseAll: %+v", srv.Notes())
+	}
+}
+
+// trayStub stands in for cloudfs-tray's D-Bus service.
+type trayStub struct {
+	mu    sync.Mutex
+	shown int
+}
+
+func (s *trayStub) ShowConflicts() *dbus.Error {
+	s.mu.Lock()
+	s.shown++
+	s.mu.Unlock()
+	return nil
+}
+
+func TestDefaultActionOpensTray(t *testing.T) {
+	var files []string
+	var mu sync.Mutex
+	n, srv, _, addr := setupBus(t, func(u []string) { mu.Lock(); files = u; mu.Unlock() })
+	tc := dbustest.Conn(t, addr)
+	stub := &trayStub{}
+	tc.Export(stub, "/org/cloudfs/Tray", TrayName)
+	if r, err := tc.RequestName(TrayName, 0); err != nil || r != dbus.RequestNameReplyPrimaryOwner {
+		t.Fatal(r, err)
+	}
+	n.Conflict(bothChanged)
+	n.Wait()
+	srv.Invoke(srv.Notes()[0].ID, ActionDefault)
+	waitFor(t, "tray shown", func() bool { stub.mu.Lock(); defer stub.mu.Unlock(); return stub.shown == 1 })
+	time.Sleep(50 * time.Millisecond)
+	mu.Lock()
+	defer mu.Unlock()
+	if files != nil {
+		t.Errorf("file manager asked as well: %v", files)
 	}
 }
 

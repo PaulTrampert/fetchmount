@@ -1,0 +1,135 @@
+#!/bin/bash
+# M3a on Plasma (PLAN.md §14, exit criteria: badges update live in Dolphin;
+# the tray shows status and conflicts). Run as vagrant in the plasma VM:
+#   vagrant ssh plasma -c /vagrant/scenario/plasma.sh
+# Exits non-zero if any check fails. Screenshots are taken from the host
+# (shot.sh); this script only drives and checks.
+set -uo pipefail
+S=/vagrant/scenario
+A="insession python3 $S/atspi.py"
+T="insession python3 $S/traymenu.py"
+export XDG_RUNTIME_DIR=/run/user/1000 YDOTOOL_SOCKET=/run/ydotoold.sock
+C=~/Cloud
+log=~/logs/dolphin.log
+failed=0
+
+pass() { echo "PASS  $1"; }
+fail() { echo "FAIL  $1"; failed=1; }
+# eventually <seconds> <description> <command…>: re-runs the command (so
+# nothing in it is evaluated only once) until it succeeds.
+eventually() {
+  local secs=$1 what=$2; shift 2
+  local end=$((SECONDS + secs))
+  while ((SECONDS < end)); do
+    if "$@" > /dev/null 2>&1; then pass "$what"; return 0; fi
+    sleep 0.3
+  done
+  fail "$what"; return 1
+}
+status_is() { [ "$(getfattr --only-values -n user.cloudfs.status "$1" 2> /dev/null)" = "$2" ]; }
+info_is() { cloudfs info | grep -q "^$1: *$2\$"; }
+icon_is() { $T info | grep -q "^icon: cloudfs-tray-$1\$"; }
+logged() { grep -q -- "$1" "$log"; }
+menu_has() { $T labels | sed 's/^ *//' | grep -qx -- "$1"; }
+key() { ydotool key "$@" > /dev/null; }
+escape() { key 1:1 1:0; }
+daemon_log() { journalctl --user -u cloudfsd@work --no-pager -o cat --since "$1"; }
+
+echo "== setup"
+escape
+$S/reset.sh || { echo "reset failed"; exit 1; }
+$S/apps.sh $C/Photos > /dev/null
+eventually 15 "tray item registered" $T info
+eventually 15 "Dolphin on the accessibility bus" $A has dolphin "list item" photo-1.jpg
+start=$(date '+%Y-%m-%d %H:%M:%S')
+
+echo "== badges"
+eventually 10 "cloud-only badges on every photo" bash -c "[ \$(grep -c 'overlay \".*/photo-.*emblem-cloudfs-cloud-only' $log) -ge 6 ]"
+sleep 3   # give the thumbnailer its chance
+eventually 5 "thumbnailer refused (no_hydrate)" bash -c "journalctl --user -u cloudfsd@work -o cat --since '$start' | grep -q 'no_hydrate.*thumbnail.so'"
+for i in 1 2 3 4 5 6; do status_is $C/Photos/photo-$i.jpg cloud-only || fail "photo-$i.jpg was downloaded by browsing"; done
+pass "browsing downloads nothing"
+
+echo "== live badges"
+cat $C/Photos/photo-1.jpg > /dev/null
+eventually 5 "download repaints the badge as local" logged 'repaint ".*/photo-1.jpg" "emblem-cloudfs-local"'
+cat $C/Photos/photo-2.jpg > /dev/null
+echo "edit" >> $C/Photos/photo-2.jpg
+eventually 5 "local edit repaints as pending-upload" logged 'repaint ".*/photo-2.jpg" "emblem-cloudfs-pending-upload"'
+eventually 10 "upload repaints back to local" bash -c "grep 'repaint \".*/photo-2.jpg\"' $log | tail -1 | grep -q emblem-cloudfs-local"
+
+echo "== remote changes reach Dolphin (KDirNotify: FUSE raises no inotify for them)"
+sudo -u remote cp /home/remote/data/Photos/photo-6.jpg /home/remote/data/Photos/photo-7.jpg
+cloudfs refresh > /dev/null
+eventually 15 "a remote addition appears" $A has dolphin "list item" photo-7.jpg
+sudo -u remote rm /home/remote/data/Photos/photo-7.jpg
+cloudfs refresh > /dev/null
+eventually 15 "a remote deletion disappears" bash -c "! $A has dolphin 'list item' photo-7.jpg"
+
+echo "== context menu"
+before=$(wc -l < "$log")
+$S/context_menu.sh photo-4.jpg > /tmp/menu.txt 2>&1
+grep -q '"Download Now"' /tmp/menu.txt && pass "Download Now offered on a cloud-only file" || fail "Download Now offered on a cloud-only file"
+status_is $C/Photos/photo-4.jpg cloud-only && pass "opening the menu downloads nothing" || fail "opening the menu downloads nothing"
+# Up wraps to the last entry, Properties; our actions sit just above it.
+key 103:1 103:0; sleep 0.2; key 103:1 103:0; sleep 0.2; key 28:1 28:0
+eventually 10 "Download Now downloads it" status_is $C/Photos/photo-4.jpg local
+$S/context_menu.sh photo-1.jpg > /tmp/menu.txt 2>&1; escape
+grep -q 'QList()' /tmp/menu.txt && pass "nothing offered on a local file" || fail "nothing offered on a local file: $(cat /tmp/menu.txt)"
+
+echo "== tray: pause"
+eventually 5 "tray idle" icon_is idle
+$T click "Pause Syncing"
+eventually 5 "Pause Syncing pauses the daemon" info_is paused true
+eventually 5 "tray shows paused" icon_is paused
+eventually 5 "menu offers Resume Syncing" menu_has "Resume Syncing"
+menu_has "Sync Now" && fail "Sync Now hidden while paused" || pass "Sync Now hidden while paused"
+echo "paused edit" >> $C/Photos/photo-1.jpg
+sleep 3
+info_is "pending ops" 1 && pass "nothing uploads while paused" || fail "nothing uploads while paused: $(cloudfs info | grep pending)"
+$T click "Resume Syncing"
+eventually 5 "Resume Syncing resumes" info_is paused false
+eventually 10 "the paused edit uploads" info_is "pending ops" 0
+eventually 5 "tray idle again" icon_is idle
+
+echo "== tray: offline"
+sudo $S/offline.sh
+cloudfs refresh > /dev/null 2>&1
+eventually 20 "tray shows offline" icon_is offline
+menu_has "Sync Now" && fail "Sync Now hidden while offline" || pass "Sync Now hidden while offline"
+
+echo "== conflict"
+# Dolphin shows Shared, so it has asked about plan.txt and repaints it.
+key 29:1 38:1 38:0 29:0; sleep 0.3          # Ctrl+L: the location bar
+ydotool type "$C/Shared" > /dev/null; key 28:1 28:0
+eventually 10 "Dolphin in Shared" logged 'overlay ".*/Shared/plan.txt"'
+escape
+cat $C/Shared/plan.txt > /dev/null 2>&1 || true   # offline: fails, fine
+sudo $S/online.sh; cloudfs refresh > /dev/null 2>&1
+eventually 20 "back online" icon_is idle
+cat $C/Shared/plan.txt > /dev/null
+sudo $S/offline.sh; cloudfs refresh > /dev/null 2>&1
+eventually 20 "offline for the conflict" info_is connectivity offline
+echo "my change" >> $C/Shared/plan.txt
+sudo -u remote sh -c 'echo "their change" >> /home/remote/data/Shared/plan.txt'
+sudo $S/online.sh; cloudfs refresh > /dev/null 2>&1
+eventually 30 "the daemon finds the conflict" info_is conflicts 1
+eventually 10 "tray asks for attention" icon_is attention
+eventually 10 "menu offers Resolve Conflicts (1)…" menu_has "Resolve Conflicts (1)…"
+eventually 10 "Dolphin badges it as a conflict" logged 'repaint ".*/Shared/plan.txt" "emblem-cloudfs-conflict"'
+$T click "Resolve Conflicts (1)…"
+eventually 10 "the conflict window opens" $A has cloudfs-tray button "Keep Both"
+eventually 5 "it names the file relative to the folder" $A has cloudfs-tray label "Shared/plan.txt · work…*"
+$A do cloudfs-tray button "Keep Both"
+eventually 15 "Keep Both resolves it" info_is conflicts 0
+eventually 10 "tray idle after resolving" icon_is idle
+copy=$(ls $C/Shared/plan\ \(conflict*.txt 2> /dev/null | head -1)
+if grep -q "their change" $C/Shared/plan.txt && [ -n "$copy" ] && grep -q "my change" "$copy"; then
+  pass "both versions kept"
+else
+  fail "both versions kept: $(ls $C/Shared)"
+fi
+
+echo
+if ((failed)); then echo "SCENARIO FAILED"; exit 1; fi
+echo "SCENARIO PASSED"

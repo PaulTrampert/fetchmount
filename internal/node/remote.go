@@ -230,12 +230,22 @@ func (m *Manager) ApplyRemote(ctx context.Context, dir int64, entries []store.En
 			m.log.Info("deleted on the remote", "path", c.Path)
 		}
 	}
+	// Removals are reported first, so whoever sees the new entries
+	// below has (barring the kernel's asynchronous invalidation) already
+	// lost the old ones.
+	for _, c := range changes {
+		if c.Gone {
+			m.changed(c)
+		}
+	}
 	// New stubs and directories.
 	if _, err := m.reconcileDir(ctx, dir, false); err != nil {
 		return err
 	}
 	for _, c := range changes {
-		m.changed(c)
+		if !c.Gone {
+			m.changed(c)
+		}
 	}
 	if m.OnStale != nil {
 		for _, id := range stale {

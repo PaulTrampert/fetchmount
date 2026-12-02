@@ -15,6 +15,8 @@ import (
 	"time"
 
 	"github.com/BurntSushi/toml"
+
+	"github.com/PaulTrampert/cloud-fs/internal/nohydrate"
 )
 
 // Defaults for optional profile settings.
@@ -72,6 +74,10 @@ type Profile struct {
 	Ignore []string `toml:"ignore"`
 	// WalkWorkers is the number of concurrent directory listings in the first walk.
 	WalkWorkers int `toml:"walk_workers"`
+	// NoHydrate lists extra patterns for programs that may not download
+	// cloud-only files, on top of the built-in indexers and thumbnailers
+	// (package nohydrate describes the syntax).
+	NoHydrate []string `toml:"no_hydrate"`
 }
 
 // Config is the whole config file.
@@ -186,6 +192,9 @@ func (p *Profile) normalize() error {
 		if _, err := path.Match(g, ""); err != nil {
 			return fmt.Errorf("config: profile %q: ignore pattern %q: %w", p.Name, g, err)
 		}
+	}
+	if _, err := nohydrate.New(p.NoHydrate); err != nil {
+		return fmt.Errorf("config: profile %q: no_hydrate: %w", p.Name, err)
 	}
 	if p.WalkWorkers <= 0 {
 		p.WalkWorkers = DefaultWalkWorkers

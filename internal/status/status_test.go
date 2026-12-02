@@ -1,27 +1,46 @@
 package status
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/PaulTrampert/cloud-fs/internal/store"
 )
 
 func TestOf(t *testing.T) {
+	stub := store.Node{Kind: store.KindFile, State: store.StateStub}
+	clean := store.Node{Kind: store.KindFile, State: store.StateClean}
+	dirty := store.Node{Kind: store.KindFile, State: store.StateDirty}
 	for _, tc := range []struct {
-		n        store.Node
-		conflict bool
-		want     string
+		n    store.Node
+		f    Flags
+		want string
 	}{
-		{store.Node{Kind: store.KindDir}, true, Dir},
-		{store.Node{Kind: store.KindFile, State: store.StateStub}, false, CloudOnly},
-		{store.Node{Kind: store.KindFile, State: store.StateStub}, true, Conflict},
-		{store.Node{Kind: store.KindFile, State: store.StateClean}, false, Local},
-		{store.Node{Kind: store.KindFile, State: store.StateClean, LocalOnly: true}, false, LocalOnly},
-		{store.Node{Kind: store.KindFile, State: store.StateDirty}, false, Pending},
-		{store.Node{Kind: store.KindFile, State: store.StateDirty}, true, Conflict},
+		{store.Node{Kind: store.KindDir}, Flags{Conflict: true, Syncing: true}, Dir},
+		{stub, Flags{}, CloudOnly},
+		{stub, Flags{Conflict: true}, Conflict},
+		{clean, Flags{}, Local},
+		{store.Node{Kind: store.KindFile, State: store.StateClean, LocalOnly: true}, Flags{}, LocalOnly},
+		{dirty, Flags{}, Pending},
+		{dirty, Flags{Conflict: true, Syncing: true, Error: true}, Conflict},
+		{stub, Flags{Syncing: true}, Syncing},
+		{dirty, Flags{Syncing: true, Error: true}, Syncing},
+		{dirty, Flags{Error: true}, Error},
+		{clean, Flags{Error: true}, Error},
 	} {
-		if got := Of(&tc.n, tc.conflict); got != tc.want {
-			t.Errorf("Of(%+v, %v) = %s, want %s", tc.n, tc.conflict, got, tc.want)
+		if got := Of(&tc.n, tc.f); got != tc.want {
+			t.Errorf("Of(%+v, %+v) = %s, want %s", tc.n, tc.f, got, tc.want)
+		}
+	}
+}
+
+// Every status a file can have has a badge in the icon set (PLAN.md §10.2).
+func TestEveryStatusHasAnEmblem(t *testing.T) {
+	for _, s := range All {
+		p := filepath.Join("..", "..", "desktop", "icons", "hicolor", "scalable", "emblems", "emblem-cloudfs-"+s+".svg")
+		if _, err := os.Stat(p); err != nil {
+			t.Errorf("status %s: %v", s, err)
 		}
 	}
 }

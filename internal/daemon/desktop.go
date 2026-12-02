@@ -5,15 +5,18 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"path"
 
 	"github.com/godbus/dbus/v5"
 
+	"github.com/PaulTrampert/cloud-fs/internal/activity"
 	"github.com/PaulTrampert/cloud-fs/internal/config"
 	"github.com/PaulTrampert/cloud-fs/internal/conn"
 	"github.com/PaulTrampert/cloud-fs/internal/dbusapi"
 	"github.com/PaulTrampert/cloud-fs/internal/hydrate"
 	"github.com/PaulTrampert/cloud-fs/internal/node"
 	"github.com/PaulTrampert/cloud-fs/internal/notify"
+	"github.com/PaulTrampert/cloud-fs/internal/pause"
 	"github.com/PaulTrampert/cloud-fs/internal/status"
 	"github.com/PaulTrampert/cloud-fs/internal/store"
 	"github.com/PaulTrampert/cloud-fs/internal/watch"
@@ -30,6 +33,10 @@ type desktop struct {
 	h       *hydrate.Hydrator
 	watcher *watch.Watcher
 	mon     *conn.Monitor
+	act     *activity.Tracker
+	gate    *pause.Gate
+	// resumed is called after syncing is resumed (wakes the outbox).
+	resumed func()
 
 	bus *dbus.Conn
 	svc *dbusapi.Service
@@ -40,8 +47,16 @@ type desktop struct {
 var SessionBus = func() (*dbus.Conn, error) { return dbus.ConnectSessionBus() }
 
 func newDesktop(ctx context.Context, p *config.Profile, log *slog.Logger, db *store.DB, nodes *node.Manager,
-	h *hydrate.Hydrator, watcher *watch.Watcher, mon *conn.Monitor) *desktop {
-	d := &desktop{p: p, log: log, db: db, nodes: nodes, h: h, watcher: watcher, mon: mon}
+	h *hydrate.Hydrator, watcher *watch.Watcher, mon *conn.Monitor, act *activity.Tracker, gate *pause.Gate,
+	resumed func()) *desktop {
+	d := &desktop{p: p, log: log, db: db, nodes: nodes, h: h, watcher: watcher, mon: mon, act: act, gate: gate,
+		resumed: resumed}
+	act.OnChange = d.activityChanged
+	act.OnEvent = func(activity.Event) {
+		if d.svc != nil {
+			d.svc.ActivityChanged()
+		}
+	}
 	bus, err := SessionBus()
 	if err != nil {
 		log.Warn("no session bus: no D-Bus API or desktop notifications", "err", err)
@@ -60,6 +75,9 @@ func newDesktop(ctx context.Context, p *config.Profile, log *slog.Logger, db *st
 }
 
 func (d *desktop) close() {
+	if d.n != nil {
+		d.n.CloseAll()
+	}
 	if d.bus != nil {
 		d.bus.Close()
 	}
@@ -67,8 +85,16 @@ func (d *desktop) close() {
 
 // changed is the node manager's OnChange (called with its lock held).
 func (d *desktop) changed(c node.Change) {
-	if d.svc != nil {
-		d.svc.StatusChanged(c.Path)
+	if d.svc == nil {
+		return
+	}
+	d.svc.StatusChanged(c.Path)
+	if c.Name != "" { // an entry came or went
+		dir := path.Dir(c.Path)
+		if dir == "." {
+			dir = ""
+		}
+		d.svc.DirChanged(dir)
 	}
 }
 
@@ -79,6 +105,13 @@ func (d *desktop) conflict(c *store.Conflict) {
 	}
 	if d.svc != nil {
 		go d.svc.ConflictDetected(c)
+	}
+}
+
+// resolved is the node manager's OnResolved (called with its lock held).
+func (d *desktop) resolved(id int64) {
+	if d.n != nil {
+		d.n.Resolved(id)
 	}
 }
 
@@ -98,19 +131,24 @@ func (d *desktop) connectivity(s conn.State) {
 	}
 }
 
+// activityChanged is the tracker's OnChange: node id started or stopped
+// syncing, or failed.
+func (d *desktop) activityChanged(id int64) {
+	if d.svc == nil {
+		return
+	}
+	if rel, err := d.db.LocalPath(context.Background(), id); err == nil {
+		d.svc.StatusChanged(rel)
+	}
+}
+
 // Status implements dbusapi.Backend.
 func (d *desktop) Status(ctx context.Context, rel string) (string, bool, error) {
 	n, err := d.db.LookupPath(ctx, rel)
 	if err != nil {
 		return "", false, err
 	}
-	in := false
-	if !n.IsDir() {
-		if in, err = d.db.InConflict(ctx, n.ID); err != nil {
-			return "", false, err
-		}
-	}
-	return status.Of(n, in), in, nil
+	return status.Lookup(ctx, d.db, d.act, n)
 }
 
 // Hydrate implements dbusapi.Backend.
@@ -157,8 +195,14 @@ func (d *desktop) Resolve(ctx context.Context, id int64, keep string) error {
 	return d.nodes.Resolve(ctx, id, keep)
 }
 
-// Refresh implements dbusapi.Backend.
-func (d *desktop) Refresh(ctx context.Context) error { return d.watcher.Refresh(ctx) }
+// Refresh implements dbusapi.Backend. Offline, it also checks at once
+// whether the remote is back (Sync Now, cloudfs refresh).
+func (d *desktop) Refresh(ctx context.Context) error {
+	if d.mon.State() != conn.Online {
+		d.mon.Retry()
+	}
+	return d.watcher.Refresh(ctx)
+}
 
 // Info implements dbusapi.Backend.
 func (d *desktop) Info(ctx context.Context) (map[string]any, error) {
@@ -171,6 +215,11 @@ func (d *desktop) Info(ctx context.Context) (map[string]any, error) {
 		return nil, err
 	}
 	cs, err := d.db.Conflicts(ctx, false)
+	if err != nil {
+		return nil, err
+	}
+	syncing, _ := d.act.Counts()
+	errs, err := d.failedCount(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -193,5 +242,56 @@ func (d *desktop) Info(ctx context.Context) (map[string]any, error) {
 		"local_size":    st.HydratedSize,
 		"pending_ops":   int64(len(ops)),
 		"conflicts":     int64(len(cs)),
+		"syncing":       int64(syncing),
+		"errors":        int64(errs),
+		"paused":        d.gate.Paused(),
 	}, nil
+}
+
+// failedCount counts the files whose last transfer failed, forgetting
+// failures of files that are gone.
+func (d *desktop) failedCount(ctx context.Context) (int, error) {
+	n := 0
+	for _, id := range d.act.FailedIDs() {
+		_, err := d.db.Get(ctx, id)
+		switch {
+		case errors.Is(err, store.ErrNotFound):
+			d.act.Clear(id)
+		case err != nil:
+			return 0, err
+		default:
+			n++
+		}
+	}
+	return n, nil
+}
+
+// MetaPaused is the meta key that keeps the pause switch across restarts.
+const MetaPaused = "paused"
+
+// Pause implements dbusapi.Backend.
+func (d *desktop) Pause(ctx context.Context, paused bool) error {
+	v := ""
+	if paused {
+		v = "1"
+	}
+	if err := d.db.SetMeta(ctx, MetaPaused, v); err != nil {
+		return err
+	}
+	if !d.gate.Set(paused) {
+		return nil
+	}
+	d.log.Info("syncing paused", "paused", paused)
+	if !paused && d.resumed != nil {
+		d.resumed()
+	}
+	if d.svc != nil {
+		go d.svc.PauseChanged(paused)
+	}
+	return nil
+}
+
+// Activity implements dbusapi.Backend.
+func (d *desktop) Activity(ctx context.Context) ([]activity.Event, error) {
+	return d.act.Events(), nil
 }
