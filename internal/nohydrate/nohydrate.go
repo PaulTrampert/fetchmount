@@ -9,6 +9,12 @@
 // by what they run, without refusing an editor whose argument happens to
 // match a name pattern. In a pattern, * matches any run of characters
 // (including "/" and spaces) and ? one character; case matters.
+//
+// A pattern starting with "main:" matches only a process's main thread
+// (FUSE reports the calling thread). That is the GUI thread of a Qt or GTK
+// program: a download there freezes the window until it completes, so a
+// file manager's main thread never downloads, while its worker threads
+// (copies, KIO's in-process file worker) still do.
 package nohydrate
 
 import (
@@ -36,6 +42,9 @@ var Defaults = []string{
 	// Thumbnailers run by gnome-desktop and others (gdk-pixbuf-thumbnailer,
 	// totem-video-thumbnailer, ffmpegthumbnailer, evince-thumbnailer, …).
 	"*thumbnailer*",
+	// Dolphin's GUI thread: context menu plugins sniff file content while
+	// the menu is built (Ark's Extract action reads every file right-clicked).
+	"main:dolphin",
 }
 
 // Filter matches processes against patterns.
@@ -43,6 +52,7 @@ type Filter struct {
 	res  []*regexp.Regexp
 	pats []string
 	cmd  []bool // matched against the command line
+	main []bool // only a process's main thread
 	// Proc is the proc filesystem's root (tests).
 	Proc string
 }
@@ -54,9 +64,14 @@ func New(extra []string) (*Filter, error) {
 		if strings.TrimSpace(p) == "" {
 			return nil, fmt.Errorf("empty no-hydrate pattern")
 		}
-		f.res = append(f.res, compile(p))
+		glob, main := strings.CutPrefix(p, "main:")
+		if strings.TrimSpace(glob) == "" {
+			return nil, fmt.Errorf("empty no-hydrate pattern %q", p)
+		}
+		f.res = append(f.res, compile(glob))
 		f.pats = append(f.pats, p)
-		f.cmd = append(f.cmd, strings.ContainsAny(p, "/ "))
+		f.cmd = append(f.cmd, strings.ContainsAny(glob, "/ "))
+		f.main = append(f.main, main)
 	}
 	return f, nil
 }
@@ -78,11 +93,12 @@ func compile(glob string) *regexp.Regexp {
 	return regexp.MustCompile(b.String())
 }
 
-// Process describes a process for matching.
+// Process describes a process (one of its threads) for matching.
 type Process struct {
-	Comm    string // /proc/<pid>/comm
+	Comm    string // /proc/<pid>/comm (a thread's name, for a thread)
 	Argv0   string // base name of argv[0]
 	Cmdline string // argv joined by spaces
+	Main    bool   // the process's main thread
 }
 
 func (p Process) String() string {
@@ -92,10 +108,19 @@ func (p Process) String() string {
 	return p.Comm
 }
 
-// Read describes process pid. A process that is gone has empty fields.
+// Read describes thread pid (a process ID is its main thread's). A
+// thread that is gone has empty fields.
 func (f *Filter) Read(pid uint32) Process {
 	dir := filepath.Join(f.Proc, fmt.Sprint(pid))
 	var p Process
+	if b, err := os.ReadFile(filepath.Join(dir, "status")); err == nil {
+		for _, line := range strings.Split(string(b), "\n") {
+			if v, ok := strings.CutPrefix(line, "Tgid:"); ok {
+				p.Main = strings.TrimSpace(v) == fmt.Sprint(pid)
+				break
+			}
+		}
+	}
 	if b, err := os.ReadFile(filepath.Join(dir, "comm")); err == nil {
 		p.Comm = strings.TrimRight(string(b), "\n")
 	}
@@ -110,6 +135,9 @@ func (f *Filter) Read(pid uint32) Process {
 // Match returns the first pattern p matches.
 func (f *Filter) Match(p Process) (string, bool) {
 	for i, re := range f.res {
+		if f.main[i] && !p.Main {
+			continue
+		}
 		targets := []string{p.Comm, p.Argv0}
 		if f.cmd[i] {
 			targets = []string{p.Cmdline}

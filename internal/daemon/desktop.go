@@ -176,8 +176,14 @@ func (d *desktop) Resolve(ctx context.Context, id int64, keep string) error {
 	return d.nodes.Resolve(ctx, id, keep)
 }
 
-// Refresh implements dbusapi.Backend.
-func (d *desktop) Refresh(ctx context.Context) error { return d.watcher.Refresh(ctx) }
+// Refresh implements dbusapi.Backend. Offline, it also checks at once
+// whether the remote is back (Sync Now, cloudfs refresh).
+func (d *desktop) Refresh(ctx context.Context) error {
+	if d.mon.State() != conn.Online {
+		d.mon.Retry()
+	}
+	return d.watcher.Refresh(ctx)
+}
 
 // Info implements dbusapi.Backend.
 func (d *desktop) Info(ctx context.Context) (map[string]any, error) {

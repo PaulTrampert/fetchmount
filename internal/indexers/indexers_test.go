@@ -39,18 +39,9 @@ func TestBaloo(t *testing.T) {
 		t.Errorf("without Baloo: %v", *calls)
 	}
 
-	calls = fake(t, true, "/home/u/.cache\n/home/u/CloudOld\n")
+	calls = fake(t, true, "")
 	Exclude(ctx, "/home/u/Cloud/", log)
-	want := []string{"balooctl6 config list excludeFolders", "balooctl6 config add excludeFolders /home/u/Cloud"}
-	if strings.Join(*calls, "|") != strings.Join(want, "|") {
+	if strings.Join(*calls, "|") != "balooctl6 config add excludeFolders /home/u/Cloud" {
 		t.Errorf("calls %v", *calls)
-	}
-
-	for _, listed := range []string{"/home/u/Cloud\n", "/home/u/Cloud/\n", "/home/u\n"} {
-		calls = fake(t, true, listed)
-		Exclude(ctx, "/home/u/Cloud", log)
-		if len(*calls) != 1 {
-			t.Errorf("already excluded by %q: %v", listed, *calls)
-		}
 	}
 }

@@ -166,7 +166,12 @@ func (m *Monitor) Report(err error) {
 // restarts the probe backoff: the network may need a few seconds after
 // the event to become usable, so the probes right after it come quickly
 // instead of after a backoff that grew during a long outage.
-func (m *Monitor) NetworkChanged() {
+func (m *Monitor) NetworkChanged() { m.Retry() }
+
+// Retry probes now and, while offline, restarts the probe backoff: the
+// user asked to sync, so they shouldn't wait for a backoff that grew while
+// the remote was away.
+func (m *Monitor) Retry() {
 	m.mu.Lock()
 	m.backoff = m.o.MinBackoff
 	m.mu.Unlock()

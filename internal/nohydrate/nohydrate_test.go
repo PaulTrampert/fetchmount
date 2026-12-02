@@ -35,13 +35,19 @@ func TestMatch(t *testing.T) {
 		{Process{Comm: "vim", Argv0: "vim", Cmdline: "vim nautilus-thumbnailer.py"}, false},
 		{Process{Comm: "kioworker", Argv0: "kioworker", Cmdline: "kioworker x"}, false},
 		{Process{}, false},
+		// Dolphin's GUI thread, not its workers.
+		{Process{Comm: "dolphin", Argv0: "dolphin", Cmdline: "dolphin --new-window /home/u/Cloud", Main: true}, true},
+		{Process{Comm: "KIO::WorkerThr", Argv0: "dolphin", Cmdline: "dolphin"}, false},
+		{Process{Comm: "kwrite", Argv0: "kwrite", Main: true}, false},
 	} {
 		if _, got := f.Match(tc.p); got != tc.want {
 			t.Errorf("Match(%+v) = %v, want %v", tc.p, got, tc.want)
 		}
 	}
-	if _, err := New([]string{" "}); err == nil {
-		t.Error("blank pattern accepted")
+	for _, bad := range []string{" ", "main:", "main: "} {
+		if _, err := New([]string{bad}); err == nil {
+			t.Errorf("pattern %q accepted", bad)
+		}
 	}
 }
 
@@ -50,12 +56,14 @@ func TestRead(t *testing.T) {
 	dir := filepath.Join(proc, "42")
 	os.Mkdir(dir, 0o755)
 	os.WriteFile(filepath.Join(dir, "comm"), []byte("kioworker\n"), 0o644)
+	os.WriteFile(filepath.Join(dir, "status"), []byte("Name:\tkioworker\nUmask:\t0022\nTgid:\t42\nNgid:\t0\n"), 0o644)
 	os.WriteFile(filepath.Join(dir, "cmdline"),
 		[]byte("/usr/libexec/kf6/kioworker\x00/usr/lib64/qt6/plugins/kf6/kio/thumbnail.so\x00thumbnail\x00local:/x\x00"), 0o644)
 	f, _ := New(nil)
 	f.Proc = proc
 	p, pat, ok := f.Refused(42)
-	if !ok || pat != "*/kio/thumbnail.so *" || p.Argv0 != "kioworker" || !strings.HasPrefix(p.String(), "/usr/libexec/kf6/kioworker /usr") {
+	if !ok || pat != "*/kio/thumbnail.so *" || p.Argv0 != "kioworker" || !p.Main ||
+		!strings.HasPrefix(p.String(), "/usr/libexec/kf6/kioworker /usr") {
 		t.Errorf("Refused(42) = %+v, %q, %v", p, pat, ok)
 	}
 	if _, _, ok := f.Refused(43); ok {
@@ -64,9 +72,10 @@ func TestRead(t *testing.T) {
 	if _, _, ok := f.Refused(0); ok {
 		t.Error("pid 0 refused")
 	}
-	// Our own process (the test binary) is not refused.
+	// Our own process (the test binary) is not refused; its main thread
+	// is recognised as such.
 	f.Proc = "/proc"
-	if p, _, ok := f.Refused(uint32(os.Getpid())); ok || p.Comm == "" {
+	if p, _, ok := f.Refused(uint32(os.Getpid())); ok || p.Comm == "" || !p.Main {
 		t.Errorf("self: %+v, %v", p, ok)
 	}
 }

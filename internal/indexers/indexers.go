@@ -46,29 +46,16 @@ func Exclude(ctx context.Context, dir string, log *slog.Logger) {
 // balooctl is KF6's Baloo control tool.
 const balooctl = "balooctl6"
 
-// excludeBaloo adds dir to Baloo's excluded folders, unless it, or a
-// folder above it, is there already. Without Baloo it does nothing.
+// excludeBaloo adds dir to Baloo's excluded folders. "config add" is
+// idempotent; "config list" isn't used, as it leaves out folders stored
+// relative to $HOME (balooctl6 6.30). Without Baloo it does nothing.
 func excludeBaloo(ctx context.Context, dir string) error {
 	if _, err := LookPath(balooctl); err != nil {
 		return nil
 	}
 	ctx, cancel := context.WithTimeout(ctx, Timeout)
 	defer cancel()
-	out, err := Command(ctx, balooctl, "config", "list", "excludeFolders")
-	if err != nil {
-		return fmt.Errorf("%s config list: %w", balooctl, err)
-	}
-	dir = filepath.Clean(dir)
-	for _, line := range strings.Split(string(out), "\n") {
-		ex := filepath.Clean(strings.TrimSpace(line))
-		if ex == "." || ex == "" {
-			continue
-		}
-		if ex == dir || strings.HasPrefix(dir, ex+"/") || ex == "/" {
-			return nil
-		}
-	}
-	if _, err := Command(ctx, balooctl, "config", "add", "excludeFolders", dir); err != nil {
+	if _, err := Command(ctx, balooctl, "config", "add", "excludeFolders", filepath.Clean(dir)); err != nil {
 		return fmt.Errorf("%s config add: %w", balooctl, err)
 	}
 	return nil

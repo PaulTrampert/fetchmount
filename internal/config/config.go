@@ -15,6 +15,8 @@ import (
 	"time"
 
 	"github.com/BurntSushi/toml"
+
+	"github.com/PaulTrampert/cloud-fs/internal/nohydrate"
 )
 
 // Defaults for optional profile settings.
@@ -191,10 +193,8 @@ func (p *Profile) normalize() error {
 			return fmt.Errorf("config: profile %q: ignore pattern %q: %w", p.Name, g, err)
 		}
 	}
-	for _, g := range p.NoHydrate {
-		if strings.TrimSpace(g) == "" {
-			return fmt.Errorf("config: profile %q: empty no_hydrate pattern", p.Name)
-		}
+	if _, err := nohydrate.New(p.NoHydrate); err != nil {
+		return fmt.Errorf("config: profile %q: no_hydrate: %w", p.Name, err)
 	}
 	if p.WalkWorkers <= 0 {
 		p.WalkWorkers = DefaultWalkWorkers
