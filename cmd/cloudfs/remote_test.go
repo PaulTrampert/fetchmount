@@ -164,4 +164,9 @@ func TestOutsideAnyProfile(t *testing.T) {
 	if _, err := run("conflicts", "/tmp"); err == nil || !strings.Contains(err.Error(), "not in any") {
 		t.Errorf("err = %v", err)
 	}
+	// No path, outside the mount: the only profile is meant.
+	os.Chdir(t.TempDir())
+	if out, err := run("conflicts"); err != nil || !strings.Contains(out, "No conflicts.") {
+		t.Errorf("only profile: %q, %v", out, err)
+	}
 }

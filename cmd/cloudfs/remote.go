@@ -35,6 +35,13 @@ func daemonFor(cmd *cobra.Command, cfgPath, profile, path string) (*dbusapi.Clie
 		if abs, err = filepath.Abs(path); err == nil {
 			p, err = cfg.ProfileFor(abs)
 		}
+		// Outside every profile with no path given: with only one
+		// profile, there's no doubt which one is meant.
+		if err != nil && path == "." && len(cfg.Profiles) == 1 {
+			for _, only := range cfg.Profiles {
+				p, err = only, nil
+			}
+		}
 	}
 	if err != nil {
 		return nil, nil, err
