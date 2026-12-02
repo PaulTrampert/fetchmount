@@ -72,6 +72,10 @@ type Profile struct {
 	Ignore []string `toml:"ignore"`
 	// WalkWorkers is the number of concurrent directory listings in the first walk.
 	WalkWorkers int `toml:"walk_workers"`
+	// NoHydrate lists extra patterns for programs that may not download
+	// cloud-only files, on top of the built-in indexers and thumbnailers
+	// (package nohydrate describes the syntax).
+	NoHydrate []string `toml:"no_hydrate"`
 }
 
 // Config is the whole config file.
@@ -185,6 +189,11 @@ func (p *Profile) normalize() error {
 	for _, g := range p.Ignore {
 		if _, err := path.Match(g, ""); err != nil {
 			return fmt.Errorf("config: profile %q: ignore pattern %q: %w", p.Name, g, err)
+		}
+	}
+	for _, g := range p.NoHydrate {
+		if strings.TrimSpace(g) == "" {
+			return fmt.Errorf("config: profile %q: empty no_hydrate pattern", p.Name)
 		}
 	}
 	if p.WalkWorkers <= 0 {

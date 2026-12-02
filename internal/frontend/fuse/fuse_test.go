@@ -14,6 +14,7 @@ import (
 	"io/fs"
 	"log/slog"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -26,6 +27,7 @@ import (
 	"github.com/PaulTrampert/cloud-fs/internal/conn"
 	"github.com/PaulTrampert/cloud-fs/internal/hydrate"
 	nodemgr "github.com/PaulTrampert/cloud-fs/internal/node"
+	"github.com/PaulTrampert/cloud-fs/internal/nohydrate"
 	"github.com/PaulTrampert/cloud-fs/internal/outbox"
 	"github.com/PaulTrampert/cloud-fs/internal/remote/remotetest"
 	"github.com/PaulTrampert/cloud-fs/internal/store"
@@ -51,7 +53,10 @@ func (e *env) setHang(v bool) { e.mu.Lock(); e.hang = v; e.mu.Unlock() }
 
 // mount builds a fake remote, walks it fully (unless walk is false), and
 // mounts it.
-func mount(t *testing.T, walk bool) *env {
+func mount(t *testing.T, walk bool) *env { t.Helper(); return mountWith(t, walk, nil) }
+
+// mountWith is mount, with opt (if set) changing the filesystem's options.
+func mountWith(t *testing.T, walk bool, opt func(*Options)) *env {
 	t.Helper()
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	if testing.Verbose() {
@@ -120,10 +125,14 @@ func mount(t *testing.T, walk bool) *env {
 	}
 	h := hydrate.New(db, e.r, nodes, 300*time.Millisecond, log)
 	h.Conn = e.mon
-	f, err := Mount(e.mnt, Options{
+	o := Options{
 		DB: db, Lister: e.w, Hydrator: h, Nodes: nodes, Conn: e.mon, Log: log,
 		ListWait: 2 * time.Second, FsName: "cloudfs:test",
-	})
+	}
+	if opt != nil {
+		opt(&o)
+	}
+	f, err := Mount(e.mnt, o)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -694,4 +703,34 @@ func TestConflictThroughMount(t *testing.T) {
 	})
 	eventually(t, "and on the remote", e.remoteHas("hello.txt", "my edit\n"))
 	eventually(t, "copy gone from the remote", func() bool { _, ok := e.r.Content(cp); return !ok })
+}
+
+// Programs on the no-hydrate list get EIO on stubs, and don't download
+// them; everyone else is unaffected, and downloaded files work for all.
+func TestNoHydrate(t *testing.T) {
+	filter, err := nohydrate.New([]string{"cat"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := mountWith(t, true, func(o *Options) { o.NoHydrate = filter })
+	out, err := exec.Command("cat", e.p("hello.txt")).CombinedOutput()
+	if err == nil || !strings.Contains(string(out), "Input/output error") {
+		t.Errorf("cat of a stub: %q, %v", out, err)
+	}
+	if n := e.r.Calls(remotetest.OpOpen, "hello.txt"); n != 0 {
+		t.Errorf("refused read downloaded the file (%d calls)", n)
+	}
+	if xattr(t, e.p("hello.txt")) != StatusCloudOnly {
+		t.Error("a refusal changed the status")
+	}
+	if b, err := os.ReadFile(e.p("hello.txt")); err != nil || string(b) != "hello, world\n" {
+		t.Fatalf("read by another program = %q, %v", b, err)
+	}
+	if out, err := exec.Command("cat", e.p("hello.txt")).Output(); err != nil || string(out) != "hello, world\n" {
+		t.Errorf("cat of a downloaded file = %q, %v", out, err)
+	}
+	// stat and xattrs never need content.
+	if out, err := exec.Command("stat", e.p("docs/report.md")).CombinedOutput(); err != nil {
+		t.Errorf("stat: %s, %v", out, err)
+	}
 }

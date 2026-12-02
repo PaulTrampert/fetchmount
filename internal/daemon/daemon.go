@@ -19,7 +19,9 @@ import (
 	"github.com/PaulTrampert/cloud-fs/internal/conn"
 	"github.com/PaulTrampert/cloud-fs/internal/frontend/fuse"
 	"github.com/PaulTrampert/cloud-fs/internal/hydrate"
+	"github.com/PaulTrampert/cloud-fs/internal/indexers"
 	"github.com/PaulTrampert/cloud-fs/internal/node"
+	"github.com/PaulTrampert/cloud-fs/internal/nohydrate"
 	"github.com/PaulTrampert/cloud-fs/internal/outbox"
 	"github.com/PaulTrampert/cloud-fs/internal/pause"
 	"github.com/PaulTrampert/cloud-fs/internal/remote"
@@ -90,12 +92,18 @@ func Run(ctx context.Context, o Options) error {
 	if err := prepareMountpoint(p.Local, log); err != nil {
 		return err
 	}
+	// Before the mount, so an indexer never starts on it (PLAN.md §8.3).
+	indexers.Exclude(ctx, p.Local, log)
 	back, err := backing.Open(p.Local)
 	if err != nil {
 		return err
 	}
 	defer back.Close()
 	ignore, err := node.NewIgnore(p.Ignore)
+	if err != nil {
+		return err
+	}
+	noHydrate, err := nohydrate.New(p.NoHydrate)
 	if err != nil {
 		return err
 	}
@@ -149,7 +157,7 @@ func Run(ctx context.Context, o Options) error {
 	defer desk.close()
 
 	f, err := fuse.Mount(p.Local, fuse.Options{
-		DB: db, Lister: w, Hydrator: h, Nodes: nodes, Conn: mon, Activity: act, Log: log,
+		DB: db, Lister: w, Hydrator: h, Nodes: nodes, Conn: mon, Activity: act, NoHydrate: noHydrate, Log: log,
 		FsName: "cloudfs:" + p.Name, Debug: o.FuseDebug, OnUnavailable: desk.unavailable,
 	})
 	if err != nil {

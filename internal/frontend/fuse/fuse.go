@@ -26,6 +26,7 @@ import (
 	"github.com/PaulTrampert/cloud-fs/internal/activity"
 	"github.com/PaulTrampert/cloud-fs/internal/conn"
 	nodemgr "github.com/PaulTrampert/cloud-fs/internal/node"
+	"github.com/PaulTrampert/cloud-fs/internal/nohydrate"
 	"github.com/PaulTrampert/cloud-fs/internal/status"
 	"github.com/PaulTrampert/cloud-fs/internal/store"
 )
@@ -70,7 +71,10 @@ type Options struct {
 	Conn *conn.Monitor
 	// Activity, if set, says which files are syncing or failed to sync.
 	Activity *activity.Tracker
-	Log      *slog.Logger
+	// NoHydrate, if set, names processes that get EIO instead of
+	// downloading a stub (indexers, thumbnailers: PLAN.md §8.3).
+	NoHydrate *nohydrate.Filter
+	Log       *slog.Logger
 	// ListWait bounds how long lookup/readdir wait for an unlisted directory.
 	ListWait time.Duration
 	// OnUnavailable, if set, is called when a read of a stub fails because
@@ -96,6 +100,9 @@ type FS struct {
 	// the kernel's node IDs are go-fuse's own, not ours.
 	imu    sync.Mutex
 	inodes map[int64]*fs.Inode
+
+	rmu         sync.Mutex
+	refusedSeen map[string]bool // logged no-hydrate refusals
 }
 
 // track remembers in as node id's live inode, and returns it.
@@ -155,7 +162,7 @@ func Mount(dir string, o Options) (*FS, error) {
 	if o.ListWait == 0 {
 		o.ListWait = 10 * time.Second
 	}
-	f := &FS{opts: o, uid: uint32(os.Getuid()), gid: uint32(os.Getgid()), inodes: map[int64]*fs.Inode{}}
+	f := &FS{opts: o, uid: uint32(os.Getuid()), gid: uint32(os.Getgid()), inodes: map[int64]*fs.Inode{}, refusedSeen: map[string]bool{}}
 	root := &node{fsys: f, id: store.RootID}
 	timeout := time.Second
 	srv, err := fs.Mount(dir, root, &fs.Options{
@@ -418,6 +425,10 @@ func (n *node) fileLocked(ctx context.Context, h *handle) (*os.File, syscall.Err
 	if e != 0 {
 		return nil, e
 	}
+	if before.State == store.StateStub && n.fsys.refused(ctx, n.id) {
+		h.err = syscall.EIO
+		return nil, h.err
+	}
 	if err := n.fsys.opts.Hydrator.Ensure(ctx, n.id); err != nil {
 		if !errors.Is(err, context.Canceled) {
 			n.fsys.opts.Log.Warn("read of stub failed", "node", n.id, "err", err)
@@ -449,6 +460,31 @@ func (n *node) fileLocked(ctx context.Context, h *handle) (*os.File, syscall.Err
 		go n.NotifyContent(-1, 0)
 	}
 	return f, 0
+}
+
+// refused reports whether the process making request ctx may not download
+// node id. Each refused program is logged once.
+func (f *FS) refused(ctx context.Context, id int64) bool {
+	caller, ok := fuse.FromContext(ctx)
+	if !ok || f.opts.NoHydrate == nil {
+		return false
+	}
+	p, pat, refused := f.opts.NoHydrate.Refused(caller.Pid)
+	if !refused {
+		return false
+	}
+	key := pat + "\x00" + p.Argv0
+	f.rmu.Lock()
+	first := !f.refusedSeen[key]
+	f.refusedSeen[key] = true
+	f.rmu.Unlock()
+	if first {
+		f.opts.Log.Info("not downloading cloud-only files for this program (no_hydrate)",
+			"program", p.String(), "pattern", pat, "node", id)
+	} else {
+		f.opts.Log.Debug("refused download", "pid", caller.Pid, "program", p.Argv0, "node", id)
+	}
+	return true
 }
 
 // Read implements fs.NodeReader.
