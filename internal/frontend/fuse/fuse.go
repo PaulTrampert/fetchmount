@@ -86,6 +86,35 @@ type FS struct {
 
 	done      chan struct{} // closed on unmount
 	stopInval sync.Once
+
+	// inodes maps node IDs to the kernel's live inodes, for invalidation:
+	// the kernel's node IDs are go-fuse's own, not ours.
+	imu    sync.Mutex
+	inodes map[int64]*fs.Inode
+}
+
+// track remembers in as node id's live inode, and returns it.
+func (f *FS) track(id int64, in *fs.Inode) *fs.Inode {
+	f.imu.Lock()
+	f.inodes[id] = in
+	f.imu.Unlock()
+	return in
+}
+
+func (f *FS) lookupInode(id int64) *fs.Inode {
+	f.imu.Lock()
+	defer f.imu.Unlock()
+	return f.inodes[id]
+}
+
+// OnForget implements fs.NodeOnForgetter: the kernel dropped the inode.
+func (n *node) OnForget() {
+	f := n.fsys
+	f.imu.Lock()
+	if in, ok := f.inodes[n.id]; ok && in == n.EmbeddedInode() {
+		delete(f.inodes, n.id)
+	}
+	f.imu.Unlock()
 }
 
 type node struct {
@@ -113,6 +142,7 @@ var (
 	_ fs.NodeRmdirer     = (*node)(nil)
 	_ fs.NodeRenamer     = (*node)(nil)
 	_ fs.NodeLinker      = (*node)(nil)
+	_ fs.NodeOnForgetter = (*node)(nil)
 )
 
 // Mount mounts the filesystem on dir. Call Unmount (or Wait) afterwards.
@@ -120,7 +150,7 @@ func Mount(dir string, o Options) (*FS, error) {
 	if o.ListWait == 0 {
 		o.ListWait = 10 * time.Second
 	}
-	f := &FS{opts: o, uid: uint32(os.Getuid()), gid: uint32(os.Getgid())}
+	f := &FS{opts: o, uid: uint32(os.Getuid()), gid: uint32(os.Getgid()), inodes: map[int64]*fs.Inode{}}
 	root := &node{fsys: f, id: store.RootID}
 	timeout := time.Second
 	srv, err := fs.Mount(dir, root, &fs.Options{
@@ -142,6 +172,7 @@ func Mount(dir string, o Options) (*FS, error) {
 		return nil, err
 	}
 	f.server = srv
+	f.track(store.RootID, root.EmbeddedInode())
 	f.inval = make(chan nodemgr.Change, 1024)
 	f.done = make(chan struct{})
 	go f.invalidator()
@@ -174,12 +205,17 @@ func (f *FS) invalidator() {
 		case <-f.done:
 			return
 		}
+		// Inodes the kernel doesn't have (never looked up, or forgotten)
+		// have nothing cached.
 		if c.Content && c.ID != 0 {
-			// Unknown inodes (never looked up) report ENOENT: nothing cached.
-			f.server.InodeNotify(uint64(c.ID), 0, 0)
+			if in := f.lookupInode(c.ID); in != nil {
+				in.NotifyContent(0, 0) // a size of 0: to the end
+			}
 		}
 		if c.Name != "" {
-			f.server.EntryNotify(uint64(c.Parent), c.Name)
+			if in := f.lookupInode(c.Parent); in != nil {
+				in.NotifyEntry(c.Name)
+			}
 		}
 	}
 }
@@ -292,7 +328,7 @@ func (n *node) Lookup(ctx context.Context, name string, out *fuse.EntryOut) (*fs
 		return nil, errno(err)
 	}
 	n.fsys.fillAttr(ctx, child, &out.Attr)
-	return n.NewInode(ctx, &node{fsys: n.fsys, id: child.ID}, n.fsys.stable(child)), 0
+	return n.fsys.track(child.ID, n.NewInode(ctx, &node{fsys: n.fsys, id: child.ID}, n.fsys.stable(child))), 0
 }
 
 // Getattr implements fs.NodeGetattrer.
@@ -553,7 +589,7 @@ func (n *node) Setattr(ctx context.Context, fh fs.FileHandle, in *fuse.SetAttrIn
 // newChild returns the inode for a node just created in n.
 func (n *node) newChild(ctx context.Context, c *store.Node, out *fuse.EntryOut) *fs.Inode {
 	n.fsys.fillAttr(ctx, c, &out.Attr)
-	return n.NewInode(ctx, &node{fsys: n.fsys, id: c.ID}, n.fsys.stable(c))
+	return n.fsys.track(c.ID, n.NewInode(ctx, &node{fsys: n.fsys, id: c.ID}, n.fsys.stable(c)))
 }
 
 // Create implements fs.NodeCreater.

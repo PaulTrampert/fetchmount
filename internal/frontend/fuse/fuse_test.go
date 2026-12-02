@@ -615,10 +615,16 @@ func TestRemoteChanges(t *testing.T) {
 	if err := e.watch.Refresh(ctx); err != nil {
 		t.Fatal(err)
 	}
-	eventually(t, "new content through the mount", func() bool {
-		b, _ := os.ReadFile(e.p("hello.txt"))
-		return string(b) == "hello again, world\n"
+	// Read as soon as the new version is in place, well within the
+	// kernel's 1 s attribute timeout: only an invalidation of the page
+	// cache (kept with FOPEN_KEEP_CACHE) makes the new content visible.
+	eventually(t, "new version swapped in", func() bool {
+		n, err := e.db.LookupPath(ctx, "hello.txt")
+		return err == nil && n.Base.Size == 19
 	})
+	if b, err := os.ReadFile(e.p("hello.txt")); err != nil || string(b) != "hello again, world\n" {
+		t.Errorf("read right after the swap: %q, %v (stale page cache?)", b, err)
+	}
 	if fi, err := os.Stat(e.p("hello.txt")); err != nil || fi.Size() != 19 {
 		t.Errorf("stat after refresh: %v, %v", fi, err)
 	}
