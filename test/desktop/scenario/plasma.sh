@@ -58,7 +58,7 @@ echo "edit" >> $C/Photos/photo-2.jpg
 eventually 5 "local edit repaints as pending-upload" logged 'repaint ".*/photo-2.jpg" "emblem-cloudfs-pending-upload"'
 eventually 10 "upload repaints back to local" bash -c "grep 'repaint \".*/photo-2.jpg\"' $log | tail -1 | grep -q emblem-cloudfs-local"
 
-echo "== remote changes reach Dolphin (KDirNotify: FUSE raises no inotify for them)"
+echo "== remote changes reach Dolphin (inotify events from the mount, and KDirNotify)"
 sudo -u remote cp /home/remote/data/Photos/photo-6.jpg /home/remote/data/Photos/photo-7.jpg
 cloudfs refresh > /dev/null
 eventually 15 "a remote addition appears" $A has dolphin "list item" photo-7.jpg

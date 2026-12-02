@@ -41,5 +41,11 @@ download-updates-notify=false
 INI
 dconf update
 
+# A software cursor: VirtualBox screenshots (shot.sh, record.sh) don't
+# capture the hardware one. gnome-shell runs under the systemd user
+# manager, which reads environment.d (not /etc/environment).
+mkdir -p /etc/environment.d
+echo MUTTER_DEBUG_DISABLE_HW_CURSORS=1 > /etc/environment.d/90-cloudfs-test.conf
+
 systemctl enable gdm
 systemctl isolate graphical.target || true
