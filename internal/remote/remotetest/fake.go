@@ -23,6 +23,7 @@ import (
 // Op names passed to the Fault hook.
 const (
 	OpList   = "list"
+	OpStat   = "stat"
 	OpOpen   = "open"
 	OpRead   = "read"
 	OpPut    = "put"
@@ -45,11 +46,19 @@ type Fake struct {
 	Fault func(ctx context.Context, op, p string) error
 	// ChunkSize bounds how many bytes each Read returns (0 = everything).
 	ChunkSize int
+	// Notify makes the fake support change notifications (Notifier).
+	Notify bool
+	// Prec is the reported mtime precision (default 1ns: exact).
+	Prec time.Duration
 
-	calls map[string]int
+	calls    map[string]int
+	watchers []func(p string, dir bool)
 }
 
-var _ remote.Remote = (*Fake)(nil)
+var (
+	_ remote.Remote   = (*Fake)(nil)
+	_ remote.Notifier = (*Fake)(nil)
+)
 
 // New returns an empty fake remote.
 func New() *Fake {
@@ -65,12 +74,72 @@ func New() *Fake {
 // AddFile creates a file and any missing parent directories.
 func (f *Fake) AddFile(p string, content string) {
 	f.mu.Lock()
-	defer f.mu.Unlock()
 	f.files[p] = []byte(content)
 	delete(f.mtimes, p)
 	for d := path.Dir(p); d != "."; d = path.Dir(d) {
 		f.dirs[d] = true
 	}
+	f.mu.Unlock()
+	f.changed(p, false)
+}
+
+// SetFile creates or replaces a file with the given mtime, as another
+// client would.
+func (f *Fake) SetFile(p, content string, mtime time.Time) {
+	f.AddFile(p, content)
+	f.mu.Lock()
+	f.mtimes[p] = mtime
+	f.mu.Unlock()
+}
+
+// changed tells change-notification watchers about p.
+func (f *Fake) changed(p string, dir bool) {
+	f.mu.Lock()
+	ws := append([]func(string, bool){}, f.watchers...)
+	f.mu.Unlock()
+	for _, w := range ws {
+		w(p, dir)
+	}
+}
+
+// ChangeNotify implements remote.Notifier if f.Notify is set. Every
+// change, by another client or through the Remote interface, is reported.
+func (f *Fake) ChangeNotify(ctx context.Context, notify func(p string, dir bool), _ time.Duration) (bool, error) {
+	if !f.Notify {
+		return false, nil
+	}
+	f.mu.Lock()
+	f.watchers = append(f.watchers, func(p string, dir bool) {
+		if ctx.Err() == nil {
+			notify(p, dir)
+		}
+	})
+	f.mu.Unlock()
+	return true, nil
+}
+
+// Precision implements remote.Remote.
+func (f *Fake) Precision() time.Duration {
+	if f.Prec > 0 {
+		return f.Prec
+	}
+	return time.Nanosecond
+}
+
+// Stat implements remote.Remote.
+func (f *Fake) Stat(ctx context.Context, p string) (store.Entry, error) {
+	if err := f.fault(ctx, OpStat, p); err != nil {
+		return store.Entry{}, err
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if _, ok := f.files[p]; ok {
+		return f.entryLocked(p), nil
+	}
+	if f.dirs[p] {
+		return store.Entry{Name: path.Base(p), Kind: store.KindDir, MTime: f.mtime}, nil
+	}
+	return store.Entry{}, fmt.Errorf("%w: %s", remote.ErrNotFound, p)
 }
 
 // Content returns the content of the file at p.
@@ -108,6 +177,8 @@ func (f *Fake) Paths() []string {
 // Remove deletes a file or a directory tree (out of band, as another client would).
 func (f *Fake) Remove(p string) {
 	f.mu.Lock()
+	_, isFile := f.files[p]
+	defer f.changed(p, !isFile)
 	defer f.mu.Unlock()
 	delete(f.files, p)
 	delete(f.dirs, p)
@@ -126,10 +197,11 @@ func (f *Fake) Remove(p string) {
 // AddDir creates a directory and any missing parents.
 func (f *Fake) AddDir(p string) {
 	f.mu.Lock()
-	defer f.mu.Unlock()
 	for d := p; d != "."; d = path.Dir(d) {
 		f.dirs[d] = true
 	}
+	f.mu.Unlock()
+	f.changed(p, true)
 }
 
 // SetFault replaces the fault hook safely while operations may be running.
@@ -243,6 +315,7 @@ func (f *Fake) Put(ctx context.Context, p string, in io.Reader, size int64, mtim
 	if int64(len(b)) != size {
 		return store.Entry{}, fmt.Errorf("fake: put %s: got %d bytes, want %d", p, len(b), size)
 	}
+	defer f.changed(p, false)
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if !f.dirs[parent(p)] {
@@ -277,6 +350,8 @@ func (f *Fake) Move(ctx context.Context, from, to string, dir bool) error {
 	if err := f.fault(ctx, OpMove, from+" -> "+to); err != nil {
 		return err
 	}
+	defer f.changed(to, dir)
+	defer f.changed(from, dir)
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if !f.dirs[parent(to)] {
@@ -339,6 +414,7 @@ func (f *Fake) Delete(ctx context.Context, p string) error {
 	if err := f.fault(ctx, OpDelete, p); err != nil {
 		return err
 	}
+	defer f.changed(p, false)
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if _, ok := f.files[p]; !ok {

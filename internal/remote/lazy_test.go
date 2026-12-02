@@ -151,3 +151,38 @@ func TestProbeAbandonsStuckAttempt(t *testing.T) {
 		t.Errorf("second probe: %v", err)
 	}
 }
+
+func TestLazyStatPrecisionNotify(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	os.WriteFile(filepath.Join(dir, "f"), []byte("x"), 0o644)
+	up := false
+	l := NewLazy(dir)
+	l.RetryAfter = time.Millisecond
+	l.Connect = func(ctx context.Context, spec string) (Remote, error) {
+		if !up {
+			return nil, errors.New("no route to host")
+		}
+		return New(ctx, spec)
+	}
+	if p := l.Precision(); p != time.Second {
+		t.Errorf("Precision before connecting = %v", p)
+	}
+	if _, err := l.Stat(ctx, "f"); err == nil {
+		t.Error("Stat succeeded while down")
+	}
+	if ok, err := l.ChangeNotify(ctx, func(string, bool) {}, time.Minute); ok || err == nil {
+		t.Errorf("ChangeNotify while down = %v, %v", ok, err)
+	}
+	up = true
+	time.Sleep(5 * time.Millisecond)
+	if e, err := l.Stat(ctx, "f"); err != nil || e.Size != 1 {
+		t.Errorf("Stat = %+v, %v", e, err)
+	}
+	if p := l.Precision(); p >= time.Second {
+		t.Errorf("Precision after connecting = %v (local is finer)", p)
+	}
+	if ok, err := l.ChangeNotify(ctx, func(string, bool) {}, time.Minute); ok || err != nil {
+		t.Errorf("ChangeNotify on local = %v, %v", ok, err)
+	}
+}

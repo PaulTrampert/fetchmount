@@ -28,6 +28,8 @@ var ErrNotFound = errors.New("remote: not found")
 type Remote interface {
 	// List returns the entries of dir ("" is the remote root).
 	List(ctx context.Context, dir string) ([]store.Entry, error)
+	// Stat returns the entry at p, or ErrNotFound.
+	Stat(ctx context.Context, p string) (store.Entry, error)
 	// Open starts downloading the file at p.
 	Open(ctx context.Context, p string) (io.ReadCloser, store.Entry, error)
 	// Put uploads size bytes from r to the file at p, replacing any file
@@ -47,8 +49,19 @@ type Remote interface {
 	// HashType is the hash the hydrator should compute while downloading
 	// (hash.None if the backend has none).
 	HashType() hash.Type
+	// Precision is how precisely the backend keeps modification times.
+	Precision() time.Duration
 	// String describes the remote, e.g. "sftp:host/path".
 	String() string
+}
+
+// Notifier is implemented by remotes that can report changes as they
+// happen (Drive, OneDrive, …; PLAN.md §8.7).
+type Notifier interface {
+	// ChangeNotify calls notify with the path of everything that changes
+	// on the remote, until ctx ends, checking for changes every interval.
+	// It returns false, and does nothing, if the backend can't.
+	ChangeNotify(ctx context.Context, notify func(p string, dir bool), interval time.Duration) (bool, error)
 }
 
 var installOnce sync.Once
@@ -73,7 +86,10 @@ type Rclone struct {
 	fastHash bool // hashes come with listings at no extra cost
 }
 
-var _ Remote = (*Rclone)(nil)
+var (
+	_ Remote   = (*Rclone)(nil)
+	_ Notifier = (*Rclone)(nil)
+)
 
 // New opens an rclone remote spec such as "onedrive:Documents".
 func New(ctx context.Context, spec string) (*Rclone, error) {
@@ -147,6 +163,45 @@ func (r *Rclone) entry(ctx context.Context, e fs.DirEntry) store.Entry {
 		se.Size = 0
 	}
 	return se
+}
+
+// Stat implements Remote.
+func (r *Rclone) Stat(ctx context.Context, p string) (store.Entry, error) {
+	o, err := r.f.NewObject(ctx, p)
+	if errors.Is(err, fs.ErrorIsDir) {
+		return store.Entry{Name: path.Base(p), Kind: store.KindDir}, nil
+	}
+	if errors.Is(err, fs.ErrorObjectNotFound) {
+		return store.Entry{}, fmt.Errorf("%w: %s", ErrNotFound, p)
+	}
+	if err != nil {
+		return store.Entry{}, err
+	}
+	return r.entry(ctx, o), nil
+}
+
+// Precision implements Remote.
+func (r *Rclone) Precision() time.Duration {
+	if p := r.f.Precision(); p != fs.ModTimeNotSupported {
+		return p
+	}
+	return time.Second
+}
+
+// ChangeNotify implements Notifier.
+func (r *Rclone) ChangeNotify(ctx context.Context, notify func(p string, dir bool), interval time.Duration) (bool, error) {
+	cn := r.f.Features().ChangeNotify
+	if cn == nil {
+		return false, nil
+	}
+	ch := make(chan time.Duration, 1)
+	ch <- interval
+	cn(ctx, func(p string, t fs.EntryType) { notify(p, t == fs.EntryDirectory) }, ch)
+	go func() {
+		<-ctx.Done()
+		close(ch) // stops rclone's poller
+	}()
+	return true, nil
 }
 
 // Open implements Remote.

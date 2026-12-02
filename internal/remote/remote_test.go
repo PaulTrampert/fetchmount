@@ -138,3 +138,34 @@ func TestRcloneWrites(t *testing.T) {
 		t.Errorf("Rmdir non-empty: %v", err)
 	}
 }
+
+func TestRcloneStatAndCapabilities(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	os.MkdirAll(filepath.Join(dir, "sub"), 0o755)
+	os.WriteFile(filepath.Join(dir, "sub", "a.txt"), []byte("hello"), 0o644)
+	mt := time.Unix(1700000000, 0)
+	os.Chtimes(filepath.Join(dir, "sub", "a.txt"), mt, mt)
+	r, err := New(ctx, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e, err := r.Stat(ctx, "sub/a.txt")
+	if err != nil || e.Kind != store.KindFile || e.Size != 5 || !e.MTime.Equal(mt) || e.Name != "a.txt" {
+		t.Errorf("Stat(file) = %+v, %v", e, err)
+	}
+	if e, err := r.Stat(ctx, "sub"); err != nil || e.Kind != store.KindDir {
+		t.Errorf("Stat(dir) = %+v, %v", e, err)
+	}
+	if _, err := r.Stat(ctx, "sub/missing"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("Stat(missing) err = %v", err)
+	}
+	if p := r.Precision(); p <= 0 || p > time.Second {
+		t.Errorf("Precision = %v", p)
+	}
+	// The local backend has no change notifications: it is polled.
+	ok, err := r.ChangeNotify(ctx, func(string, bool) {}, time.Minute)
+	if ok || err != nil {
+		t.Errorf("ChangeNotify = %v, %v", ok, err)
+	}
+}
