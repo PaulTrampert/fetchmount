@@ -22,6 +22,9 @@ import (
 	"syscall"
 	"testing"
 	"time"
+	"unsafe"
+
+	"golang.org/x/sys/unix"
 
 	"github.com/PaulTrampert/cloud-fs/internal/backing"
 	"github.com/PaulTrampert/cloud-fs/internal/conn"
@@ -655,6 +658,8 @@ func TestConflictThroughMount(t *testing.T) {
 	e := mount(t, true)
 	ctx := context.Background()
 	os.ReadFile(e.p("hello.txt"))
+	os.ReadDir(e.mnt)
+	saw := inotifyWatch(t, e.mnt)
 	e.setDown(true)
 	e.waitConn(t, conn.Offline)
 	if err := os.WriteFile(e.p("hello.txt"), []byte("my edit\n"), 0o644); err != nil {
@@ -684,6 +689,9 @@ func TestConflictThroughMount(t *testing.T) {
 	if b, _ := os.ReadFile(e.p(cp)); string(b) != "my edit\n" {
 		t.Errorf("copy %q", b)
 	}
+	if !saw(unix.IN_CREATE, cp) {
+		t.Error("no IN_CREATE for the conflict copy")
+	}
 	for _, p := range []string{"hello.txt", cp} {
 		if s := xattr(t, e.p(p)); s != StatusConflict {
 			t.Errorf("%s status %s", p, s)
@@ -701,6 +709,9 @@ func TestConflictThroughMount(t *testing.T) {
 		_, err := os.Stat(e.p(cp))
 		return string(b) == "my edit\n" && os.IsNotExist(err)
 	})
+	if !saw(unix.IN_DELETE, cp) {
+		t.Error("no IN_DELETE for the conflict copy put in place")
+	}
 	eventually(t, "and on the remote", e.remoteHas("hello.txt", "my edit\n"))
 	eventually(t, "copy gone from the remote", func() bool { _, ok := e.r.Content(cp); return !ok })
 }
@@ -732,5 +743,102 @@ func TestNoHydrate(t *testing.T) {
 	// stat and xattrs never need content.
 	if out, err := exec.Command("stat", e.p("docs/report.md")).CombinedOutput(); err != nil {
 		t.Errorf("stat: %s, %v", out, err)
+	}
+}
+
+// inotifyWatch watches dir and returns a function that waits for an event
+// with mask bit ev on name.
+func inotifyWatch(t *testing.T, dir string) func(ev uint32, name string) bool {
+	t.Helper()
+	fd, err := unix.InotifyInit1(unix.IN_CLOEXEC | unix.IN_NONBLOCK)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { unix.Close(fd) })
+	if _, err := unix.InotifyAddWatch(fd, dir, unix.IN_CREATE|unix.IN_DELETE|unix.IN_MOVED_TO|unix.IN_MOVED_FROM); err != nil {
+		t.Fatal(err)
+	}
+	type event struct {
+		mask uint32
+		name string
+	}
+	var seen []event
+	return func(ev uint32, name string) bool {
+		deadline := time.Now().Add(5 * time.Second)
+		for {
+			for _, e := range seen {
+				if e.mask&ev != 0 && e.name == name {
+					return true
+				}
+			}
+			if time.Now().After(deadline) {
+				t.Logf("inotify events so far: %+v", seen)
+				return false
+			}
+			buf := make([]byte, 4096)
+			n, err := unix.Read(fd, buf)
+			if err != nil {
+				time.Sleep(20 * time.Millisecond)
+				continue
+			}
+			for off := 0; off+unix.SizeofInotifyEvent <= n; {
+				raw := (*unix.InotifyEvent)(unsafe.Pointer(&buf[off]))
+				nb := buf[off+unix.SizeofInotifyEvent : off+unix.SizeofInotifyEvent+int(raw.Len)]
+				seen = append(seen, event{raw.Mask, strings.TrimRight(string(nb), "\x00")})
+				off += unix.SizeofInotifyEvent + int(raw.Len)
+			}
+		}
+	}
+}
+
+// Entries that come or go on the remote raise inotify events, as a local
+// create or unlink would: file managers watch folders with inotify, and
+// FUSE has no notification that makes the kernel raise IN_CREATE.
+func TestRemoteChangesInotify(t *testing.T) {
+	e := mount(t, true)
+	ctx := context.Background()
+	// A file manager lists the folder before watching it.
+	if _, err := os.ReadDir(e.p("docs")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(e.p("docs/report.md")); err != nil {
+		t.Fatal(err)
+	}
+	saw := inotifyWatch(t, e.p("docs"))
+	e.r.AddFile("docs/new.md", "new")
+	e.r.AddDir("docs/newdir")
+	e.r.Remove("docs/report.md")
+	if err := e.watch.Refresh(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if !saw(unix.IN_DELETE, "report.md") {
+		t.Error("no IN_DELETE for a remote deletion")
+	}
+	if !saw(unix.IN_CREATE, "new.md") {
+		t.Error("no IN_CREATE for a new remote file")
+	}
+	if !saw(unix.IN_CREATE, "newdir") {
+		t.Error("no IN_CREATE for a new remote directory")
+	}
+	// The reveal changed nothing: the new file is still a stub with the
+	// remote's content and size, and nothing went to the remote.
+	if fi, err := os.Stat(e.p("docs/new.md")); err != nil || fi.Size() != 3 || fi.Mode().Perm() == 0o600 {
+		t.Errorf("stat new.md: %v, %v", fi, err)
+	}
+	if xattr(t, e.p("docs/new.md")) != StatusCloudOnly {
+		t.Error("revealing downloaded or changed the new file")
+	}
+	if b, err := os.ReadFile(e.p("docs/new.md")); err != nil || string(b) != "new" {
+		t.Errorf("read new.md: %q, %v", b, err)
+	}
+	if fi, err := os.Stat(e.p("docs/newdir")); err != nil || !fi.IsDir() {
+		t.Errorf("stat newdir: %v, %v", fi, err)
+	}
+	time.Sleep(500 * time.Millisecond) // past the outbox's debounce
+	if n := e.r.Calls(remotetest.OpPut, "docs/new.md") + e.r.Calls(remotetest.OpMkdir, "docs/newdir"); n != 0 {
+		t.Errorf("revealing sent %d changes to the remote", n)
+	}
+	if ops, _ := e.db.Outbox(ctx); len(ops) != 0 {
+		t.Errorf("revealing queued %+v", ops)
 	}
 }

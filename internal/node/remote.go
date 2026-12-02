@@ -15,15 +15,20 @@ import (
 type Change struct {
 	ID   int64  // 0 for a new entry
 	Path string // local path ("" is the root)
-	// Parent and Name, if Name is set, identify the directory entry, for a
-	// node that came or went.
+	// Parent and Name, if Name is set, identify a directory entry that
+	// came (Added) or went (Gone) behind the kernel's back.
 	Parent int64
 	Name   string
 	// Content is true if the node's content was replaced behind the back
 	// of the kernel's page cache (a remote change), so the cache must go.
 	Content bool
-	// Gone is true if the node no longer exists.
+	// Gone is true if the entry went away: its node was deleted, or moved
+	// elsewhere (and is then also reported Added there).
 	Gone bool
+	// Added is true if the entry is new.
+	Added bool
+	// Dir is true if the entry is a directory.
+	Dir bool
 }
 
 // ErrStale is returned by ApplyRemote for a listing that may predate a
@@ -128,7 +133,7 @@ func (m *Manager) ApplyRemote(ctx context.Context, dir int64, entries []store.En
 			if err := tx.ResolveConflictsOf(k.ID); err != nil {
 				return err
 			}
-			changes = append(changes, Change{ID: k.ID, Path: rel, Gone: true, Parent: dir, Name: k.Name})
+			changes = append(changes, Change{ID: k.ID, Path: rel, Gone: true, Dir: k.IsDir(), Parent: dir, Name: k.Name})
 			return tx.Delete(k.ID)
 		}
 
@@ -151,7 +156,7 @@ func (m *Manager) ApplyRemote(ctx context.Context, dir int64, entries []store.En
 				if err := tx.PutEntry(dir, e); err != nil {
 					return err
 				}
-				changes = append(changes, Change{Path: rel, Parent: dir, Name: e.Name})
+				changes = append(changes, Change{Path: rel, Parent: dir, Name: e.Name, Added: true})
 			case k.LocalOnly || !k.OnRemote:
 				// Local-only, or made here and not uploaded yet: the
 				// outbox sorts out what's at the remote path.
@@ -165,7 +170,7 @@ func (m *Manager) ApplyRemote(ctx context.Context, dir int64, entries []store.En
 				if err := tx.PutEntry(dir, e); err != nil {
 					return err
 				}
-				changes = append(changes, Change{Path: rel, Parent: dir, Name: e.Name})
+				changes = append(changes, Change{Path: rel, Parent: dir, Name: e.Name, Added: true})
 			case k.IsDir():
 				if err := tx.PutEntry(dir, e); err != nil {
 					return err
