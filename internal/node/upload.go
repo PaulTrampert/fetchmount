@@ -87,6 +87,7 @@ func (m *Manager) Snapshot(ctx context.Context, id int64, ht hash.Type) (*Snapsh
 func (m *Manager) UploadDone(ctx context.Context, op *store.Op, seq int64, v store.Version) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.gen++
 	clean := m.writers[op.NodeID] == 0
 	var sig string
 	if clean {
@@ -112,6 +113,7 @@ func (m *Manager) UploadDone(ctx context.Context, op *store.Op, seq int64, v sto
 func (m *Manager) MkdirDone(ctx context.Context, op *store.Op) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.gen++
 	return m.db.Update(ctx, func(tx *store.Tx) error {
 		if err := tx.FinishOp(op.ID); err != nil {
 			return err

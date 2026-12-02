@@ -196,7 +196,7 @@ func (w *Worker) run(ctx context.Context, op *store.Op) error {
 			return err
 		}
 		w.report(nil)
-		return w.db.FinishOp(ctx, op.ID)
+		return w.nodes.OpDone(ctx, op)
 	}
 	return fmt.Errorf("outbox: unknown op %q", op.Kind)
 }

@@ -22,6 +22,7 @@ import (
 	"os"
 	"path"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -33,6 +34,9 @@ const (
 	InternalDir = ".cloudfs"
 	TmpDir      = InternalDir + "/tmp"
 	UploadDir   = InternalDir + "/upload"
+	// TrashDir keeps local files that were deleted on the remote, for a
+	// while (PLAN.md §8.7). Names are "<unix nanoseconds>-<name>".
+	TrashDir = InternalDir + "/trash"
 	// StubXattr marks stub files (informational; IsStub decides).
 	StubXattr = "user.cloudfs.stub"
 )
@@ -70,7 +74,7 @@ func Open(root string) (*Dir, error) {
 		d.Close()
 		return nil, err
 	}
-	for _, dir := range []string{InternalDir, TmpDir, UploadDir} {
+	for _, dir := range []string{InternalDir, TmpDir, UploadDir, TrashDir} {
 		if err := d.Mkdir(dir, 0o700); err != nil {
 			d.Close()
 			return nil, err
@@ -340,6 +344,34 @@ func (d *Dir) Snapshot(rel string, w io.Writer) (*os.File, error) {
 		return fail(err)
 	}
 	return dst, nil
+}
+
+// Trash moves rel (a file or a whole directory) into the trash.
+func (d *Dir) Trash(rel string, now time.Time) error {
+	to := fmt.Sprintf("%s/%d-%s", TrashDir, now.UnixNano(), path.Base(rel))
+	return d.Rename(rel, to)
+}
+
+// CleanTrash removes trash entries put there before cutoff.
+func (d *Dir) CleanTrash(cutoff time.Time) error {
+	names, err := d.readDir(TrashDir)
+	if err != nil {
+		return err
+	}
+	for _, n := range names {
+		i := strings.IndexByte(n, '-')
+		if i < 0 {
+			continue
+		}
+		ns, err := strconv.ParseInt(n[:i], 10, 64)
+		if err != nil || !time.Unix(0, ns).Before(cutoff) {
+			continue
+		}
+		if err := d.RemoveAll(TrashDir + "/" + n); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // CleanTemp empties .cloudfs/tmp and .cloudfs/upload.

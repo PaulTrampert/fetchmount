@@ -1,0 +1,262 @@
+package node
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path"
+	"time"
+
+	"github.com/PaulTrampert/cloud-fs/internal/store"
+)
+
+// Change describes a local change that other components (the FUSE frontend
+// and the D-Bus service) may want to hear about.
+type Change struct {
+	ID   int64
+	Path string // local path ("" is the root)
+	// Content is true if the node's content was replaced behind the back
+	// of the kernel's page cache (a remote change), so the cache must go.
+	Content bool
+	// Gone is true if the node no longer exists.
+	Gone bool
+}
+
+// ErrStale is returned by ApplyRemote for a listing that may predate a
+// change the outbox made to the remote: it must be taken again.
+var ErrStale = errors.New("node: listing predates a remote change of ours")
+
+// changed reports c to OnChange. Called with m.mu held.
+func (m *Manager) changed(c Change) {
+	if m.OnChange != nil {
+		m.OnChange(c)
+	}
+}
+
+// Gen returns the outbox generation: a counter bumped every time an
+// outbox op completes. A remote listing taken under one generation can be
+// applied only while it is still current (see ApplyRemote).
+func (m *Manager) Gen() uint64 {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.gen
+}
+
+// OpDone records a finished move, delete or rmdir op.
+func (m *Manager) OpDone(ctx context.Context, op *store.Op) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.gen++
+	return m.db.FinishOp(ctx, op.ID)
+}
+
+func remoteName(n *store.Node) string {
+	if n.RemoteName != "" {
+		return n.RemoteName
+	}
+	return n.Name
+}
+
+// ApplyRemote brings directory dir in line with entries, a complete
+// remote listing of it taken when Gen returned gen (PLAN.md §8.7):
+//
+//   - new remote entries become stubs (or unlisted directories);
+//   - a stub that changed gets the new size and mtime;
+//   - a downloaded file that changed keeps its content until the new
+//     version has been downloaded (OnStale is called for it), so it stays
+//     available offline;
+//   - an entry gone from the remote goes locally too: a stub is removed,
+//     downloaded content is moved to the trash (§6).
+//
+// Nothing is done to paths the outbox still has to change on the remote
+// (the listing can't show them yet), nor to local changes: a file being
+// written, changed but not uploaded, or never uploaded. Conflicts between
+// those and the remote are found by the outbox, just before it sends
+// them. If an outbox op finished since gen, ErrStale is returned and
+// nothing is changed.
+func (m *Manager) ApplyRemote(ctx context.Context, dir int64, entries []store.Entry, gen uint64, precision time.Duration) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.gen != gen {
+		return ErrStale
+	}
+	var changes []Change
+	var stale []int64
+	now := time.Now()
+	err := m.db.Update(ctx, func(tx *store.Tx) error {
+		changes, stale = nil, nil
+		d, err := tx.Get(dir)
+		if err != nil {
+			return err
+		}
+		if !d.IsDir() {
+			return errors.New("node: ApplyRemote on a file")
+		}
+		drel, err := tx.LocalPath(dir)
+		if err != nil {
+			return err
+		}
+		drem, err := tx.RemotePath(dir)
+		if err != nil {
+			return err
+		}
+		kids, err := tx.Children(dir)
+		if err != nil {
+			return err
+		}
+		byName := make(map[string]*store.Node, len(kids))
+		for _, k := range kids {
+			byName[remoteName(k)] = k
+		}
+		// Backing removals happen last, inside the transaction: a crash
+		// after them but before the commit leaves the DB expecting content
+		// that is gone (reconcile makes those stubs again, and the next
+		// poll removes them), never content the DB has forgotten, which
+		// would look like a new local file and be uploaded again.
+		var trash, unlink []string
+		remove := func(k *store.Node) error {
+			rel := path.Join(drel, k.Name)
+			if k.IsDir() || k.State != store.StateStub {
+				trash = append(trash, rel)
+			} else {
+				unlink = append(unlink, rel)
+			}
+			if err := tx.ResolveConflictsOf(k.ID); err != nil {
+				return err
+			}
+			changes = append(changes, Change{ID: k.ID, Path: rel, Gone: true})
+			return tx.Delete(k.ID)
+		}
+
+		seen := make(map[string]bool, len(entries))
+		for _, e := range entries {
+			if dir == store.RootID && e.Name == store.ReservedName {
+				continue
+			}
+			seen[e.Name] = true
+			if busy, err := tx.Touching(path.Join(drem, e.Name)); err != nil || busy {
+				if err != nil {
+					return err
+				}
+				continue
+			}
+			k := byName[e.Name]
+			rel := path.Join(drel, e.Name)
+			switch {
+			case k == nil:
+				if err := tx.PutEntry(dir, e); err != nil {
+					return err
+				}
+				changes = append(changes, Change{Path: rel})
+			case k.LocalOnly || !k.OnRemote:
+				// Local-only, or made here and not uploaded yet: the
+				// outbox sorts out what's at the remote path.
+			case k.Kind != e.Kind:
+				if keep, err := m.precious(tx, k); err != nil || keep {
+					return err
+				}
+				if err := remove(k); err != nil {
+					return err
+				}
+				if err := tx.PutEntry(dir, e); err != nil {
+					return err
+				}
+				changes = append(changes, Change{Path: rel})
+			case k.IsDir():
+				if err := tx.PutEntry(dir, e); err != nil {
+					return err
+				}
+			default:
+				rv := e.Version()
+				if !rv.Same(k.Remote, precision) || k.RemoteID != e.RemoteID {
+					if err := tx.PutEntry(dir, e); err != nil {
+						return err
+					}
+					if k.State == store.StateStub {
+						changes = append(changes, Change{ID: k.ID, Path: rel})
+					}
+				}
+				if k.State == store.StateClean && !rv.Same(k.Base, precision) {
+					stale = append(stale, k.ID)
+				}
+			}
+		}
+		for _, k := range kids {
+			name := remoteName(k)
+			if seen[name] || k.LocalOnly || !k.OnRemote || (dir == store.RootID && name == store.ReservedName) {
+				continue
+			}
+			if busy, err := tx.Touching(path.Join(drem, name)); err != nil || busy {
+				if err != nil {
+					return err
+				}
+				continue
+			}
+			if keep, err := m.precious(tx, k); err != nil || keep {
+				if err != nil {
+					return err
+				}
+				m.log.Info("deleted on the remote, but has local changes; keeping it", "path", path.Join(drel, k.Name))
+				continue
+			}
+			if err := remove(k); err != nil {
+				return err
+			}
+		}
+		if err := tx.MarkListed(dir); err != nil {
+			return err
+		}
+		for _, rel := range trash {
+			if err := m.back.Trash(rel, now); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return err
+			}
+		}
+		for _, rel := range unlink {
+			if err := m.back.Unlink(rel); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	for _, c := range changes {
+		if c.Gone {
+			m.log.Info("deleted on the remote", "path", c.Path)
+		}
+	}
+	// New stubs and directories.
+	if _, err := m.reconcileDir(ctx, dir, false); err != nil {
+		return err
+	}
+	for _, c := range changes {
+		m.changed(c)
+	}
+	if m.OnStale != nil {
+		for _, id := range stale {
+			m.OnStale(id)
+		}
+	}
+	return nil
+}
+
+// precious reports whether node k, or anything below it, holds local work
+// that isn't on the remote: changes not uploaded, a file or directory
+// never uploaded, or a file open for writing. Called with m.mu held.
+func (m *Manager) precious(tx *store.Tx, k *store.Node) (bool, error) {
+	nodes := []*store.Node{k}
+	if k.IsDir() {
+		sub, err := tx.Subtree(k.ID)
+		if err != nil {
+			return false, err
+		}
+		nodes = append(nodes, sub...)
+	}
+	for _, n := range nodes {
+		if m.writers[n.ID] > 0 || (!n.LocalOnly && (n.State == store.StateDirty || !n.OnRemote)) {
+			return true, nil
+		}
+	}
+	return false, nil
+}

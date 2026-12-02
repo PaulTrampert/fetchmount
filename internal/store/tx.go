@@ -76,6 +76,43 @@ func (t *Tx) Insert(n NewNode) (int64, error) {
 	return res.LastInsertId()
 }
 
+// PutEntry records remote entry e in directory dir: a new stub (or
+// unlisted directory), or fresh remote metadata for the node of the same
+// kind already there (its size and mtime too, if it is a stub).
+func (t *Tx) PutEntry(dir int64, e Entry) error {
+	_, err := t.tx.ExecContext(t.ctx, upsertEntry, entryArgs(dir, e)...)
+	return err
+}
+
+// MarkListed records that directory id's complete listing is in the DB.
+func (t *Tx) MarkListed(id int64) error {
+	return t.exec1(`UPDATE nodes SET listed = 1 WHERE id = ? AND kind = 'dir'`, id)
+}
+
+// Subtree returns every node below directory id (not id itself).
+func (t *Tx) Subtree(id int64) ([]*Node, error) {
+	rows, err := t.tx.QueryContext(t.ctx, `
+		WITH RECURSIVE down(id) AS (
+		  SELECT id FROM nodes WHERE parent_id = ?
+		  UNION ALL
+		  SELECT n.id FROM nodes n JOIN down ON n.parent_id = down.id
+		)
+		SELECT `+nodeCols+` FROM nodes WHERE id IN (SELECT id FROM down) ORDER BY id`, id)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []*Node
+	for rows.Next() {
+		n, err := scanNode(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, n)
+	}
+	return out, rows.Err()
+}
+
 // Delete removes a node (and, for a directory, everything below it).
 func (t *Tx) Delete(id int64) error {
 	return t.exec1(`DELETE FROM nodes WHERE id = ?`, id)

@@ -46,8 +46,18 @@ type Manager struct {
 	// OnEnqueue, if set, is called after ops are added to the outbox (to
 	// wake the outbox worker). It must not block.
 	OnEnqueue func()
+	// OnChange, if set, is told about changes to the local tree that
+	// weren't made through the mount (remote changes, conflicts) and
+	// about status changes. It is called with the manager's lock held, so
+	// it must not block or call back into the manager.
+	OnChange func(Change)
+	// OnStale, if set, is called (under the same rules) for a downloaded
+	// file whose remote version changed: it needs downloading again.
+	OnStale func(id int64)
 
 	mu sync.Mutex
+	// gen is the outbox generation (see Gen).
+	gen uint64
 	// writers counts open handles that may write, per node. A file isn't
 	// marked clean after an upload while one is open.
 	writers map[int64]int

@@ -426,19 +426,7 @@ func (d *DB) ApplyListing(ctx context.Context, dir int64, entries []Entry) error
 		return fmt.Errorf("store: ApplyListing on non-directory %d", dir)
 	}
 
-	ins, err := tx.PrepareContext(ctx, `
-		INSERT INTO nodes(parent_id, name, remote_id, kind, state, size, mtime, mode,
-		                  remote_hash, remote_etag, remote_size, remote_mtime)
-		VALUES(?, ?, nullif(?, ''), ?, ?, ?, ?, ?, nullif(?, ''), nullif(?, ''), ?, ?)
-		ON CONFLICT(parent_id, name) DO UPDATE SET
-		  remote_id    = excluded.remote_id,
-		  remote_hash  = excluded.remote_hash,
-		  remote_etag  = excluded.remote_etag,
-		  remote_size  = excluded.remote_size,
-		  remote_mtime = excluded.remote_mtime,
-		  size  = CASE WHEN nodes.state = 'stub' THEN excluded.size  ELSE nodes.size  END,
-		  mtime = CASE WHEN nodes.state IN ('stub') OR nodes.kind = 'dir' THEN excluded.mtime ELSE nodes.mtime END
-		WHERE nodes.kind = excluded.kind`)
+	ins, err := tx.PrepareContext(ctx, upsertEntry)
 	if err != nil {
 		return err
 	}
@@ -447,13 +435,7 @@ func (d *DB) ApplyListing(ctx context.Context, dir int64, entries []Entry) error
 		if dir == RootID && e.Name == ReservedName {
 			continue
 		}
-		state, mode := StateStub, DefaultFileMode
-		if e.Kind == KindDir {
-			state, mode = StateClean, DefaultDirMode
-		}
-		mt := timeToDB(e.MTime)
-		if _, err := ins.ExecContext(ctx, dir, e.Name, e.RemoteID, e.Kind, state, e.Size, mt, mode,
-			e.Hash, "", e.Size, mt); err != nil {
+		if _, err := ins.ExecContext(ctx, entryArgs(dir, e)...); err != nil {
 			return fmt.Errorf("store: insert %q: %w", e.Name, err)
 		}
 	}
@@ -461,6 +443,32 @@ func (d *DB) ApplyListing(ctx context.Context, dir int64, entries []Entry) error
 		return err
 	}
 	return tx.Commit()
+}
+
+// upsertEntry inserts a remote entry as a new stub (or unlisted directory),
+// or refreshes the remote metadata of the node already there (and its stat
+// fields, for a stub). Arguments: entryArgs.
+const upsertEntry = `
+	INSERT INTO nodes(parent_id, name, remote_id, kind, state, size, mtime, mode,
+	                  remote_hash, remote_etag, remote_size, remote_mtime)
+	VALUES(?, ?, nullif(?, ''), ?, ?, ?, ?, ?, nullif(?, ''), nullif(?, ''), ?, ?)
+	ON CONFLICT(parent_id, name) DO UPDATE SET
+	  remote_id    = excluded.remote_id,
+	  remote_hash  = excluded.remote_hash,
+	  remote_etag  = excluded.remote_etag,
+	  remote_size  = excluded.remote_size,
+	  remote_mtime = excluded.remote_mtime,
+	  size  = CASE WHEN nodes.state = 'stub' THEN excluded.size  ELSE nodes.size  END,
+	  mtime = CASE WHEN nodes.state IN ('stub') OR nodes.kind = 'dir' THEN excluded.mtime ELSE nodes.mtime END
+	WHERE nodes.kind = excluded.kind`
+
+func entryArgs(dir int64, e Entry) []any {
+	state, mode := StateStub, DefaultFileMode
+	if e.Kind == KindDir {
+		state, mode = StateClean, DefaultDirMode
+	}
+	mt := timeToDB(e.MTime)
+	return []any{dir, e.Name, e.RemoteID, e.Kind, state, e.Size, mt, mode, e.Hash, "", e.Size, mt}
 }
 
 // UnlistedDirs returns the IDs of directories whose listing is not yet in the DB.
