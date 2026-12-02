@@ -15,6 +15,7 @@ import (
 	"github.com/godbus/dbus/v5"
 	"github.com/rclone/rclone/fs/hash"
 
+	"github.com/PaulTrampert/cloud-fs/internal/activity"
 	"github.com/PaulTrampert/cloud-fs/internal/backing"
 	"github.com/PaulTrampert/cloud-fs/internal/config"
 	"github.com/PaulTrampert/cloud-fs/internal/conn"
@@ -24,6 +25,7 @@ import (
 	"github.com/PaulTrampert/cloud-fs/internal/node"
 	"github.com/PaulTrampert/cloud-fs/internal/notify/notifytest"
 	"github.com/PaulTrampert/cloud-fs/internal/outbox"
+	"github.com/PaulTrampert/cloud-fs/internal/pause"
 	"github.com/PaulTrampert/cloud-fs/internal/remote"
 	"github.com/PaulTrampert/cloud-fs/internal/remote/remotetest"
 	"github.com/PaulTrampert/cloud-fs/internal/store"
@@ -143,18 +145,20 @@ func newMachine(t *testing.T, name string, r remote.Remote, busAddr string) *mac
 		t.Fatal(err)
 	}
 	m.mon = newMonitor(m.link, &config.Profile{ProbeTimeout: config.Duration{Duration: time.Second}}, log)
+	act, gate := activity.New(), pause.New(false)
 	m.h = hydrate.New(db, m.link, m.nodes, time.Second, log)
-	m.h.Conn = m.mon
+	m.h.Conn, m.h.Activity, m.h.Pause = m.mon, act, gate
 	ob := outbox.New(db, m.link, m.nodes, m.mon, time.Second, log)
+	ob.Activity, ob.Pause = act, gate
 	ob.Backoff = func(int) time.Duration { return 10 * time.Millisecond }
 	m.nodes.OnEnqueue = ob.Wake
 	w := walker.New(db, m.link, 2, log)
 	w.OnListed = m.nodes.Materialize
-	m.watch = watch.New(watch.Options{DB: db, R: m.link, Nodes: m.nodes, Conn: m.mon, Log: log, PollInterval: time.Hour})
+	m.watch = watch.New(watch.Options{DB: db, R: m.link, Nodes: m.nodes, Conn: m.mon, Pause: gate, Log: log, PollInterval: time.Hour})
 	ob.Relist = m.watch.Relist
 
 	SessionBus = func() (*dbus.Conn, error) { return dbus.Connect(busAddr) }
-	desk := newDesktop(ctx, p, log, db, m.nodes, m.h, m.watch, m.mon)
+	desk := newDesktop(ctx, p, log, db, m.nodes, m.h, m.watch, m.mon, act, gate, ob.Wake)
 	m.nodes.OnStale = m.h.Refresh
 	m.nodes.OnChange = desk.changed
 	m.nodes.OnConflict = desk.conflict
@@ -403,4 +407,91 @@ func TestDeleteLosesToRemoteChange(t *testing.T) {
 	if len(cs) != 1 || cs[0].Kind != "local-deleted" {
 		t.Errorf("conflicts %+v", cs)
 	}
+}
+
+// Pause holds local changes and remote changes back until resumed, the
+// pause survives in the DB, and the tray's summary and signals follow
+// (PLAN.md §10.1, §10.3).
+func TestPauseAndActivity(t *testing.T) {
+	bus := dbustest.Bus(t)
+	r := remotetest.New()
+	r.AddFile("doc.txt", "v0")
+	a := newMachine(t, "laptop", r, bus)
+	b := newMachine(t, "desktop", r, bus)
+	ctx := context.Background()
+	if a.read("doc.txt") != "v0" || b.read("doc.txt") != "v0" {
+		t.Fatal("initial content")
+	}
+
+	watcher := dbustest.Conn(t, bus)
+	watcher.AddMatchSignal(dbus.WithMatchInterface(dbusapi.Iface), dbus.WithMatchSender(dbusapi.BusName("laptop")))
+	sigs := make(chan *dbus.Signal, 100)
+	watcher.Signal(sigs)
+
+	if err := a.api.Pause(ctx, true); err != nil {
+		t.Fatal(err)
+	}
+	if v, _ := a.db.GetMeta(ctx, MetaPaused); v == "" {
+		t.Error("pause not stored")
+	}
+	a.write(t, "doc.txt", "edited while paused")
+	time.Sleep(200 * time.Millisecond)
+	if c, _ := r.Content("doc.txt"); c != "v0" {
+		t.Fatalf("uploaded while paused: %q", c)
+	}
+	if st, _ := a.api.Status(ctx, []string{"doc.txt"}); st["doc.txt"].Status != "pending-upload" {
+		t.Errorf("status while paused %+v", st)
+	}
+	if err := a.api.Refresh(ctx); err == nil || !strings.Contains(err.Error(), "paused") {
+		t.Errorf("refresh while paused: %v", err)
+	}
+	info, _ := a.api.Info(ctx)
+	if info["paused"] != true || info["pending_ops"] != int64(1) {
+		t.Errorf("info while paused %v", info)
+	}
+
+	if err := a.api.Pause(ctx, false); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "upload after resume", remoteIs(r, "doc.txt", "edited while paused"))
+	a.settled(t)
+	b.refresh(t)
+	waitFor(t, "desktop sees it", func() bool { return b.read("doc.txt") == "edited while paused" })
+
+	evs, err := a.api.Activity(ctx)
+	if err != nil || len(evs) < 2 || evs[0].Kind != "upload" || evs[0].Path != filepath.Join(a.root, "doc.txt") {
+		t.Errorf("activity %+v, %v", evs, err)
+	}
+	got := map[string]bool{}
+	timeout := time.After(2 * time.Second)
+	for !got["PauseChanged"] || !got["ActivityChanged"] || !got["StatusChanged"] {
+		select {
+		case s := <-sigs:
+			got[strings.TrimPrefix(s.Name, dbusapi.Iface+".")] = true
+		case <-timeout:
+			t.Fatalf("signals: %v", got)
+		}
+	}
+
+	// A failure that isn't about connectivity shows as an error.
+	r.SetFault(func(ctx context.Context, op, p string) error {
+		if op == remotetest.OpPut {
+			return errors.New("quota exceeded")
+		}
+		return nil
+	})
+	a.write(t, "doc.txt", "too big")
+	waitFor(t, "error status", func() bool {
+		st, _ := a.api.Status(ctx, []string{"doc.txt"})
+		return st["doc.txt"].Status == "error"
+	})
+	if info, _ := a.api.Info(ctx); info["errors"] != int64(1) {
+		t.Errorf("errors in info: %v", info["errors"])
+	}
+	r.SetFault(nil)
+	waitFor(t, "retry succeeds", remoteIs(r, "doc.txt", "too big"))
+	waitFor(t, "error cleared", func() bool {
+		st, _ := a.api.Status(ctx, []string{"doc.txt"})
+		return st["doc.txt"].Status == "local"
+	})
 }

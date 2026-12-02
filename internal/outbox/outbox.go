@@ -18,8 +18,10 @@ import (
 	"path"
 	"time"
 
+	"github.com/PaulTrampert/cloud-fs/internal/activity"
 	"github.com/PaulTrampert/cloud-fs/internal/conn"
 	"github.com/PaulTrampert/cloud-fs/internal/node"
+	"github.com/PaulTrampert/cloud-fs/internal/pause"
 	"github.com/PaulTrampert/cloud-fs/internal/remote"
 	"github.com/PaulTrampert/cloud-fs/internal/store"
 )
@@ -49,6 +51,11 @@ type Worker struct {
 	MaxAttempts int
 	// Backoff is the delay before retry number attempt (1, 2, …).
 	Backoff func(attempt int) time.Duration
+	// Activity, if set, records ops as they run (the syncing and error
+	// statuses).
+	Activity *activity.Tracker
+	// Pause, if set, holds the queue while paused.
+	Pause *pause.Gate
 	// Relist, if set, asks for remote directory dir to be listed again
 	// soon (a delete that was refused left the file there).
 	Relist func(dir string)
@@ -83,6 +90,13 @@ func (w *Worker) Run(ctx context.Context) {
 		w.log.Error("outbox: resetting running ops", "err", err)
 	}
 	for ctx.Err() == nil {
+		if paused, changed := w.Pause.Watch(); paused {
+			select {
+			case <-changed:
+			case <-ctx.Done():
+			}
+			continue
+		}
 		if w.conn != nil {
 			if st, changed := w.conn.Watch(); st == conn.Offline {
 				select {
@@ -141,10 +155,16 @@ func (w *Worker) process(ctx context.Context, op *store.Op) {
 		log = log.With("to", op.Path2)
 	}
 	start := time.Now()
+	w.Activity.Start(op.NodeID)
 	err := w.run(ctx, op)
+	ev := activity.Event{Kind: eventKind(op.Kind), Path: op.Path, To: op.Path2}
 	if err == nil {
+		w.Activity.Finish(op.NodeID, ev, false)
 		log.Info("synced", "took", time.Since(start).Round(time.Millisecond))
 		return
+	}
+	if ctx.Err() != nil || errors.Is(err, node.ErrBusy) {
+		w.Activity.Abandon(op.NodeID)
 	}
 	if ctx.Err() != nil {
 		return // shutting down; the op runs again at the next start
@@ -164,6 +184,13 @@ func (w *Worker) process(ctx context.Context, op *store.Op) {
 	online := w.conn == nil || w.conn.State() != conn.Offline
 	if w.conn != nil {
 		w.conn.Report(err)
+	}
+	if online {
+		// A failure while offline is shown as being offline.
+		ev.Err = err.Error()
+		w.Activity.Finish(op.NodeID, ev, true)
+	} else {
+		w.Activity.Abandon(op.NodeID)
 	}
 	if attempts >= w.MaxAttempts && online {
 		log.Error("giving up on a change; it will not reach the remote", "attempts", attempts, "err", err)
@@ -417,4 +444,18 @@ func (p *progressReader) Read(b []byte) (int, error) {
 		p.progress()
 	}
 	return n, err
+}
+
+// eventKind names op kind k in activity events.
+func eventKind(k store.OpKind) activity.Kind {
+	switch k {
+	case store.OpUpload:
+		return activity.Upload
+	case store.OpMkdir:
+		return activity.Mkdir
+	case store.OpMove:
+		return activity.Move
+	default:
+		return activity.Delete
+	}
 }

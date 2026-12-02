@@ -40,7 +40,8 @@ func rootCmd() *cobra.Command {
 	root.PersistentFlags().StringVar(&cfgPath, "config", defCfg, "cloud-fs config file")
 	root.PersistentFlags().StringVar(&rcloneCfg, "rclone-config", "", "rclone config file (default: rclone's own default)")
 	root.AddCommand(initCmd(&cfgPath, &rcloneCfg), statusCmd(), conflictsCmd(&cfgPath), resolveCmd(&cfgPath),
-		refreshCmd(&cfgPath), hydrateCmd(&cfgPath), infoCmd(&cfgPath))
+		refreshCmd(&cfgPath), hydrateCmd(&cfgPath), infoCmd(&cfgPath), pauseCmd(&cfgPath, true), pauseCmd(&cfgPath, false),
+		logCmd(&cfgPath))
 	return root
 }
 

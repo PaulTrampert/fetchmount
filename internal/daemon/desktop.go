@@ -8,12 +8,14 @@ import (
 
 	"github.com/godbus/dbus/v5"
 
+	"github.com/PaulTrampert/cloud-fs/internal/activity"
 	"github.com/PaulTrampert/cloud-fs/internal/config"
 	"github.com/PaulTrampert/cloud-fs/internal/conn"
 	"github.com/PaulTrampert/cloud-fs/internal/dbusapi"
 	"github.com/PaulTrampert/cloud-fs/internal/hydrate"
 	"github.com/PaulTrampert/cloud-fs/internal/node"
 	"github.com/PaulTrampert/cloud-fs/internal/notify"
+	"github.com/PaulTrampert/cloud-fs/internal/pause"
 	"github.com/PaulTrampert/cloud-fs/internal/status"
 	"github.com/PaulTrampert/cloud-fs/internal/store"
 	"github.com/PaulTrampert/cloud-fs/internal/watch"
@@ -30,6 +32,10 @@ type desktop struct {
 	h       *hydrate.Hydrator
 	watcher *watch.Watcher
 	mon     *conn.Monitor
+	act     *activity.Tracker
+	gate    *pause.Gate
+	// resumed is called after syncing is resumed (wakes the outbox).
+	resumed func()
 
 	bus *dbus.Conn
 	svc *dbusapi.Service
@@ -40,8 +46,16 @@ type desktop struct {
 var SessionBus = func() (*dbus.Conn, error) { return dbus.ConnectSessionBus() }
 
 func newDesktop(ctx context.Context, p *config.Profile, log *slog.Logger, db *store.DB, nodes *node.Manager,
-	h *hydrate.Hydrator, watcher *watch.Watcher, mon *conn.Monitor) *desktop {
-	d := &desktop{p: p, log: log, db: db, nodes: nodes, h: h, watcher: watcher, mon: mon}
+	h *hydrate.Hydrator, watcher *watch.Watcher, mon *conn.Monitor, act *activity.Tracker, gate *pause.Gate,
+	resumed func()) *desktop {
+	d := &desktop{p: p, log: log, db: db, nodes: nodes, h: h, watcher: watcher, mon: mon, act: act, gate: gate,
+		resumed: resumed}
+	act.OnChange = d.activityChanged
+	act.OnEvent = func(activity.Event) {
+		if d.svc != nil {
+			d.svc.ActivityChanged()
+		}
+	}
 	bus, err := SessionBus()
 	if err != nil {
 		log.Warn("no session bus: no D-Bus API or desktop notifications", "err", err)
@@ -98,19 +112,24 @@ func (d *desktop) connectivity(s conn.State) {
 	}
 }
 
+// activityChanged is the tracker's OnChange: node id started or stopped
+// syncing, or failed.
+func (d *desktop) activityChanged(id int64) {
+	if d.svc == nil {
+		return
+	}
+	if rel, err := d.db.LocalPath(context.Background(), id); err == nil {
+		d.svc.StatusChanged(rel)
+	}
+}
+
 // Status implements dbusapi.Backend.
 func (d *desktop) Status(ctx context.Context, rel string) (string, bool, error) {
 	n, err := d.db.LookupPath(ctx, rel)
 	if err != nil {
 		return "", false, err
 	}
-	in := false
-	if !n.IsDir() {
-		if in, err = d.db.InConflict(ctx, n.ID); err != nil {
-			return "", false, err
-		}
-	}
-	return status.Of(n, in), in, nil
+	return status.Lookup(ctx, d.db, d.act, n)
 }
 
 // Hydrate implements dbusapi.Backend.
@@ -174,6 +193,11 @@ func (d *desktop) Info(ctx context.Context) (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
+	syncing, _ := d.act.Counts()
+	errs, err := d.failedCount(ctx)
+	if err != nil {
+		return nil, err
+	}
 	watching := "poll"
 	if d.watcher.Notifying() {
 		watching = "notify"
@@ -193,5 +217,56 @@ func (d *desktop) Info(ctx context.Context) (map[string]any, error) {
 		"local_size":    st.HydratedSize,
 		"pending_ops":   int64(len(ops)),
 		"conflicts":     int64(len(cs)),
+		"syncing":       int64(syncing),
+		"errors":        int64(errs),
+		"paused":        d.gate.Paused(),
 	}, nil
+}
+
+// failedCount counts the files whose last transfer failed, forgetting
+// failures of files that are gone.
+func (d *desktop) failedCount(ctx context.Context) (int, error) {
+	n := 0
+	for _, id := range d.act.FailedIDs() {
+		_, err := d.db.Get(ctx, id)
+		switch {
+		case errors.Is(err, store.ErrNotFound):
+			d.act.Clear(id)
+		case err != nil:
+			return 0, err
+		default:
+			n++
+		}
+	}
+	return n, nil
+}
+
+// MetaPaused is the meta key that keeps the pause switch across restarts.
+const MetaPaused = "paused"
+
+// Pause implements dbusapi.Backend.
+func (d *desktop) Pause(ctx context.Context, paused bool) error {
+	v := ""
+	if paused {
+		v = "1"
+	}
+	if err := d.db.SetMeta(ctx, MetaPaused, v); err != nil {
+		return err
+	}
+	if !d.gate.Set(paused) {
+		return nil
+	}
+	d.log.Info("syncing paused", "paused", paused)
+	if !paused && d.resumed != nil {
+		d.resumed()
+	}
+	if d.svc != nil {
+		go d.svc.PauseChanged(paused)
+	}
+	return nil
+}
+
+// Activity implements dbusapi.Backend.
+func (d *desktop) Activity(ctx context.Context) ([]activity.Event, error) {
+	return d.act.Events(), nil
 }

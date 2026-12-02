@@ -76,6 +76,18 @@ func (c *Client) Info(ctx context.Context) (map[string]any, error) {
 	return out, nil
 }
 
+// Pause pauses (or resumes) syncing.
+func (c *Client) Pause(ctx context.Context, paused bool) error {
+	return c.call(ctx, "Pause", paused).Err
+}
+
+// Activity returns the recent events, newest first.
+func (c *Client) Activity(ctx context.Context) ([]ActivityEntry, error) {
+	var out []ActivityEntry
+	err := c.call(ctx, "GetActivity").Store(&out)
+	return out, err
+}
+
 // DefaultTimeout is a sensible bound for a CLI call that may download or
 // list a lot.
 const DefaultTimeout = 10 * time.Minute

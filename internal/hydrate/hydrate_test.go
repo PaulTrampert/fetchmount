@@ -7,14 +7,17 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/PaulTrampert/cloud-fs/internal/activity"
 	"github.com/PaulTrampert/cloud-fs/internal/backing"
 	"github.com/PaulTrampert/cloud-fs/internal/conn"
 	"github.com/PaulTrampert/cloud-fs/internal/node"
+	"github.com/PaulTrampert/cloud-fs/internal/pause"
 	"github.com/PaulTrampert/cloud-fs/internal/remote/remotetest"
 	"github.com/PaulTrampert/cloud-fs/internal/store"
 )
@@ -591,5 +594,108 @@ func TestRefreshSkipsWhileOffline(t *testing.T) {
 	e.h.Wait()
 	if !e.hasContent(t, e.id(t, "d/b.bin")) {
 		t.Error("stub not downloaded")
+	}
+}
+
+func TestActivity(t *testing.T) {
+	e := setup(t, time.Second)
+	ctx := context.Background()
+	act := activity.New()
+	e.h.Activity = act
+	id := e.id(t, "a.txt")
+
+	// Syncing while the download runs.
+	block := make(chan struct{})
+	e.r.SetFault(func(ctx context.Context, op, p string) error {
+		if op == remotetest.OpRead {
+			select {
+			case <-block:
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
+		return nil
+	})
+	done := make(chan error)
+	go func() { done <- e.h.Ensure(ctx, id) }()
+	for !act.Syncing(id) {
+		time.Sleep(time.Millisecond)
+	}
+	close(block)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if act.Syncing(id) {
+		t.Error("still syncing")
+	}
+	evs := act.Events()
+	if len(evs) != 1 || evs[0].Kind != activity.Download || evs[0].Path != "a.txt" || evs[0].Err != "" {
+		t.Errorf("events %+v", evs)
+	}
+
+	// A caller that gives up leaves no trace.
+	bid := e.id(t, "d/b.bin")
+	block = make(chan struct{})
+	defer close(block)
+	cctx, cancel := context.WithCancel(ctx)
+	go func() {
+		for !act.Syncing(bid) {
+			time.Sleep(time.Millisecond)
+		}
+		cancel()
+	}()
+	if err := e.h.Ensure(cctx, bid); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled Ensure: %v", err)
+	}
+	for act.Syncing(bid) {
+		time.Sleep(time.Millisecond)
+	}
+	if len(act.Events()) != 1 {
+		t.Errorf("cancelled download recorded: %+v", act.Events()[0])
+	}
+	if _, ok := act.Failed(bid); ok {
+		t.Error("cancelled download marked as failed")
+	}
+
+	// A failure marks the file; the next success clears it.
+	e.r.SetFault(nil)
+	h := New(e.db, lying{e.r}, e.m, time.Second, quiet)
+	h.Activity = act
+	if err := h.Ensure(ctx, bid); !errors.Is(err, ErrMismatch) {
+		t.Fatal(err)
+	}
+	if msg, ok := act.Failed(bid); !ok || !strings.Contains(msg, "does not match") {
+		t.Errorf("Failed = %q, %v", msg, ok)
+	}
+	if err := e.h.Ensure(ctx, bid); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := act.Failed(bid); ok {
+		t.Error("success didn't clear the error")
+	}
+}
+
+func TestPauseStopsRefresh(t *testing.T) {
+	e := setup(t, time.Second)
+	ctx := context.Background()
+	id := e.id(t, "a.txt")
+	e.h.Ensure(ctx, id)
+	e.remoteChange(t, "remote edit")
+	g := pause.New(true)
+	e.h.Pause = g
+	e.h.Refresh(id)
+	e.h.Wait()
+	if e.r.Calls(remotetest.OpOpen, "a.txt") != 1 {
+		t.Error("refresh downloaded while paused")
+	}
+	// Opening a file still downloads it.
+	if err := e.h.Ensure(ctx, e.id(t, "d/b.bin")); err != nil {
+		t.Fatalf("Ensure while paused: %v", err)
+	}
+	g.Set(false)
+	e.h.Refresh(id)
+	e.h.Wait()
+	if c, _ := e.content(id); c != "remote edit" {
+		t.Errorf("after resume %q", c)
 	}
 }

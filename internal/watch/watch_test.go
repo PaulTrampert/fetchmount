@@ -14,6 +14,7 @@ import (
 	"github.com/PaulTrampert/cloud-fs/internal/backing"
 	"github.com/PaulTrampert/cloud-fs/internal/conn"
 	"github.com/PaulTrampert/cloud-fs/internal/node"
+	"github.com/PaulTrampert/cloud-fs/internal/pause"
 	"github.com/PaulTrampert/cloud-fs/internal/remote/remotetest"
 	"github.com/PaulTrampert/cloud-fs/internal/store"
 )
@@ -215,3 +216,22 @@ func TestWideTree(t *testing.T) {
 }
 
 func quietLog() *slog.Logger { return slog.New(slog.DiscardHandler) }
+
+func TestPaused(t *testing.T) {
+	g := pause.New(true)
+	e := setup(t, Options{Pause: g})
+	ctx := context.Background()
+	e.run(t)
+	if err := e.w.Refresh(ctx); !errors.Is(err, ErrPaused) {
+		t.Errorf("Refresh while paused: %v", err)
+	}
+	time.Sleep(20 * time.Millisecond)
+	if e.r.Calls(remotetest.OpList, "") != 0 {
+		t.Error("listed while paused")
+	}
+	g.Set(false)
+	eventually(t, "a listing on resume", func() bool { return e.has("d/b.txt") })
+	if err := e.w.Refresh(ctx); err != nil {
+		t.Errorf("Refresh after resume: %v", err)
+	}
+}

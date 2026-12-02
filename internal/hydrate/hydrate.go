@@ -19,7 +19,9 @@ import (
 
 	"github.com/rclone/rclone/fs/hash"
 
+	"github.com/PaulTrampert/cloud-fs/internal/activity"
 	"github.com/PaulTrampert/cloud-fs/internal/conn"
+	"github.com/PaulTrampert/cloud-fs/internal/pause"
 	"github.com/PaulTrampert/cloud-fs/internal/remote"
 	"github.com/PaulTrampert/cloud-fs/internal/store"
 )
@@ -55,6 +57,11 @@ type Hydrator struct {
 	// Conn, if set, is told the outcome of every download and is asked
 	// before starting one.
 	Conn *conn.Monitor
+	// Activity, if set, records downloads (the syncing and error statuses).
+	Activity *activity.Tracker
+	// Pause, if set, stops background refreshes while paused. Downloads
+	// someone asked for (Ensure) still run.
+	Pause *pause.Gate
 	// SlowAfter: a download that gets no data for this long asks Conn for
 	// a probe, so a hung connection is noticed well before the timeout.
 	SlowAfter time.Duration
@@ -88,7 +95,7 @@ func New(db *store.DB, r remote.Remote, back Committer, timeout time.Duration, l
 // is offline (the next poll asks again) or if id is already being
 // refreshed. It doesn't block.
 func (h *Hydrator) Refresh(id int64) {
-	if h.Conn != nil && h.Conn.Offline() {
+	if h.Conn != nil && h.Conn.Offline() || h.Pause.Paused() {
 		return
 	}
 	h.mu.Lock()
@@ -119,8 +126,10 @@ func (h *Hydrator) Refresh(id int64) {
 		}
 		dctx, cancel := context.WithCancelCause(ctx)
 		defer cancel(nil)
-		h.download(dctx, cancel, n, func(ctx context.Context, f *os.File, rel string, v store.Version) error {
-			return h.back.CommitRefresh(ctx, id, f, rel, v, n.LocalSeq)
+		h.tracked(n, func() error {
+			return h.download(dctx, cancel, n, func(ctx context.Context, f *os.File, rel string, v store.Version) error {
+				return h.back.CommitRefresh(ctx, id, f, rel, v, n.LocalSeq)
+			})
 		})
 	}()
 }
@@ -157,8 +166,10 @@ func (h *Hydrator) Ensure(ctx context.Context, id int64) error {
 		c = &call{ctx: dctx, done: make(chan struct{}), cancel: func() { cancel(context.Canceled) }}
 		h.inflight[id] = c
 		go func() {
-			err := h.download(dctx, cancel, n, func(ctx context.Context, f *os.File, rel string, v store.Version) error {
-				return h.back.CommitHydration(ctx, n.ID, f, rel, v)
+			err := h.tracked(n, func() error {
+				return h.download(dctx, cancel, n, func(ctx context.Context, f *os.File, rel string, v store.Version) error {
+					return h.back.CommitHydration(ctx, n.ID, f, rel, v)
+				})
 			})
 			cancel(nil)
 			h.mu.Lock()
@@ -221,6 +232,30 @@ func (h *Hydrator) leave(id int64, c *call) {
 			delete(h.inflight, id)
 		}
 	}
+}
+
+// tracked runs download fn for node n, recording it in h.Activity.
+// Cancelled downloads leave no trace, and failures while the remote is
+// offline don't mark the file: the offline state is shown already.
+func (h *Hydrator) tracked(n *store.Node, fn func() error) error {
+	if h.Activity == nil {
+		return fn()
+	}
+	h.Activity.Start(n.ID)
+	err := fn()
+	if err != nil && errors.Is(err, context.Canceled) {
+		h.Activity.Abandon(n.ID)
+		return err
+	}
+	e := activity.Event{Kind: activity.Download}
+	e.Path, _ = h.db.LocalPath(context.Background(), n.ID)
+	mark := false
+	if err != nil {
+		e.Err = err.Error()
+		mark = !errors.Is(err, conn.ErrOffline) && (h.Conn == nil || !h.Conn.Offline())
+	}
+	h.Activity.Finish(n.ID, e, mark)
+	return err
 }
 
 // download fetches node n's content into a temporary file and hands it to

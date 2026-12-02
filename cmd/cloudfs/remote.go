@@ -219,6 +219,76 @@ func infoCmd(cfgPath *string) *cobra.Command {
 	}
 }
 
+func pauseCmd(cfgPath *string, paused bool) *cobra.Command {
+	use, short, done := "pause [profile]", "Pause syncing", "Syncing of %s is paused.\n"
+	long := "Stop sending changes to the remote and checking it for changes, until 'cloudfs resume'.\n" +
+		"Files keep working: changes are kept locally, and opening a cloud-only file still downloads it.\n" +
+		"The pause lasts across restarts."
+	if !paused {
+		use, short, done, long = "resume [profile]", "Resume syncing", "Syncing of %s resumed.\n",
+			"Resume syncing after 'cloudfs pause': queued changes are sent and the remote is checked at once."
+	}
+	return &cobra.Command{
+		Use:   use,
+		Short: short,
+		Long:  long,
+		Args:  cobra.MaximumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			c, p, err := daemonFor(cmd, *cfgPath, first(args), "")
+			if err != nil {
+				return err
+			}
+			ctx, cancel := ctxFor(cmd)
+			defer cancel()
+			if err := c.Pause(ctx, paused); err != nil {
+				return err
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), done, p.Local)
+			return nil
+		},
+	}
+}
+
+func logCmd(cfgPath *string) *cobra.Command {
+	return &cobra.Command{
+		Use:   "log [profile]",
+		Short: "Show recent sync activity",
+		Long:  "Show the most recent downloads, uploads and other changes sent to the remote, newest first.",
+		Args:  cobra.MaximumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			c, _, err := daemonFor(cmd, *cfgPath, first(args), "")
+			if err != nil {
+				return err
+			}
+			ctx, cancel := ctxFor(cmd)
+			defer cancel()
+			evs, err := c.Activity(ctx)
+			if err != nil {
+				return err
+			}
+			out := cmd.OutOrStdout()
+			if len(evs) == 0 {
+				fmt.Fprintln(out, "No activity since the daemon started.")
+				return nil
+			}
+			tw := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
+			fmt.Fprintln(tw, "WHEN\tWHAT\tPATH\tRESULT")
+			for _, e := range evs {
+				p := e.Path
+				if e.To != "" {
+					p += " -> " + e.To
+				}
+				res := "ok"
+				if e.Error != "" {
+					res = "failed: " + e.Error
+				}
+				fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", time.Unix(e.Time, 0).Format("2006-01-02 15:04:05"), e.Kind, p, res)
+			}
+			return tw.Flush()
+		},
+	}
+}
+
 func first(args []string) string {
 	if len(args) == 0 {
 		return ""

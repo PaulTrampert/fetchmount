@@ -13,6 +13,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/PaulTrampert/cloud-fs/internal/activity"
 	"github.com/PaulTrampert/cloud-fs/internal/backing"
 	"github.com/PaulTrampert/cloud-fs/internal/config"
 	"github.com/PaulTrampert/cloud-fs/internal/conn"
@@ -20,6 +21,7 @@ import (
 	"github.com/PaulTrampert/cloud-fs/internal/hydrate"
 	"github.com/PaulTrampert/cloud-fs/internal/node"
 	"github.com/PaulTrampert/cloud-fs/internal/outbox"
+	"github.com/PaulTrampert/cloud-fs/internal/pause"
 	"github.com/PaulTrampert/cloud-fs/internal/remote"
 	"github.com/PaulTrampert/cloud-fs/internal/store"
 	"github.com/PaulTrampert/cloud-fs/internal/walker"
@@ -112,15 +114,25 @@ func Run(ctx context.Context, o Options) error {
 		r = remote.NewLazy(p.Remote)
 	}
 	mon := newMonitor(r, p, log)
+	act := activity.New()
+	paused, err := db.GetMeta(ctx, MetaPaused)
+	if err != nil {
+		return err
+	}
+	gate := pause.New(paused != "")
+	if gate.Paused() {
+		log.Info("syncing is paused (resume with: cloudfs resume)")
+	}
 	h := hydrate.New(db, r, nodes, p.HydrateTimeout.Duration, log)
-	h.Conn = mon
+	h.Conn, h.Activity, h.Pause = mon, act, gate
 	ob := outbox.New(db, r, nodes, mon, p.HydrateTimeout.Duration, log)
+	ob.Activity, ob.Pause = act, gate
 	nodes.OnEnqueue = ob.Wake
 
 	w := walker.New(db, r, p.WalkWorkers, log)
 	w.OnListed = nodes.Materialize
 	watcher := watch.New(watch.Options{
-		DB: db, R: r, Nodes: nodes, Conn: mon, Log: log,
+		DB: db, R: r, Nodes: nodes, Conn: mon, Pause: gate, Log: log,
 		PollInterval: p.PollInterval.Duration, FullInterval: p.FullReconcileInterval.Duration,
 		Workers: p.WalkWorkers, ListTimeout: p.HydrateTimeout.Duration,
 		AfterPoll: func(err error) {
@@ -133,11 +145,11 @@ func Run(ctx context.Context, o Options) error {
 
 	// The desktop side is optional: without a session bus (a server, a
 	// system without D-Bus) the daemon works the same, just silently.
-	desk := newDesktop(ctx, p, log, db, nodes, h, watcher, mon)
+	desk := newDesktop(ctx, p, log, db, nodes, h, watcher, mon, act, gate, ob.Wake)
 	defer desk.close()
 
 	f, err := fuse.Mount(p.Local, fuse.Options{
-		DB: db, Lister: w, Hydrator: h, Nodes: nodes, Conn: mon, Log: log,
+		DB: db, Lister: w, Hydrator: h, Nodes: nodes, Conn: mon, Activity: act, Log: log,
 		FsName: "cloudfs:" + p.Name, Debug: o.FuseDebug, OnUnavailable: desk.unavailable,
 	})
 	if err != nil {

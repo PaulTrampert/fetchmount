@@ -12,13 +12,18 @@
 //	Resolve(s path, s keep)          keep: local | remote | both
 //	Refresh()                        list the remote now; returns when applied
 //	GetProfileInfo() → a{sv}
+//	Pause(b paused)                  pause or resume syncing
+//	GetActivity() → a(xssss)         recent events, newest first: time (unix
+//	                                 s), kind, path, destination, error
 //
 //	signal StatusChanged(as paths)   batched, at most 10 per second
 //	signal ConflictDetected(s path, s kind)
 //	signal ConnectivityChanged(s state)
+//	signal PauseChanged(b paused)
+//	signal ActivityChanged()         batched like StatusChanged
 //
 // Paths are absolute paths inside the mount, or relative to it.
-// Methods are pending M3/M4 for pinning and freeing space.
+// Methods for pinning and freeing space come with M4.
 package dbusapi
 
 import (
@@ -33,6 +38,7 @@ import (
 	"github.com/godbus/dbus/v5"
 	"github.com/godbus/dbus/v5/introspect"
 
+	"github.com/PaulTrampert/cloud-fs/internal/activity"
 	"github.com/PaulTrampert/cloud-fs/internal/store"
 )
 
@@ -80,6 +86,10 @@ type Backend interface {
 	Refresh(ctx context.Context) error
 	// Info describes the profile.
 	Info(ctx context.Context) (map[string]any, error)
+	// Pause pauses or resumes syncing.
+	Pause(ctx context.Context, paused bool) error
+	// Activity returns the recent events, newest first.
+	Activity(ctx context.Context) ([]activity.Event, error)
 }
 
 // Service exports the API for one profile.
@@ -88,9 +98,10 @@ type Service struct {
 	b    Backend
 	root string
 
-	mu      sync.Mutex
-	pending map[string]bool
-	timer   *time.Timer
+	mu       sync.Mutex
+	pending  map[string]bool
+	activity bool // an ActivityChanged is due
+	timer    *time.Timer
 }
 
 // Interval is the shortest time between two StatusChanged signals.
@@ -111,6 +122,8 @@ func Serve(conn *dbus.Conn, profile, root string, b Backend) (*Service, error) {
 				{Name: "StatusChanged", Args: []introspect.Arg{{Name: "paths", Type: "as"}}},
 				{Name: "ConflictDetected", Args: []introspect.Arg{{Name: "path", Type: "s"}, {Name: "kind", Type: "s"}}},
 				{Name: "ConnectivityChanged", Args: []introspect.Arg{{Name: "state", Type: "s"}}},
+				{Name: "PauseChanged", Args: []introspect.Arg{{Name: "paused", Type: "b"}}},
+				{Name: "ActivityChanged"},
 			}},
 		},
 	}
@@ -151,6 +164,20 @@ func (s *Service) StatusChanged(rel string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.pending[s.abs(rel)] = true
+	s.schedule()
+}
+
+// ActivityChanged reports a new activity event. Signals are batched with
+// StatusChanged.
+func (s *Service) ActivityChanged() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.activity = true
+	s.schedule()
+}
+
+// schedule arms the batch timer (s.mu held).
+func (s *Service) schedule() {
 	if s.timer == nil {
 		s.timer = time.AfterFunc(Interval, s.flush)
 	}
@@ -162,12 +189,22 @@ func (s *Service) flush() {
 	for p := range s.pending {
 		paths = append(paths, p)
 	}
+	act := s.activity
 	s.pending = map[string]bool{}
+	s.activity = false
 	s.timer = nil
 	s.mu.Unlock()
 	if len(paths) > 0 {
 		s.conn.Emit(Path, Iface+".StatusChanged", paths)
 	}
+	if act {
+		s.conn.Emit(Path, Iface+".ActivityChanged")
+	}
+}
+
+// PauseChanged emits the PauseChanged signal.
+func (s *Service) PauseChanged(paused bool) {
+	s.conn.Emit(Path, Iface+".PauseChanged", paused)
 }
 
 // ConflictDetected emits the ConflictDetected signal.
@@ -284,6 +321,35 @@ func (a api) Resolve(p, keep string) *dbus.Error {
 }
 
 func (a api) Refresh() *dbus.Error { return dbusErr(a.s.b.Refresh(context.Background())) }
+
+func (a api) Pause(paused bool) *dbus.Error {
+	return dbusErr(a.s.b.Pause(context.Background(), paused))
+}
+
+// ActivityEntry is one GetActivity result.
+type ActivityEntry struct {
+	Time  int64
+	Kind  string
+	Path  string
+	To    string
+	Error string
+}
+
+func (a api) GetActivity() ([]ActivityEntry, *dbus.Error) {
+	evs, err := a.s.b.Activity(context.Background())
+	if err != nil {
+		return nil, dbusErr(err)
+	}
+	out := make([]ActivityEntry, 0, len(evs))
+	for _, e := range evs {
+		x := ActivityEntry{Time: e.Time.Unix(), Kind: string(e.Kind), Path: a.s.abs(e.Path), Error: e.Err}
+		if e.To != "" {
+			x.To = a.s.abs(e.To)
+		}
+		out = append(out, x)
+	}
+	return out, nil
+}
 
 func (a api) GetProfileInfo() (map[string]dbus.Variant, *dbus.Error) {
 	info, err := a.s.b.Info(context.Background())

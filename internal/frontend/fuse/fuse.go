@@ -23,6 +23,7 @@ import (
 	"github.com/hanwen/go-fuse/v2/fs"
 	"github.com/hanwen/go-fuse/v2/fuse"
 
+	"github.com/PaulTrampert/cloud-fs/internal/activity"
 	"github.com/PaulTrampert/cloud-fs/internal/conn"
 	nodemgr "github.com/PaulTrampert/cloud-fs/internal/node"
 	"github.com/PaulTrampert/cloud-fs/internal/status"
@@ -43,6 +44,8 @@ const (
 	StatusPending   = status.Pending
 	StatusLocalOnly = status.LocalOnly
 	StatusConflict  = status.Conflict
+	StatusSyncing   = status.Syncing
+	StatusError     = status.Error
 	StatusDir       = status.Dir
 )
 
@@ -65,7 +68,9 @@ type Options struct {
 	// Conn, if set, is the connectivity monitor: while it says offline,
 	// lookups don't wait for unlisted directories.
 	Conn *conn.Monitor
-	Log  *slog.Logger
+	// Activity, if set, says which files are syncing or failed to sync.
+	Activity *activity.Tracker
+	Log      *slog.Logger
 	// ListWait bounds how long lookup/readdir wait for an unlisted directory.
 	ListWait time.Duration
 	// OnUnavailable, if set, is called when a read of a stub fails because
@@ -640,11 +645,12 @@ func (n *node) Link(ctx context.Context, target fs.InodeEmbedder, name string, o
 }
 
 func (f *FS) status(ctx context.Context, n *store.Node) string {
-	in := false
-	if !n.IsDir() {
-		in, _ = f.opts.DB.InConflict(ctx, n.ID)
+	st, _, err := status.Lookup(ctx, f.opts.DB, f.opts.Activity, n)
+	if err != nil {
+		// Without the conflict flag rather than failing the xattr.
+		return status.Of(n, status.Flags{})
 	}
-	return status.Of(n, in)
+	return st
 }
 
 // Getxattr implements fs.NodeGetxattrer.
