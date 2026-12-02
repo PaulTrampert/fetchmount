@@ -1,0 +1,314 @@
+package node
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/PaulTrampert/cloud-fs/internal/backing"
+	"github.com/PaulTrampert/cloud-fs/internal/store"
+)
+
+// rsetup is wsetup, recording changes and stale notifications.
+func rsetup(t *testing.T) (*env, *[]Change, *[]int64) {
+	t.Helper()
+	e := wsetup(t)
+	var changes []Change
+	var stale []int64
+	e.m.OnChange = func(c Change) { changes = append(changes, c) }
+	e.m.OnStale = func(id int64) { stale = append(stale, id) }
+	return e, &changes, &stale
+}
+
+// apply applies a listing of dir p under the current generation.
+func (e *env) apply(t *testing.T, p string, entries ...store.Entry) {
+	t.Helper()
+	id := store.RootID
+	if p != "" {
+		id = e.id(t, p)
+	}
+	if err := e.m.ApplyRemote(context.Background(), id, entries, e.m.Gen(), time.Second); err != nil {
+		t.Fatalf("ApplyRemote(%s): %v", p, err)
+	}
+}
+
+func file(name string, size int64, m time.Time) store.Entry {
+	return store.Entry{Name: name, Kind: store.KindFile, Size: size, MTime: m}
+}
+
+func dir(name string) store.Entry { return store.Entry{Name: name, Kind: store.KindDir, MTime: mt} }
+
+func (e *env) exists(t *testing.T, p string) bool {
+	t.Helper()
+	cur := store.RootID
+	for _, name := range strings.Split(p, "/") {
+		n, err := e.db.Lookup(context.Background(), cur, name)
+		if errors.Is(err, store.ErrNotFound) {
+			return false
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		cur = n.ID
+	}
+	return true
+}
+
+func (e *env) trash(t *testing.T) []string {
+	t.Helper()
+	ents, err := os.ReadDir(filepath.Join(e.root, backing.TrashDir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []string
+	for _, x := range ents {
+		_, name, _ := strings.Cut(x.Name(), "-")
+		out = append(out, name)
+	}
+	sort.Strings(out)
+	return out
+}
+
+func paths(cs []Change) string {
+	var s []string
+	for _, c := range cs {
+		x := c.Path
+		if c.Gone {
+			x = "-" + x
+		}
+		s = append(s, x)
+	}
+	return strings.Join(s, " ")
+}
+
+func TestApplyRemoteNewEntries(t *testing.T) {
+	e, changes, _ := rsetup(t)
+	e.apply(t, "", file("a.txt", 5, mt), dir("d"), file("new.txt", 7, mt), dir("newdir"))
+	if !e.isStub("new.txt") || e.node(t, "new.txt").Size != 7 {
+		t.Error("new remote file is not a stub")
+	}
+	if st, err := e.back.Stat("newdir"); err != nil || !backing.IsDir(st) {
+		t.Error("new remote directory not created locally")
+	}
+	if e.node(t, "newdir").Listed {
+		t.Error("new directory marked listed before it was listed")
+	}
+	if root, _ := e.db.Get(context.Background(), store.RootID); !root.Listed {
+		t.Error("applied directory not marked listed")
+	}
+	if got := paths(*changes); got != "new.txt newdir" {
+		t.Errorf("changes %q", got)
+	}
+}
+
+func TestApplyRemoteChangedStub(t *testing.T) {
+	e, changes, stale := rsetup(t)
+	later := mt.Add(time.Hour)
+	e.apply(t, "", store.Entry{Name: "a.txt", Kind: store.KindFile, Size: 9, MTime: later, Hash: "md5:new"}, dir("d"))
+	n := e.node(t, "a.txt")
+	if n.State != store.StateStub || n.Size != 9 || !n.MTime.Equal(later) || n.Remote.Hash != "md5:new" {
+		t.Errorf("stub not updated: %+v", n)
+	}
+	if !e.isStub("a.txt") || len(*stale) != 0 {
+		t.Error("a stub must never be downloaded because it changed")
+	}
+	if got := paths(*changes); got != "a.txt" {
+		t.Errorf("changes %q", got)
+	}
+	// The same listing again changes nothing.
+	*changes = nil
+	e.apply(t, "", store.Entry{Name: "a.txt", Kind: store.KindFile, Size: 9, MTime: later, Hash: "md5:new"}, dir("d"))
+	if len(*changes) != 0 {
+		t.Errorf("unchanged listing reported %q", paths(*changes))
+	}
+}
+
+func TestApplyRemoteChangedDownloadedFile(t *testing.T) {
+	e, _, stale := rsetup(t)
+	e.hydrate(t, "a.txt", "hello")
+	id := e.id(t, "a.txt")
+	// Same version, within the mtime precision: nothing to do.
+	e.apply(t, "", file("a.txt", 5, mt.Add(300*time.Millisecond)), dir("d"))
+	if len(*stale) != 0 {
+		t.Fatalf("unchanged file marked stale")
+	}
+	later := mt.Add(time.Hour)
+	e.apply(t, "", file("a.txt", 6, later), dir("d"))
+	n := e.node(t, "a.txt")
+	if len(*stale) != 1 || (*stale)[0] != id {
+		t.Errorf("stale = %v", *stale)
+	}
+	// Old content stays (and stays readable offline) until the new arrives.
+	if n.State != store.StateClean || n.Size != 5 || e.read("a.txt") != "hello" || n.Base.Size != 5 {
+		t.Errorf("content replaced early: %+v %q", n, e.read("a.txt"))
+	}
+	if n.Remote.Size != 6 || !n.Remote.MTime.Equal(later) {
+		t.Errorf("remote version not recorded: %+v", n.Remote)
+	}
+	// Still stale at the next poll, until refreshed.
+	e.apply(t, "", file("a.txt", 6, later), dir("d"))
+	if len(*stale) != 2 {
+		t.Errorf("stale file not reported again: %v", *stale)
+	}
+}
+
+func TestApplyRemoteDeletes(t *testing.T) {
+	e, changes, _ := rsetup(t)
+	ctx := context.Background()
+	e.hydrate(t, "d/b.txt", "bee")
+	e.m.Materialize(ctx, e.id(t, "d/e"))
+	e.db.ApplyListing(ctx, e.id(t, "d/e"), []store.Entry{file("deep.txt", 4, mt)})
+	e.m.Materialize(ctx, e.id(t, "d/e"))
+	e.hydrate(t, "d/e/deep.txt", "deep")
+
+	if got := paths(*changes); got != "d/b.txt d/e/deep.txt" {
+		t.Errorf("downloads reported as %q", got)
+	}
+	*changes = nil
+	// d/b.txt (downloaded) and d/e (a directory with downloaded content) are
+	// gone from the remote; so is a.txt (a stub).
+	e.apply(t, "d")
+	e.apply(t, "", dir("d"))
+	for _, p := range []string{"a.txt", "d/b.txt", "d/e"} {
+		if e.exists(t, p) {
+			t.Errorf("%s still in the DB", p)
+		}
+		if _, err := e.back.Stat(p); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("%s still in the local directory", p)
+		}
+	}
+	if got := strings.Join(e.trash(t), " "); got != "b.txt e" {
+		t.Errorf("trash = %q", got)
+	}
+	if b, _ := os.ReadDir(filepath.Join(e.root, backing.TrashDir)); len(b) == 2 {
+		if c, err := os.ReadFile(filepath.Join(e.root, backing.TrashDir, b[1].Name(), "deep.txt")); err != nil || string(c) != "deep" {
+			t.Errorf("trashed directory content %q, %v", c, err)
+		}
+	}
+	if got := paths(*changes); got != "-d/b.txt -d/e -a.txt" {
+		t.Errorf("changes %q", got)
+	}
+}
+
+func TestApplyRemoteKeepsLocalWork(t *testing.T) {
+	e, _, _ := rsetup(t)
+	ctx := context.Background()
+	d := e.id(t, "d")
+	e.hydrate(t, "a.txt", "hello")
+	e.hydrate(t, "d/b.txt", "bee")
+	// a.txt has local changes (and an upload queued); d/b.txt is open for
+	// writing; new.txt was made here; .x.swp is local-only.
+	e.create(t, store.RootID, "new.txt", "mine")
+	e.create(t, store.RootID, ".x.swp", "swap")
+	e.m.MarkDirty(ctx, e.id(t, "a.txt"))
+	e.m.Written(ctx, e.id(t, "a.txt"), 0)
+	e.m.OpenWriter(e.id(t, "d/b.txt"))
+	e.clearOps(t) // the remote side of this is the outbox's business
+
+	e.apply(t, "", dir("d"))
+	e.apply(t, "d", dir("e"))
+	for _, p := range []string{"a.txt", "new.txt", ".x.swp", "d/b.txt"} {
+		if !e.exists(t, p) {
+			t.Errorf("%s was deleted", p)
+		}
+	}
+	if e.read("a.txt") != "hello" || e.read("d/b.txt") != "bee" {
+		t.Error("content lost")
+	}
+	// A directory holding local work isn't deleted either.
+	e.apply(t, "")
+	if !e.exists(t, "d/b.txt") {
+		t.Error("directory with a file open for writing was deleted")
+	}
+	e.m.CloseWriter(ctx, e.id(t, "d/b.txt"), false)
+	e.create(t, d, "mine.txt", "x")
+	e.clearOps(t)
+	e.apply(t, "")
+	if !e.exists(t, "d/mine.txt") {
+		t.Error("directory with a never-uploaded file was deleted")
+	}
+}
+
+func TestApplyRemoteSkipsPathsWithQueuedOps(t *testing.T) {
+	e, _, _ := rsetup(t)
+	ctx := context.Background()
+	// A rename not yet sent: the remote still shows the old name.
+	if err := e.m.Rename(ctx, store.RootID, "a.txt", e.id(t, "d"), "moved.txt", false); err != nil {
+		t.Fatal(err)
+	}
+	e.apply(t, "", file("a.txt", 5, mt), dir("d"))
+	e.apply(t, "d", file("b.txt", 3, mt), dir("e"))
+	if e.exists(t, "a.txt") {
+		t.Error("the old name came back as a new stub")
+	}
+	if !e.exists(t, "d/moved.txt") {
+		t.Error("the new name was deleted")
+	}
+}
+
+func TestApplyRemoteStaleGeneration(t *testing.T) {
+	e, _, _ := rsetup(t)
+	ctx := context.Background()
+	gen := e.m.Gen()
+	id := e.create(t, store.RootID, "new.txt", "x")
+	// The upload finishes after the listing was taken (without new.txt).
+	op, _ := e.db.NextOp(ctx)
+	if err := e.m.UploadDone(ctx, op, 1, store.Version{Size: 1, MTime: mt}); err != nil {
+		t.Fatal(err)
+	}
+	err := e.m.ApplyRemote(ctx, store.RootID, []store.Entry{file("a.txt", 5, mt), dir("d")}, gen, time.Second)
+	if !errors.Is(err, ErrStale) {
+		t.Fatalf("err = %v", err)
+	}
+	if n, err := e.db.Get(ctx, id); err != nil || !n.OnRemote {
+		t.Errorf("uploaded file lost to a stale listing: %+v, %v", n, err)
+	}
+	for _, op := range []func() error{
+		func() error { return e.m.MkdirDone(ctx, &store.Op{}) },
+		func() error { return e.m.OpDone(ctx, &store.Op{}) },
+	} {
+		g := e.m.Gen()
+		op()
+		if e.m.Gen() == g {
+			t.Error("outbox completion didn't bump the generation")
+		}
+	}
+}
+
+func TestApplyRemoteKindChange(t *testing.T) {
+	e, _, _ := rsetup(t)
+	e.hydrate(t, "a.txt", "hello")
+	e.apply(t, "", dir("a.txt"), dir("d"))
+	n := e.node(t, "a.txt")
+	if !n.IsDir() {
+		t.Fatalf("a.txt is still a %s", n.Kind)
+	}
+	if st, err := e.back.Stat("a.txt"); err != nil || !backing.IsDir(st) {
+		t.Error("local entry not replaced by a directory")
+	}
+	if got := e.trash(t); len(got) != 1 || got[0] != "a.txt" {
+		t.Errorf("old content not trashed: %v", got)
+	}
+}
+
+// Status changes are reported once per transition: downloaded, changed,
+// uploaded.
+func TestStatusChanges(t *testing.T) {
+	e, changes, _ := rsetup(t)
+	ctx := context.Background()
+	e.hydrate(t, "a.txt", "hello")
+	id := e.id(t, "a.txt")
+	e.m.MarkDirty(ctx, id)
+	e.m.MarkDirty(ctx, id) // already dirty: no change
+	e.m.Written(ctx, id, 0)
+	op, _ := e.db.NextOp(ctx)
+	e.m.UploadDone(ctx, op, e.node(t, "a.txt").LocalSeq, store.Version{Size: 5, MTime: mt})
+	if got := paths(*changes); got != "a.txt a.txt a.txt" {
+		t.Errorf("changes %q", got)
+	}
+}

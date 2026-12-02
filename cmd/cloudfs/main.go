@@ -15,12 +15,16 @@ import (
 
 	"github.com/PaulTrampert/cloud-fs/internal/config"
 	"github.com/PaulTrampert/cloud-fs/internal/daemon"
+	"github.com/PaulTrampert/cloud-fs/internal/dbusapi"
 	"github.com/PaulTrampert/cloud-fs/internal/frontend/fuse"
 	"github.com/PaulTrampert/cloud-fs/internal/remote"
 )
 
 func main() {
 	if err := rootCmd().Execute(); err != nil {
+		if errors.Is(err, dbusapi.ErrNotRunning) {
+			fmt.Fprintln(os.Stderr, "Start it with: systemctl --user start cloudfsd@<profile>")
+		}
 		os.Exit(1)
 	}
 }
@@ -35,7 +39,8 @@ func rootCmd() *cobra.Command {
 	}
 	root.PersistentFlags().StringVar(&cfgPath, "config", defCfg, "cloud-fs config file")
 	root.PersistentFlags().StringVar(&rcloneCfg, "rclone-config", "", "rclone config file (default: rclone's own default)")
-	root.AddCommand(initCmd(&cfgPath, &rcloneCfg), statusCmd())
+	root.AddCommand(initCmd(&cfgPath, &rcloneCfg), statusCmd(), conflictsCmd(&cfgPath), resolveCmd(&cfgPath),
+		refreshCmd(&cfgPath), hydrateCmd(&cfgPath), infoCmd(&cfgPath))
 	return root
 }
 

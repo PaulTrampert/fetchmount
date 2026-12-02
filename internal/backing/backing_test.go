@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"testing"
 	"time"
 )
@@ -172,5 +173,40 @@ func TestTempFinishAndSnapshot(t *testing.T) {
 	names, _ := d.readDir(UploadDir)
 	if len(names) != 0 {
 		t.Errorf("snapshots left behind: %v", names)
+	}
+}
+
+func TestTrash(t *testing.T) {
+	root := t.TempDir()
+	d, err := Open(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	os.MkdirAll(filepath.Join(root, "dir", "sub"), 0o755)
+	os.WriteFile(filepath.Join(root, "dir", "sub", "f"), []byte("x"), 0o644)
+	os.WriteFile(filepath.Join(root, "g"), []byte("y"), 0o644)
+	old := time.Unix(1000, 0)
+	if err := d.Trash("dir", old); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Trash("g", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "dir")); !os.IsNotExist(err) {
+		t.Error("dir still in place")
+	}
+	if b, err := os.ReadFile(filepath.Join(root, TrashDir, "1000000000000-dir", "sub", "f")); err != nil || string(b) != "x" {
+		t.Errorf("trashed content: %q, %v", b, err)
+	}
+	if err := d.CleanTemp(); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.CleanTrash(time.Unix(2000, 0)); err != nil {
+		t.Fatal(err)
+	}
+	names, _ := d.readDir(TrashDir)
+	if len(names) != 1 || !strings.HasSuffix(names[0], "-g") {
+		t.Errorf("after cleaning: %v (want only the recent g)", names)
 	}
 }

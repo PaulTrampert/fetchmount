@@ -193,3 +193,19 @@ func TestWatchNetworkStops(t *testing.T) {
 		t.Error("WatchNetwork did not stop")
 	}
 }
+
+// After a long outage the probe backoff is long. A network change restarts
+// it, so if the first probe after the change comes too early (the network
+// isn't usable yet), the next ones still come quickly.
+func TestNetworkChangeRestartsBackoff(t *testing.T) {
+	p := &fakeProbe{mode: "fail"}
+	m := start(t, p, Options{MinBackoff: 20 * time.Millisecond, MaxBackoff: 3 * time.Second})
+	waitState(t, m, Offline, time.Second)
+	time.Sleep(1500 * time.Millisecond) // the backoff grows past a second
+	m.NetworkChanged()                  // probed at once: still failing
+	time.Sleep(150 * time.Millisecond)
+	p.set("ok")
+	if d := waitState(t, m, Online, 3*time.Second); d > 700*time.Millisecond {
+		t.Errorf("online %v after the network came back", d)
+	}
+}

@@ -50,6 +50,22 @@ func (m *Manager) enqueueUpload(tx *store.Tx, id int64, delay time.Duration) err
 	return tx.Enqueue(store.Op{Kind: store.OpUpload, NodeID: id, Path: p, NotBefore: time.Now().Add(delay)})
 }
 
+// expected returns the remote version a delete of n expects to find: the
+// one its local content came from, or for a stub the last one listed. If
+// the remote has something else, someone changed it and it isn't deleted
+// (PLAN.md §9).
+func expected(n *store.Node) *store.Version {
+	switch {
+	case !n.Base.IsZero():
+		v := n.Base
+		return &v
+	case !n.Remote.IsZero():
+		v := n.Remote
+		return &v
+	}
+	return nil
+}
+
 // child returns parent's child called name, with errors as errnos.
 func child(tx *store.Tx, parent int64, name string) (*store.Node, error) {
 	n, err := tx.Lookup(parent, name)
@@ -207,10 +223,14 @@ func (m *Manager) Unlink(ctx context.Context, parent int64, name string) error {
 				if err != nil {
 					return journal{}, err
 				}
-				if err := tx.Enqueue(store.Op{Kind: store.OpDelete, Path: p, NotBefore: time.Now().Add(m.wo.Debounce)}); err != nil {
+				if err := tx.Enqueue(store.Op{Kind: store.OpDelete, Path: p, NotBefore: time.Now().Add(m.wo.Debounce),
+					Expect: expected(n)}); err != nil {
 					return journal{}, err
 				}
 			}
+		}
+		if err := tx.ResolveConflictsOf(n.ID); err != nil {
+			return journal{}, err
 		}
 		if err := tx.Delete(n.ID); err != nil {
 			return journal{}, err
@@ -404,7 +424,8 @@ func (m *Manager) Rename(ctx context.Context, parent int64, name string, newPare
 				return journal{}, err
 			}
 			if srcSynced {
-				if err := tx.Enqueue(store.Op{Kind: store.OpDelete, Path: from, NotBefore: time.Now().Add(m.wo.Debounce)}); err != nil {
+				if err := tx.Enqueue(store.Op{Kind: store.OpDelete, Path: from, NotBefore: time.Now().Add(m.wo.Debounce),
+					Expect: expected(src)}); err != nil {
 					return journal{}, err
 				}
 			}
@@ -424,6 +445,9 @@ func (m *Manager) Rename(ctx context.Context, parent int64, name string, newPare
 			upload = true
 		}
 		if dst != nil {
+			if err := tx.ResolveConflictsOf(dst.ID); err != nil {
+				return journal{}, err
+			}
 			if err := tx.Delete(dst.ID); err != nil {
 				return journal{}, err
 			}
@@ -478,13 +502,23 @@ func (m *Manager) Changed(ctx context.Context, id int64) error {
 func (m *Manager) MarkDirty(ctx context.Context, id int64) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.db.Update(ctx, func(tx *store.Tx) error {
+	var became string
+	err := m.db.Update(ctx, func(tx *store.Tx) error {
 		n, err := tx.Get(id)
 		if err != nil || n.LocalOnly {
 			return err
 		}
+		if n.State != store.StateDirty {
+			if became, err = tx.LocalPath(id); err != nil {
+				return err
+			}
+		}
 		return tx.MarkDirty(id)
 	})
+	if err == nil && became != "" {
+		m.changed(Change{ID: id, Path: became})
+	}
+	return err
 }
 
 // Written records a content change (bumping local_seq, so an upload

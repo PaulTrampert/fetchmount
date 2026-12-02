@@ -25,6 +25,7 @@ import (
 
 	"github.com/PaulTrampert/cloud-fs/internal/conn"
 	nodemgr "github.com/PaulTrampert/cloud-fs/internal/node"
+	"github.com/PaulTrampert/cloud-fs/internal/status"
 	"github.com/PaulTrampert/cloud-fs/internal/store"
 )
 
@@ -35,13 +36,14 @@ const StatusXattr = "user.cloudfs.status"
 // monitor's state: online, degraded or offline.
 const ConnectivityXattr = "user.cloudfs.connectivity"
 
-// Status values reported through StatusXattr.
+// Status values reported through StatusXattr (see package status).
 const (
-	StatusCloudOnly = "cloud-only"     // stub
-	StatusLocal     = "local"          // hydrated, in sync
-	StatusPending   = "pending-upload" // changed locally, upload queued
-	StatusLocalOnly = "local-only"     // matches the ignore list; never synced
-	StatusDir       = "dir"
+	StatusCloudOnly = status.CloudOnly
+	StatusLocal     = status.Local
+	StatusPending   = status.Pending
+	StatusLocalOnly = status.LocalOnly
+	StatusConflict  = status.Conflict
+	StatusDir       = status.Dir
 )
 
 // Lister lists directories the first walk hasn't reached yet.
@@ -66,6 +68,9 @@ type Options struct {
 	Log  *slog.Logger
 	// ListWait bounds how long lookup/readdir wait for an unlisted directory.
 	ListWait time.Duration
+	// OnUnavailable, if set, is called when a read of a stub fails because
+	// the remote is offline (for a "not available offline" notification).
+	OnUnavailable func(id int64)
 	// FsName is shown as the mount source (e.g. "cloudfs:work").
 	FsName string
 	Debug  bool
@@ -77,6 +82,39 @@ type FS struct {
 	server *fuse.Server
 	uid    uint32
 	gid    uint32
+	inval  chan nodemgr.Change
+
+	done      chan struct{} // closed on unmount
+	stopInval sync.Once
+
+	// inodes maps node IDs to the kernel's live inodes, for invalidation:
+	// the kernel's node IDs are go-fuse's own, not ours.
+	imu    sync.Mutex
+	inodes map[int64]*fs.Inode
+}
+
+// track remembers in as node id's live inode, and returns it.
+func (f *FS) track(id int64, in *fs.Inode) *fs.Inode {
+	f.imu.Lock()
+	f.inodes[id] = in
+	f.imu.Unlock()
+	return in
+}
+
+func (f *FS) lookupInode(id int64) *fs.Inode {
+	f.imu.Lock()
+	defer f.imu.Unlock()
+	return f.inodes[id]
+}
+
+// OnForget implements fs.NodeOnForgetter: the kernel dropped the inode.
+func (n *node) OnForget() {
+	f := n.fsys
+	f.imu.Lock()
+	if in, ok := f.inodes[n.id]; ok && in == n.EmbeddedInode() {
+		delete(f.inodes, n.id)
+	}
+	f.imu.Unlock()
 }
 
 type node struct {
@@ -104,6 +142,7 @@ var (
 	_ fs.NodeRmdirer     = (*node)(nil)
 	_ fs.NodeRenamer     = (*node)(nil)
 	_ fs.NodeLinker      = (*node)(nil)
+	_ fs.NodeOnForgetter = (*node)(nil)
 )
 
 // Mount mounts the filesystem on dir. Call Unmount (or Wait) afterwards.
@@ -111,7 +150,7 @@ func Mount(dir string, o Options) (*FS, error) {
 	if o.ListWait == 0 {
 		o.ListWait = 10 * time.Second
 	}
-	f := &FS{opts: o, uid: uint32(os.Getuid()), gid: uint32(os.Getgid())}
+	f := &FS{opts: o, uid: uint32(os.Getuid()), gid: uint32(os.Getgid()), inodes: map[int64]*fs.Inode{}}
 	root := &node{fsys: f, id: store.RootID}
 	timeout := time.Second
 	srv, err := fs.Mount(dir, root, &fs.Options{
@@ -133,11 +172,62 @@ func Mount(dir string, o Options) (*FS, error) {
 		return nil, err
 	}
 	f.server = srv
+	f.track(store.RootID, root.EmbeddedInode())
+	f.inval = make(chan nodemgr.Change, 1024)
+	f.done = make(chan struct{})
+	go f.invalidator()
 	return f, nil
 }
 
+// Invalidate drops what the kernel caches about a node changed behind the
+// mount's back (a remote change, a conflict): its pages if its content was
+// replaced, and the directory entry if it came or went. It never blocks:
+// notifications are sent from another goroutine, since sending one from
+// inside a request for the same inode would deadlock.
+func (f *FS) Invalidate(c nodemgr.Change) {
+	if !c.Content && c.Name == "" {
+		return
+	}
+	select {
+	case f.inval <- c:
+	default:
+		// Too many at once: the kernel's 1 s attribute and entry timeouts
+		// catch up; only replaced content could be served stale.
+		f.opts.Log.Warn("dropping a cache invalidation", "path", c.Path)
+	}
+}
+
+func (f *FS) invalidator() {
+	for {
+		var c nodemgr.Change
+		select {
+		case c = <-f.inval:
+		case <-f.done:
+			return
+		}
+		// Inodes the kernel doesn't have (never looked up, or forgotten)
+		// have nothing cached.
+		if c.Content && c.ID != 0 {
+			if in := f.lookupInode(c.ID); in != nil {
+				in.NotifyContent(0, 0) // a size of 0: to the end
+			}
+		}
+		if c.Name != "" {
+			if in := f.lookupInode(c.Parent); in != nil {
+				in.NotifyEntry(c.Name)
+			}
+		}
+	}
+}
+
 // Unmount unmounts the filesystem.
-func (f *FS) Unmount() error { return f.server.Unmount() }
+func (f *FS) Unmount() error {
+	err := f.server.Unmount()
+	if err == nil {
+		f.stopInval.Do(func() { close(f.done) })
+	}
+	return err
+}
 
 // Wait blocks until the filesystem is unmounted.
 func (f *FS) Wait() { f.server.Wait() }
@@ -238,7 +328,7 @@ func (n *node) Lookup(ctx context.Context, name string, out *fuse.EntryOut) (*fs
 		return nil, errno(err)
 	}
 	n.fsys.fillAttr(ctx, child, &out.Attr)
-	return n.NewInode(ctx, &node{fsys: n.fsys, id: child.ID}, n.fsys.stable(child)), 0
+	return n.fsys.track(child.ID, n.NewInode(ctx, &node{fsys: n.fsys, id: child.ID}, n.fsys.stable(child))), 0
 }
 
 // Getattr implements fs.NodeGetattrer.
@@ -327,6 +417,9 @@ func (n *node) fileLocked(ctx context.Context, h *handle) (*os.File, syscall.Err
 		if !errors.Is(err, context.Canceled) {
 			n.fsys.opts.Log.Warn("read of stub failed", "node", n.id, "err", err)
 			h.err = errno(err)
+		}
+		if errors.Is(err, conn.ErrOffline) && n.fsys.opts.OnUnavailable != nil {
+			n.fsys.opts.OnUnavailable(n.id)
 		}
 		return nil, errno(err)
 	}
@@ -496,7 +589,7 @@ func (n *node) Setattr(ctx context.Context, fh fs.FileHandle, in *fuse.SetAttrIn
 // newChild returns the inode for a node just created in n.
 func (n *node) newChild(ctx context.Context, c *store.Node, out *fuse.EntryOut) *fs.Inode {
 	n.fsys.fillAttr(ctx, c, &out.Attr)
-	return n.NewInode(ctx, &node{fsys: n.fsys, id: c.ID}, n.fsys.stable(c))
+	return n.fsys.track(c.ID, n.NewInode(ctx, &node{fsys: n.fsys, id: c.ID}, n.fsys.stable(c)))
 }
 
 // Create implements fs.NodeCreater.
@@ -546,19 +639,12 @@ func (n *node) Link(ctx context.Context, target fs.InodeEmbedder, name string, o
 	return nil, syscall.EPERM
 }
 
-func status(n *store.Node) string {
-	switch {
-	case n.IsDir():
-		return StatusDir
-	case n.State == store.StateStub:
-		return StatusCloudOnly
-	case n.LocalOnly:
-		return StatusLocalOnly
-	case n.State == store.StateDirty:
-		return StatusPending
-	default:
-		return StatusLocal
+func (f *FS) status(ctx context.Context, n *store.Node) string {
+	in := false
+	if !n.IsDir() {
+		in, _ = f.opts.DB.InConflict(ctx, n.ID)
 	}
+	return status.Of(n, in)
 }
 
 // Getxattr implements fs.NodeGetxattrer.
@@ -570,7 +656,7 @@ func (n *node) Getxattr(ctx context.Context, attr string, dest []byte) (uint32, 
 		if e != 0 {
 			return 0, e
 		}
-		v = status(sn)
+		v = n.fsys.status(ctx, sn)
 	case attr == ConnectivityXattr && n.id == store.RootID && n.fsys.opts.Conn != nil:
 		v = n.fsys.opts.Conn.State().String()
 	default:

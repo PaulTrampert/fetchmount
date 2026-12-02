@@ -21,6 +21,16 @@ type Snapshot struct {
 	Size  int64
 	MTime time.Time
 	Hash  string // "type:hex", or "" if ht was hash.None
+	// OnRemote and Expect are the node's, when the copy was taken: whether
+	// the remote has (had) the file, and the version the local content
+	// was based on (nil if unknown). The remote should still have Expect.
+	OnRemote bool
+	Expect   *store.Version
+}
+
+// Version returns the snapshot's content version.
+func (s *Snapshot) Version() store.Version {
+	return store.Version{Hash: s.Hash, Size: s.Size, MTime: s.MTime}
 }
 
 // ErrNothingToUpload is returned by Snapshot for a node whose content isn't
@@ -66,7 +76,7 @@ func (m *Manager) Snapshot(ctx context.Context, id int64, ht hash.Type) (*Snapsh
 		f.Close()
 		return nil, err
 	}
-	s := &Snapshot{File: f, Seq: n.LocalSeq, Size: fi.Size()}
+	s := &Snapshot{File: f, Seq: n.LocalSeq, Size: fi.Size(), OnRemote: n.OnRemote, Expect: expected(n)}
 	if st, err := m.back.Stat(rel); err == nil {
 		s.MTime = time.Unix(0, st.Mtim.Nano())
 	}
@@ -87,6 +97,7 @@ func (m *Manager) Snapshot(ctx context.Context, id int64, ht hash.Type) (*Snapsh
 func (m *Manager) UploadDone(ctx context.Context, op *store.Op, seq int64, v store.Version) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.gen++
 	clean := m.writers[op.NodeID] == 0
 	var sig string
 	if clean {
@@ -96,22 +107,31 @@ func (m *Manager) UploadDone(ctx context.Context, op *store.Op, seq int64, v sto
 			}
 		}
 	}
-	return m.db.Update(ctx, func(tx *store.Tx) error {
+	var became bool
+	err := m.db.Update(ctx, func(tx *store.Tx) error {
 		if err := tx.FinishOp(op.ID); err != nil {
 			return err
 		}
-		_, err := tx.MarkUploaded(op.NodeID, seq, v, sig, clean)
+		var err error
+		became, err = tx.MarkUploaded(op.NodeID, seq, v, sig, clean)
 		if errors.Is(err, store.ErrNotFound) {
 			return nil // deleted meanwhile
 		}
 		return err
 	})
+	if err == nil && became {
+		if rel, err := m.db.LocalPath(ctx, op.NodeID); err == nil {
+			m.changed(Change{ID: op.NodeID, Path: rel})
+		}
+	}
+	return err
 }
 
 // MkdirDone records a finished mkdir op.
 func (m *Manager) MkdirDone(ctx context.Context, op *store.Op) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.gen++
 	return m.db.Update(ctx, func(tx *store.Tx) error {
 		if err := tx.FinishOp(op.ID); err != nil {
 			return err

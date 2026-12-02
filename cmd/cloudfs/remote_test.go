@@ -1,0 +1,172 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/PaulTrampert/cloud-fs/internal/dbusapi"
+	"github.com/PaulTrampert/cloud-fs/internal/dbustest"
+	"github.com/PaulTrampert/cloud-fs/internal/store"
+)
+
+// fakeDaemon answers the D-Bus API like a daemon would.
+type fakeDaemon struct {
+	mu        sync.Mutex
+	conflicts []*store.Conflict
+	resolved  string
+	hydrated  []string
+	refreshed bool
+}
+
+func (f *fakeDaemon) Status(ctx context.Context, rel string) (string, bool, error) {
+	return "", false, store.ErrNotFound
+}
+func (f *fakeDaemon) Hydrate(ctx context.Context, rel string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.hydrated = append(f.hydrated, rel)
+	return nil
+}
+func (f *fakeDaemon) Conflicts(ctx context.Context) ([]*store.Conflict, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.conflicts, nil
+}
+func (f *fakeDaemon) Resolve(ctx context.Context, id int64, keep string) error {
+	if keep == "mine" {
+		return errors.New(`can't keep "mine"`)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.resolved = keep
+	return nil
+}
+func (f *fakeDaemon) Refresh(ctx context.Context) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.refreshed = true
+	return nil
+}
+
+// get reads fields under the lock.
+func (f *fakeDaemon) get() (resolved string, hydrated []string, refreshed bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.resolved, append([]string{}, f.hydrated...), f.refreshed
+}
+func (f *fakeDaemon) Info(ctx context.Context) (map[string]any, error) {
+	return map[string]any{"remote": "srv:data", "pending_ops": int64(2)}, nil
+}
+
+// cli sets up a config with profile "work" at a temporary directory, a
+// private session bus with d serving it, and returns a function running
+// cloudfs with arguments (in the profile's directory).
+func cli(t *testing.T, d *fakeDaemon) (func(args ...string) (string, error), string) {
+	t.Helper()
+	addr := dbustest.Bus(t)
+	t.Setenv("DBUS_SESSION_BUS_ADDRESS", addr)
+	dir := t.TempDir()
+	local := filepath.Join(dir, "Work")
+	os.MkdirAll(filepath.Join(local, "docs"), 0o755)
+	cfg := filepath.Join(dir, "config.toml")
+	os.WriteFile(cfg, []byte("[profiles.work]\nlocal = \""+local+"\"\nremote = \"srv:data\"\n"), 0o600)
+	if d != nil {
+		if _, err := dbusapi.Serve(dbustest.Conn(t, addr), "work", local, d); err != nil {
+			t.Fatal(err)
+		}
+	}
+	wd, _ := os.Getwd()
+	os.Chdir(local)
+	t.Cleanup(func() { os.Chdir(wd) })
+	return func(args ...string) (string, error) {
+		root := rootCmd()
+		var out bytes.Buffer
+		root.SetOut(&out)
+		root.SetErr(&out)
+		root.SetArgs(append([]string{"--config", cfg}, args...))
+		err := root.Execute()
+		return out.String(), err
+	}, local
+}
+
+func TestConflictsAndResolve(t *testing.T) {
+	d := &fakeDaemon{}
+	run, local := cli(t, d)
+	out, err := run("conflicts")
+	if err != nil || !strings.Contains(out, "No conflicts.") {
+		t.Errorf("no conflicts: %q, %v", out, err)
+	}
+	d.mu.Lock()
+	d.conflicts = []*store.Conflict{
+		{ID: 1, Kind: store.ConflictBothChanged, Path: "docs/a.txt", CopyPath: "docs/a (conflict).txt", Created: time.Unix(1800000000, 0)},
+		{ID: 2, Kind: store.ConflictLocalDeleted, Path: "b.txt", Created: time.Unix(1800000000, 0)},
+	}
+	d.mu.Unlock()
+	out, err = run("conflicts", "docs")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"both-changed", filepath.Join(local, "docs/a.txt"), filepath.Join(local, "docs/a (conflict).txt"),
+		"local-deleted", "the remote's change was kept"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("conflicts output lacks %q:\n%s", want, out)
+		}
+	}
+	out, err = run("resolve", "docs/a (conflict).txt", "--keep", "local")
+	if r, _, _ := d.get(); err != nil || r != "local" || !strings.Contains(out, "Resolved") {
+		t.Errorf("resolve: %q, %v", out, err)
+	}
+	if _, err := run("resolve", "docs/a.txt", "--keep", "mine"); err == nil || !strings.Contains(err.Error(), "mine") {
+		t.Errorf("bad choice: %v", err)
+	}
+	if _, err := run("resolve", "docs/a.txt"); err == nil {
+		t.Error("resolve without --keep accepted")
+	}
+}
+
+func TestRefreshHydrateInfo(t *testing.T) {
+	d := &fakeDaemon{}
+	run, local := cli(t, d)
+	out, err := run("refresh", "work")
+	if _, _, refreshed := d.get(); err != nil || !refreshed || !strings.Contains(out, "up to date") {
+		t.Errorf("refresh: %q, %v", out, err)
+	}
+	_, err = run("hydrate", "docs", filepath.Join(local, "x.txt"))
+	if _, h, _ := d.get(); err != nil || strings.Join(h, ",") != "docs,x.txt" {
+		t.Errorf("hydrate: %v, %v", h, err)
+	}
+	out, err = run("info")
+	if err != nil || !strings.Contains(out, "pending ops:") || !strings.Contains(out, "srv:data") {
+		t.Errorf("info: %q, %v", out, err)
+	}
+	if _, err := run("info", "nope"); err == nil {
+		t.Error("unknown profile accepted")
+	}
+}
+
+func TestDaemonNotRunning(t *testing.T) {
+	run, _ := cli(t, nil)
+	_, err := run("conflicts")
+	if !errors.Is(err, dbusapi.ErrNotRunning) {
+		t.Errorf("err = %v", err)
+	}
+}
+
+func TestOutsideAnyProfile(t *testing.T) {
+	run, _ := cli(t, &fakeDaemon{})
+	if _, err := run("conflicts", "/tmp"); err == nil || !strings.Contains(err.Error(), "not in any") {
+		t.Errorf("err = %v", err)
+	}
+	// No path, outside the mount: the only profile is meant.
+	os.Chdir(t.TempDir())
+	if out, err := run("conflicts"); err != nil || !strings.Contains(out, "No conflicts.") {
+		t.Errorf("only profile: %q, %v", out, err)
+	}
+}

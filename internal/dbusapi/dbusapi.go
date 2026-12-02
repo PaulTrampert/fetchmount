@@ -1,0 +1,298 @@
+// Package dbusapi is the daemon's D-Bus API on the session bus (PLAN.md
+// §10.1), and a client for it. The CLI, and later the tray and file
+// manager plugins, use it.
+//
+// Each daemon serves one profile under its own bus name,
+// org.cloudfs.Daemon.<profile> (see BusName), at object path
+// /org/cloudfs/Daemon, interface org.cloudfs.Daemon:
+//
+//	GetStatus(as paths) → a{s(su)}   path → (status, flags)
+//	Hydrate(as paths)                download now (directories: everything below)
+//	ListConflicts() → a(xsssx)       id, kind, path, copy path, created (unix s)
+//	Resolve(s path, s keep)          keep: local | remote | both
+//	Refresh()                        list the remote now; returns when applied
+//	GetProfileInfo() → a{sv}
+//
+//	signal StatusChanged(as paths)   batched, at most 10 per second
+//	signal ConflictDetected(s path, s kind)
+//	signal ConnectivityChanged(s state)
+//
+// Paths are absolute paths inside the mount, or relative to it.
+// Methods are pending M3/M4 for pinning and freeing space.
+package dbusapi
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/godbus/dbus/v5"
+	"github.com/godbus/dbus/v5/introspect"
+
+	"github.com/PaulTrampert/cloud-fs/internal/store"
+)
+
+// Names on the bus.
+const (
+	BusPrefix = "org.cloudfs.Daemon"
+	Path      = dbus.ObjectPath("/org/cloudfs/Daemon")
+	Iface     = "org.cloudfs.Daemon"
+)
+
+// Flags in GetStatus results.
+const (
+	FlagConflict uint32 = 1 << iota // part of an unresolved conflict
+)
+
+// BusName returns the bus name of profile's daemon. Characters a bus name
+// can't contain, and a leading digit, are escaped as _XX (hex).
+func BusName(profile string) string {
+	var b strings.Builder
+	for i := 0; i < len(profile); i++ {
+		c := profile[i]
+		ok := c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' && i > 0
+		if ok {
+			b.WriteByte(c)
+		} else {
+			fmt.Fprintf(&b, "_%02x", c)
+		}
+	}
+	return BusPrefix + "." + b.String()
+}
+
+// Backend is what the service needs from the daemon. Paths are relative
+// to the mount ("" is its root).
+type Backend interface {
+	// Status returns a node's status (package status) and whether it is
+	// in conflict. store.ErrNotFound if there's no such node.
+	Status(ctx context.Context, rel string) (string, bool, error)
+	// Hydrate downloads a file, or every file below a directory.
+	Hydrate(ctx context.Context, rel string) error
+	// Conflicts returns the unresolved conflicts.
+	Conflicts(ctx context.Context) ([]*store.Conflict, error)
+	// Resolve settles a conflict by ID (node.Manager.Resolve).
+	Resolve(ctx context.Context, id int64, keep string) error
+	// Refresh lists the remote now and applies the changes.
+	Refresh(ctx context.Context) error
+	// Info describes the profile.
+	Info(ctx context.Context) (map[string]any, error)
+}
+
+// Service exports the API for one profile.
+type Service struct {
+	conn *dbus.Conn
+	b    Backend
+	root string
+
+	mu      sync.Mutex
+	pending map[string]bool
+	timer   *time.Timer
+}
+
+// Interval is the shortest time between two StatusChanged signals.
+var Interval = 100 * time.Millisecond
+
+// Serve exports the API on conn under profile's bus name. root is the
+// mount's absolute path.
+func Serve(conn *dbus.Conn, profile, root string, b Backend) (*Service, error) {
+	s := &Service{conn: conn, b: b, root: filepath.Clean(root), pending: map[string]bool{}}
+	if err := conn.Export(api{s}, Path, Iface); err != nil {
+		return nil, err
+	}
+	node := &introspect.Node{
+		Name: string(Path),
+		Interfaces: []introspect.Interface{
+			introspect.IntrospectData,
+			{Name: Iface, Methods: introspect.Methods(api{s}), Signals: []introspect.Signal{
+				{Name: "StatusChanged", Args: []introspect.Arg{{Name: "paths", Type: "as"}}},
+				{Name: "ConflictDetected", Args: []introspect.Arg{{Name: "path", Type: "s"}, {Name: "kind", Type: "s"}}},
+				{Name: "ConnectivityChanged", Args: []introspect.Arg{{Name: "state", Type: "s"}}},
+			}},
+		},
+	}
+	if err := conn.Export(introspect.NewIntrospectable(node), Path, "org.freedesktop.DBus.Introspectable"); err != nil {
+		return nil, err
+	}
+	reply, err := conn.RequestName(BusName(profile), dbus.NameFlagDoNotQueue)
+	if err != nil {
+		return nil, err
+	}
+	if reply != dbus.RequestNameReplyPrimaryOwner {
+		return nil, fmt.Errorf("dbusapi: %s is taken: is another daemon running profile %q?", BusName(profile), profile)
+	}
+	return s, nil
+}
+
+// abs turns a path relative to the mount into an absolute one.
+func (s *Service) abs(rel string) string { return filepath.Join(s.root, rel) }
+
+// rel turns a path from a caller into one relative to the mount.
+func (s *Service) rel(p string) (string, error) {
+	if !filepath.IsAbs(p) {
+		p = filepath.Join(s.root, p)
+	}
+	r, err := filepath.Rel(s.root, filepath.Clean(p))
+	if err != nil || r == ".." || strings.HasPrefix(r, "../") {
+		return "", fmt.Errorf("%s is not in %s", p, s.root)
+	}
+	if r == "." {
+		r = ""
+	}
+	return r, nil
+}
+
+// StatusChanged reports that rel's status may have changed. Signals are
+// batched: at most one per Interval.
+func (s *Service) StatusChanged(rel string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.pending[s.abs(rel)] = true
+	if s.timer == nil {
+		s.timer = time.AfterFunc(Interval, s.flush)
+	}
+}
+
+func (s *Service) flush() {
+	s.mu.Lock()
+	paths := make([]string, 0, len(s.pending))
+	for p := range s.pending {
+		paths = append(paths, p)
+	}
+	s.pending = map[string]bool{}
+	s.timer = nil
+	s.mu.Unlock()
+	if len(paths) > 0 {
+		s.conn.Emit(Path, Iface+".StatusChanged", paths)
+	}
+}
+
+// ConflictDetected emits the ConflictDetected signal.
+func (s *Service) ConflictDetected(c *store.Conflict) {
+	s.conn.Emit(Path, Iface+".ConflictDetected", s.abs(c.Path), string(c.Kind))
+}
+
+// ConnectivityChanged emits the ConnectivityChanged signal.
+func (s *Service) ConnectivityChanged(state string) {
+	s.conn.Emit(Path, Iface+".ConnectivityChanged", state)
+}
+
+// api holds the exported methods (only).
+type api struct{ s *Service }
+
+// StatusEntry is one GetStatus result.
+type StatusEntry struct {
+	Status string
+	Flags  uint32
+}
+
+func dbusErr(err error) *dbus.Error {
+	if err == nil {
+		return nil
+	}
+	name := Iface + ".Error.Failed"
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		name = Iface + ".Error.NotFound"
+	case errors.Is(err, context.DeadlineExceeded):
+		name = Iface + ".Error.Timeout"
+	}
+	return dbus.NewError(name, []any{err.Error()})
+}
+
+func (a api) GetStatus(paths []string) (map[string]StatusEntry, *dbus.Error) {
+	ctx := context.Background()
+	out := make(map[string]StatusEntry, len(paths))
+	for _, p := range paths {
+		rel, err := a.s.rel(p)
+		if err != nil {
+			continue
+		}
+		st, conflict, err := a.s.b.Status(ctx, rel)
+		if errors.Is(err, store.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return nil, dbusErr(err)
+		}
+		var f uint32
+		if conflict {
+			f |= FlagConflict
+		}
+		out[p] = StatusEntry{st, f}
+	}
+	return out, nil
+}
+
+func (a api) Hydrate(paths []string) *dbus.Error {
+	for _, p := range paths {
+		rel, err := a.s.rel(p)
+		if err != nil {
+			return dbusErr(err)
+		}
+		if err := a.s.b.Hydrate(context.Background(), rel); err != nil {
+			return dbusErr(fmt.Errorf("%s: %w", p, err))
+		}
+	}
+	return nil
+}
+
+// ConflictEntry is one ListConflicts result.
+type ConflictEntry struct {
+	ID       int64
+	Kind     string
+	Path     string
+	CopyPath string
+	Created  int64
+}
+
+func (a api) ListConflicts() ([]ConflictEntry, *dbus.Error) {
+	cs, err := a.s.b.Conflicts(context.Background())
+	if err != nil {
+		return nil, dbusErr(err)
+	}
+	out := make([]ConflictEntry, 0, len(cs))
+	for _, c := range cs {
+		e := ConflictEntry{ID: c.ID, Kind: string(c.Kind), Path: a.s.abs(c.Path), Created: c.Created.Unix()}
+		if c.CopyPath != "" {
+			e.CopyPath = a.s.abs(c.CopyPath)
+		}
+		out = append(out, e)
+	}
+	return out, nil
+}
+
+func (a api) Resolve(p, keep string) *dbus.Error {
+	ctx := context.Background()
+	rel, err := a.s.rel(p)
+	if err != nil {
+		return dbusErr(err)
+	}
+	cs, err := a.s.b.Conflicts(ctx)
+	if err != nil {
+		return dbusErr(err)
+	}
+	for _, c := range cs {
+		if c.Path == rel || (c.CopyPath != "" && c.CopyPath == rel) {
+			return dbusErr(a.s.b.Resolve(ctx, c.ID, keep))
+		}
+	}
+	return dbusErr(fmt.Errorf("%w: no unresolved conflict for %s", store.ErrNotFound, p))
+}
+
+func (a api) Refresh() *dbus.Error { return dbusErr(a.s.b.Refresh(context.Background())) }
+
+func (a api) GetProfileInfo() (map[string]dbus.Variant, *dbus.Error) {
+	info, err := a.s.b.Info(context.Background())
+	if err != nil {
+		return nil, dbusErr(err)
+	}
+	out := make(map[string]dbus.Variant, len(info))
+	for k, v := range info {
+		out[k] = dbus.MakeVariant(v)
+	}
+	return out, nil
+}

@@ -136,3 +136,54 @@ func TestStateDir(t *testing.T) {
 		t.Errorf("StateDir = %q, %v", d, err)
 	}
 }
+
+func TestFullReconcileInterval(t *testing.T) {
+	c, err := Parse([]byte(`
+[profiles.a]
+local = "/a"
+remote = "x:"
+[profiles.b]
+local = "/b"
+remote = "x:"
+full_reconcile_interval = "0"
+[profiles.c]
+local = "/c"
+remote = "x:"
+full_reconcile_interval = "6h"
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[string]time.Duration{"a": DefaultFullReconcile, "b": 0, "c": 6 * time.Hour} {
+		if got := c.Profiles[name].FullReconcileInterval.Duration; got != want {
+			t.Errorf("%s: %v, want %v", name, got, want)
+		}
+	}
+	if len(c.Unknown) != 0 {
+		t.Errorf("unknown keys %v", c.Unknown)
+	}
+}
+
+func TestProfileFor(t *testing.T) {
+	c, err := Parse([]byte(`
+[profiles.work]
+local = "/home/u/Work"
+remote = "x:"
+[profiles.nas]
+local = "/home/u/NAS"
+remote = "y:"
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for p, want := range map[string]string{"/home/u/Work": "work", "/home/u/Work/a/b.txt": "work", "/home/u/NAS/x": "nas"} {
+		if got, err := c.ProfileFor(p); err != nil || got.Name != want {
+			t.Errorf("ProfileFor(%s) = %v, %v", p, got, err)
+		}
+	}
+	for _, p := range []string{"/home/u", "/home/u/Workshop/x", "/tmp"} {
+		if got, err := c.ProfileFor(p); err == nil {
+			t.Errorf("ProfileFor(%s) = %s", p, got.Name)
+		}
+	}
+}

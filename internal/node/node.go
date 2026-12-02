@@ -46,8 +46,22 @@ type Manager struct {
 	// OnEnqueue, if set, is called after ops are added to the outbox (to
 	// wake the outbox worker). It must not block.
 	OnEnqueue func()
+	// OnChange, if set, is told about changes to the local tree that
+	// weren't made through the mount (remote changes, conflicts) and
+	// about status changes. It is called with the manager's lock held, so
+	// it must not block or call back into the manager.
+	OnChange func(Change)
+	// OnStale, if set, is called (under the same rules) for a downloaded
+	// file whose remote version changed: it needs downloading again.
+	OnStale func(id int64)
+	// OnConflict, if set, is told about every new conflict (same rules).
+	OnConflict func(*store.Conflict)
+	// Host names this machine in conflict copies' names.
+	Host string
 
 	mu sync.Mutex
+	// gen is the outbox generation (see Gen).
+	gen uint64
 	// writers counts open handles that may write, per node. A file isn't
 	// marked clean after an upload while one is open.
 	writers map[int64]int
@@ -58,8 +72,9 @@ type Manager struct {
 
 // New returns a manager.
 func New(db *store.DB, back *backing.Dir, log *slog.Logger) *Manager {
+	host, _ := os.Hostname()
 	return &Manager{db: db, back: back, log: log, writers: map[int64]int{}, queued: map[int64]time.Time{},
-		wo: WriteOptions{Debounce: 3 * time.Second, MaxDirtyAge: time.Minute}}
+		wo: WriteOptions{Debounce: 3 * time.Second, MaxDirtyAge: time.Minute}, Host: host}
 }
 
 // DB returns the metadata DB.
@@ -392,13 +407,13 @@ func (m *Manager) CommitHydration(ctx context.Context, id int64, f *os.File, tmp
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	keep := false
+	var rel string
 	err = m.apply(ctx, func(tx *store.Tx) (journal, error) {
 		n, err := tx.Get(id)
 		if err != nil || n.State != store.StateStub {
 			return journal{}, err
 		}
-		rel, err := tx.LocalPath(id)
-		if err != nil {
+		if rel, err = tx.LocalPath(id); err != nil {
 			return journal{}, err
 		}
 		if err := tx.MarkHydrated(id, v, sig); err != nil {
@@ -409,6 +424,56 @@ func (m *Manager) CommitHydration(ctx context.Context, id int64, f *os.File, tmp
 	})
 	if !keep {
 		m.back.Discard(f, tmp)
+	} else if err == nil {
+		m.changed(Change{ID: id, Path: rel})
+	}
+	return err
+}
+
+// CommitRefresh puts a newly downloaded version of downloaded file id (a
+// temporary file from CreateTemp, still open) in its place, and records it
+// as clean with base version v. The swap is atomic: a process that has the
+// file open keeps reading the old content until it closes it. If the file
+// changed locally since local_seq seq, or is open for writing (a write
+// through the old descriptor would be lost), the download is discarded;
+// the next poll asks again, or the outbox finds the conflict.
+func (m *Manager) CommitRefresh(ctx context.Context, id int64, f *os.File, tmp string, v store.Version, seq int64) error {
+	n, err := m.db.Get(ctx, id)
+	if err != nil {
+		m.back.Discard(f, tmp)
+		return err
+	}
+	sig, err := backing.Finish(f, n.Mode, v.MTime)
+	if err != nil {
+		m.back.Discard(f, tmp)
+		return err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var rel string
+	err = m.apply(ctx, func(tx *store.Tx) (journal, error) {
+		n, err := tx.Get(id)
+		if err != nil || n.State != store.StateClean || n.LocalSeq != seq || n.LocalOnly || m.writers[id] > 0 {
+			return journal{}, err
+		}
+		if rel, err = tx.LocalPath(id); err != nil {
+			return journal{}, err
+		}
+		if err := tx.MarkHydrated(id, v, sig); err != nil {
+			return journal{}, err
+		}
+		return journal{Op: "rename", From: tmp, To: rel}, nil
+	})
+	if rel == "" {
+		m.back.Discard(f, tmp)
+		if err == nil {
+			m.log.Info("not swapping in the new remote version: the file is in use or changed", "node", id)
+		}
+		return err
+	}
+	if err == nil {
+		m.log.Info("updated from the remote", "path", rel)
+		m.changed(Change{ID: id, Path: rel, Content: true})
 	}
 	return err
 }

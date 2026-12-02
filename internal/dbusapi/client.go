@@ -1,0 +1,81 @@
+package dbusapi
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/godbus/dbus/v5"
+)
+
+// ErrNotRunning is returned when no daemon serves the profile.
+var ErrNotRunning = errors.New("the profile's daemon is not running")
+
+// Client calls one profile's daemon.
+type Client struct {
+	obj     dbus.BusObject
+	profile string
+}
+
+// NewClient returns a client for profile's daemon on conn.
+func NewClient(conn *dbus.Conn, profile string) *Client {
+	return &Client{obj: conn.Object(BusName(profile), Path), profile: profile}
+}
+
+func (c *Client) call(ctx context.Context, method string, args ...any) *dbus.Call {
+	call := c.obj.CallWithContext(ctx, Iface+"."+method, 0, args...)
+	var de dbus.Error
+	if errors.As(call.Err, &de) && de.Name == "org.freedesktop.DBus.Error.ServiceUnknown" {
+		call.Err = fmt.Errorf("%w (profile %q)", ErrNotRunning, c.profile)
+	} else if errors.As(call.Err, &de) && len(de.Body) > 0 {
+		call.Err = fmt.Errorf("%v", de.Body[0])
+	}
+	return call
+}
+
+// Status returns the status of each path the daemon knows.
+func (c *Client) Status(ctx context.Context, paths []string) (map[string]StatusEntry, error) {
+	var out map[string]StatusEntry
+	err := c.call(ctx, "GetStatus", paths).Store(&out)
+	return out, err
+}
+
+// Hydrate downloads paths now.
+func (c *Client) Hydrate(ctx context.Context, paths []string) error {
+	return c.call(ctx, "Hydrate", paths).Err
+}
+
+// Conflicts lists the unresolved conflicts.
+func (c *Client) Conflicts(ctx context.Context) ([]ConflictEntry, error) {
+	var out []ConflictEntry
+	err := c.call(ctx, "ListConflicts").Store(&out)
+	return out, err
+}
+
+// Resolve settles the conflict involving path.
+func (c *Client) Resolve(ctx context.Context, path, keep string) error {
+	return c.call(ctx, "Resolve", path, keep).Err
+}
+
+// Refresh lists the remote now and waits for the changes to be applied.
+func (c *Client) Refresh(ctx context.Context) error {
+	return c.call(ctx, "Refresh").Err
+}
+
+// Info describes the profile.
+func (c *Client) Info(ctx context.Context) (map[string]any, error) {
+	var raw map[string]dbus.Variant
+	if err := c.call(ctx, "GetProfileInfo").Store(&raw); err != nil {
+		return nil, err
+	}
+	out := make(map[string]any, len(raw))
+	for k, v := range raw {
+		out[k] = v.Value()
+	}
+	return out, nil
+}
+
+// DefaultTimeout is a sensible bound for a CLI call that may download or
+// list a lot.
+const DefaultTimeout = 10 * time.Minute

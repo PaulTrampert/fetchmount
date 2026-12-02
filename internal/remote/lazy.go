@@ -32,7 +32,10 @@ type Lazy struct {
 // ConnectTimeout bounds one connection attempt.
 var ConnectTimeout = time.Minute
 
-var _ Remote = (*Lazy)(nil)
+var (
+	_ Remote   = (*Lazy)(nil)
+	_ Notifier = (*Lazy)(nil)
+)
 
 // NewLazy returns a lazily connecting rclone remote.
 func NewLazy(spec string) *Lazy {
@@ -163,6 +166,42 @@ func (l *Lazy) List(ctx context.Context, dir string) ([]store.Entry, error) {
 		return nil, err
 	}
 	return r.List(ctx, dir)
+}
+
+// Stat implements Remote.
+func (l *Lazy) Stat(ctx context.Context, p string) (store.Entry, error) {
+	r, err := l.get(ctx)
+	if err != nil {
+		return store.Entry{}, err
+	}
+	return r.Stat(ctx, p)
+}
+
+// Precision implements Remote. Until connected it guesses one second, the
+// coarsest precision of the supported backends.
+func (l *Lazy) Precision() time.Duration {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.r == nil {
+		return time.Second
+	}
+	return l.r.Precision()
+}
+
+// ChangeNotify implements Notifier, connecting first. Notifications keep
+// coming from the connection made now, even after Reset: backends with
+// change notifications use HTTP, whose connections don't get stuck the
+// way an SSH session does.
+func (l *Lazy) ChangeNotify(ctx context.Context, notify func(p string, dir bool), interval time.Duration) (bool, error) {
+	r, err := l.get(ctx)
+	if err != nil {
+		return false, err
+	}
+	n, ok := r.(Notifier)
+	if !ok {
+		return false, nil
+	}
+	return n.ChangeNotify(ctx, notify, interval)
 }
 
 // Open implements Remote.

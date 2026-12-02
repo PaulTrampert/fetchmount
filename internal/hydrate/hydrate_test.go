@@ -474,3 +474,122 @@ func TestHangKicksProbe(t *testing.T) {
 		t.Errorf("hung read took %v", d)
 	}
 }
+
+// refreshed changes a.txt on the remote and records it, as a poll would.
+func (e *env) remoteChange(t *testing.T, content string) {
+	t.Helper()
+	ctx := context.Background()
+	e.r.SetFile("a.txt", content, time.Unix(1800000000, 0))
+	es, _ := e.r.List(ctx, "")
+	if err := e.m.ApplyRemote(ctx, store.RootID, es, e.m.Gen(), time.Second); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestRefresh(t *testing.T) {
+	e := setup(t, time.Second)
+	ctx := context.Background()
+	id := e.id(t, "a.txt")
+	if err := e.h.Ensure(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	var stale []int64
+	var changes []node.Change
+	e.m.OnStale = func(id int64) { stale = append(stale, id) }
+	e.m.OnChange = func(c node.Change) { changes = append(changes, c) }
+	e.remoteChange(t, "new remote content")
+	if len(stale) != 1 {
+		t.Fatalf("stale = %v", stale)
+	}
+	// An open reader keeps the old content.
+	old, _ := e.m.OpenContent(ctx, id, os.O_RDONLY)
+	defer old.Close()
+
+	e.h.Refresh(id)
+	e.h.Wait()
+	if c, _ := e.content(id); c != "new remote content" {
+		t.Errorf("content after refresh %q", c)
+	}
+	n, _ := e.db.Get(ctx, id)
+	if n.State != store.StateClean || n.Base.Hash != remotetest.MD5("new remote content") || n.Size != 18 {
+		t.Errorf("node after refresh %+v", n)
+	}
+	if b, _ := io.ReadAll(old); string(b) != "hello world" {
+		t.Errorf("open reader saw %q", b)
+	}
+	if len(changes) != 1 || !changes[0].Content || changes[0].ID != id {
+		t.Errorf("changes %+v", changes)
+	}
+	e.noTemps(t)
+	// Now up to date: the next poll has nothing to do.
+	stale = nil
+	es, _ := e.r.List(ctx, "")
+	e.m.ApplyRemote(ctx, store.RootID, es, e.m.Gen(), time.Second)
+	if len(stale) != 0 {
+		t.Errorf("still stale after refresh")
+	}
+}
+
+func TestRefreshLosesToLocalChanges(t *testing.T) {
+	e := setup(t, time.Second)
+	ctx := context.Background()
+	id := e.id(t, "a.txt")
+	e.h.Ensure(ctx, id)
+	e.remoteChange(t, "remote edit")
+
+	// Open for writing: not swapped, or a write would be lost.
+	e.m.OpenWriter(id)
+	e.h.Refresh(id)
+	e.h.Wait()
+	if c, _ := e.content(id); c != "hello world" {
+		t.Errorf("swapped under a writer: %q", c)
+	}
+	// Written while the download ran: not swapped.
+	block := make(chan struct{})
+	e.r.SetFault(func(ctx context.Context, op, p string) error {
+		if op == remotetest.OpRead {
+			<-block
+		}
+		return nil
+	})
+	e.m.CloseWriter(ctx, id, false)
+	e.h.Refresh(id)
+	e.m.MarkDirty(ctx, id)
+	close(block)
+	e.h.Wait()
+	if c, _ := e.content(id); c != "hello world" {
+		t.Errorf("swapped over a local change: %q", c)
+	}
+	if n, _ := e.db.Get(ctx, id); n.State != store.StateDirty {
+		t.Errorf("state %s", n.State)
+	}
+	e.noTemps(t)
+}
+
+func TestRefreshSkipsWhileOffline(t *testing.T) {
+	e := setup(t, time.Second)
+	ctx := context.Background()
+	id := e.id(t, "a.txt")
+	e.h.Ensure(ctx, id)
+	e.remoteChange(t, "remote edit")
+	mon := conn.New(conn.Options{Probe: func(context.Context) error { return errors.New("down") }})
+	mctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	go mon.Run(mctx)
+	for !mon.Offline() {
+		time.Sleep(time.Millisecond)
+	}
+	e.h.Conn = mon
+	e.h.Refresh(id)
+	e.h.Wait()
+	if e.r.Calls(remotetest.OpOpen, "a.txt") != 1 {
+		t.Error("refresh tried the network while offline")
+	}
+	// A stub is simply downloaded.
+	e.h.Conn = nil
+	e.h.Refresh(e.id(t, "d/b.bin"))
+	e.h.Wait()
+	if !e.hasContent(t, e.id(t, "d/b.bin")) {
+		t.Error("stub not downloaded")
+	}
+}

@@ -76,6 +76,48 @@ func (t *Tx) Insert(n NewNode) (int64, error) {
 	return res.LastInsertId()
 }
 
+// PutEntry records remote entry e in directory dir: a new stub (or
+// unlisted directory), or fresh remote metadata for the node of the same
+// kind already there (its size and mtime too, if it is a stub).
+func (t *Tx) PutEntry(dir int64, e Entry) error {
+	_, err := t.tx.ExecContext(t.ctx, upsertEntry, entryArgs(dir, e)...)
+	return err
+}
+
+// MarkListed records that directory id's complete listing is in the DB.
+func (t *Tx) MarkListed(id int64) error {
+	return t.exec1(`UPDATE nodes SET listed = 1 WHERE id = ? AND kind = 'dir'`, id)
+}
+
+// Subtree returns every node below directory id (not id itself).
+func (t *Tx) Subtree(id int64) ([]*Node, error) { return subtree(t.ctx, t.tx, id) }
+
+// Subtree returns every node below directory id (not id itself).
+func (d *DB) Subtree(ctx context.Context, id int64) ([]*Node, error) { return subtree(ctx, d.db, id) }
+
+func subtree(ctx context.Context, q querier, id int64) ([]*Node, error) {
+	rows, err := q.QueryContext(ctx, `
+		WITH RECURSIVE down(id) AS (
+		  SELECT id FROM nodes WHERE parent_id = ?
+		  UNION ALL
+		  SELECT n.id FROM nodes n JOIN down ON n.parent_id = down.id
+		)
+		SELECT `+nodeCols+` FROM nodes WHERE id IN (SELECT id FROM down) ORDER BY id`, id)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []*Node
+	for rows.Next() {
+		n, err := scanNode(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, n)
+	}
+	return out, rows.Err()
+}
+
 // Delete removes a node (and, for a directory, everything below it).
 func (t *Tx) Delete(id int64) error {
 	return t.exec1(`DELETE FROM nodes WHERE id = ?`, id)
@@ -92,6 +134,17 @@ func (t *Tx) Move(id, parent int64, name string) error {
 func (t *Tx) MarkDirty(id int64) error {
 	return t.exec1(`UPDATE nodes SET state = 'dirty', local_seq = local_seq + 1, local_sig = NULL
 		WHERE id = ? AND kind = 'file'`, id)
+}
+
+// MakeStub turns file id back into a stub of remote version v, which
+// becomes its base: its content is now whatever the remote has.
+func (t *Tx) MakeStub(id int64, v Version) error {
+	return t.exec1(`UPDATE nodes SET state = 'stub', local_sig = NULL, size = ?, mtime = ?,
+		  base_hash = nullif(?, ''), base_etag = nullif(?, ''), base_size = ?, base_mtime = ?,
+		  remote_hash = nullif(?, ''), remote_etag = nullif(?, ''), remote_size = ?, remote_mtime = ?
+		WHERE id = ? AND kind = 'file'`,
+		v.Size, timeToDB(v.MTime), v.Hash, v.ETag, v.Size, timeToDB(v.MTime),
+		v.Hash, v.ETag, v.Size, timeToDB(v.MTime), id)
 }
 
 // SetLocalOnly changes whether a file is excluded from syncing. A

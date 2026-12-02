@@ -1,5 +1,5 @@
 #!/bin/bash
-# End-to-end scenario steps (M0 + M1), run inside the client VM as `vagrant`:
+# End-to-end scenario steps (M0, M1, M2), run inside the client VM as `vagrant`:
 #
 #   scenario.sh <phase>
 #
@@ -15,6 +15,8 @@ WORK=~/e2e-work
 HYDRATE_TIMEOUT=10
 PROBE_TIMEOUT=3
 UPLOAD_DELAY=1
+POLL_INTERVAL=5
+NOTES=$HOME/e2e-work/notifications.jsonl # what the stand-in notification server received
 SERVER_IP=${SERVER_IP:-192.168.77.10}
 IFACE=enp0s8 # the internal network shared with the server
 mkdir -p "$WORK"
@@ -36,6 +38,10 @@ elapsed() { awk -v a="$(now)" -v b="$1" 'BEGIN { printf "%.2f", a - b }'; }
 lt() { awk -v a="$1" -v b="$2" 'BEGIN { exit !(a < b) }'; }
 
 status_of() { cloudfs status "$MNT/$1" 2>/dev/null | awk '{print $1}'; }
+# For `eventually`: these re-read every time they're tried (a "$(...)" in
+# the arguments would be expanded once, before the first try).
+status_is() { [ "$(status_of "$1")" = "$2" ]; }   # status_is <relpath> <status>
+file_is() { [ "$(cat "$1" 2>/dev/null)" = "$2" ]; } # file_is <path> <content>
 connectivity() { getfattr -n user.cloudfs.connectivity --only-values "$MNT" 2>/dev/null; }
 sha_ok() { # sha_ok <relpath>: content matches the server manifest
   local want got
@@ -72,8 +78,8 @@ tree_matches() { # every manifest entry exists with the right type and size
       [ "$(stat -c %s "$MNT/$p" 2>/dev/null)" = "$s" ] || { echo "  wrong/missing file: $p"; bad=1; }
     fi
   done < "$WORK/manifest.tree"
-  # Work/ is where the write tests make changes; it isn't in the manifest.
-  [ "$(find "$MNT" -mindepth 1 -path "$MNT/Work" -prune -o -print | wc -l)" = "$(wc -l < "$WORK/manifest.tree")" ] ||
+  # Work/ and Shared/ are where the tests make changes; they aren't in the manifest.
+  [ "$(find "$MNT" -mindepth 1 \( -path "$MNT/Work" -o -path "$MNT/Shared" \) -prune -o -print | wc -l)" = "$(wc -l < "$WORK/manifest.tree")" ] ||
     { echo "  entry count differs"; bad=1; }
   [ "$bad" = 0 ]
 }
@@ -110,10 +116,11 @@ wait_conn() {
 
 # The server, as seen from the client (over SFTP's SSH, not the mount).
 remote() { ssh -q -i ~/.ssh/e2e_key -o BatchMode=yes -o ConnectTimeout=5 "remote@$SERVER_IP" "$@"; }
+# Paths are quoted for the remote shell (conflict copies have spaces).
 remote_is() { # remote_is <relpath> <content>
-  [ "$(remote cat "data/$1" 2>/dev/null)" = "$2" ]
+  [ "$(remote cat "$(printf %q "data/$1")" 2>/dev/null)" = "$2" ]
 }
-remote_gone() { ! remote test -e "data/$1"; }
+remote_gone() { ! remote test -e "$(printf %q "data/$1")"; }
 # eventually <seconds> <command...>: retry until it succeeds.
 eventually() {
   local t0=$(now) limit=$1; shift
@@ -176,8 +183,20 @@ setup)
 hydrate_timeout = "${HYDRATE_TIMEOUT}s"
 probe_timeout = "${PROBE_TIMEOUT}s"
 upload_delay = "${UPLOAD_DELAY}s"
+poll_interval = "${POLL_INTERVAL}s"
+EOF
+  # A stand-in desktop notification server on the session bus (the VM is
+  # headless), recording every notification.
+  rm -f "$NOTES"
+  mkdir -p ~/.config/systemd/user
+  cat > ~/.config/systemd/user/fakenotifyd.service <<EOF
+[Service]
+Type=dbus
+BusName=org.freedesktop.Notifications
+ExecStart=/opt/cloudfs/bin/fakenotifyd $NOTES
 EOF
   systemctl --user daemon-reload
+  check "notification server runs" systemctl --user restart fakenotifyd
   check "daemon starts (Type=notify)" systemctl --user start "$UNIT"
   check "mounted as fuse.cloudfs" mounted
   ;;
@@ -252,7 +271,7 @@ writes)
     eventually 30 sh -c "[ \"\$(sha256sum < '$W/upload.bin' | cut -d' ' -f1)\" = \"\$(ssh -q -i ~/.ssh/e2e_key remote@$SERVER_IP sha256sum data/Work/upload.bin | cut -d' ' -f1)\" ]"
   check "editor temporaries never reach the remote" \
     test -z "$(remote "find data -name '*.swp' -o -name '*~' -o -name 4913 -o -name '.goutputstream-*'")"
-  check "synced files show as local" eventually 10 test "$(status_of Work/vim-me.txt)" = local
+  check "synced files show as local" eventually 10 status_is Work/vim-me.txt local
   check "remote Work/ matches local Work/" eventually 10 work_trees_match
   ls -R "$MNT" > "$WORK/ls-R.online" # the baseline for the offline listing
   ;;
@@ -389,7 +408,7 @@ crash-upload)
   check "daemon killed during a download, and restarted" restart_after_kill
   check "the interrupted download works afterwards" sha_ok Media/big2.bin
   check "tree intact after the crashes" tree_matches
-  check "synced files show as local" eventually 10 test "$(status_of Work/crash-upload.bin)" = local
+  check "synced files show as local" eventually 10 status_is Work/crash-upload.bin local
   ;;
 
 final-tree)
@@ -397,6 +416,107 @@ final-tree)
   check "remote Work/ matches local Work/" eventually 30 work_trees_match
   diff <(work_tree "$MNT") <(remote_work_tree) | head -20
   check "nothing left pending" test -z "$(cd "$MNT" && find Work -type f -exec cloudfs status {} + | grep -v -e '^local ' -e '^cloud-only ')"
+  ;;
+
+remote-changes)
+  # Someone else changes the remote (here: straight over SSH on the server).
+  S=$MNT/Shared
+  check "a file is downloaded" test "$(cat "$S/changed.txt")" = "original changed"
+  cat "$S/deleted.txt" > /dev/null
+  remote 'cd data/Shared && printf "changed on the server, longer\n" > changed.txt &&
+    rm deleted.txt stub-gone.txt && mv renamed.txt renamed2.txt &&
+    printf "stub changed on the server\n" > stub-changed.txt &&
+    mkdir -p new/deep && printf "new on the server\n" > new/deep/new.txt'
+  t0=$(now)
+  check "a downloaded file shows the remote's change (poll every ${POLL_INTERVAL}s)" \
+    eventually $((POLL_INTERVAL * 3)) file_is "$S/changed.txt" "changed on the server, longer"
+  echo "  seen after $(elapsed "$t0")s"
+  check "and is still local" test "$(status_of Shared/changed.txt)" = local
+  check "its size follows" test "$(stat -c %s "$S/changed.txt")" = 30
+  check "a new remote tree appears, cloud-only" eventually 10 status_is Shared/new/deep/new.txt cloud-only
+  check "and reads right" test "$(cat "$S/new/deep/new.txt")" = "new on the server"
+  check "a downloaded file deleted on the remote goes" test ! -e "$S/deleted.txt"
+  check "a stub deleted on the remote goes" test ! -e "$S/stub-gone.txt"
+  check "a rename on the remote shows" sh -c "[ ! -e '$S/renamed.txt' ] && [ \"\$(cat '$S/renamed2.txt')\" = 'original renamed' ]"
+  check "a changed stub stays cloud-only with the new size" \
+    sh -c "[ \"\$(stat -c %s '$S/stub-changed.txt')\" = 27 ] && [ \"\$(cloudfs status '$S/stub-changed.txt' | cut -d' ' -f1)\" = cloud-only ]"
+  # cloudfs refresh: no waiting for the poll.
+  remote 'printf "right now\n" > data/Shared/instant.txt'
+  check "cloudfs refresh returns once changes are applied" cloudfs refresh "$PROFILE"
+  check "the change is there at once" test "$(cat "$S/instant.txt")" = "right now"
+  cloudfs info "$PROFILE" > "$WORK/info"
+  check "cloudfs info: polling, online, no conflicts" \
+    sh -c "grep -q 'watching: *poll' '$WORK/info' && grep -q 'connectivity: *online' '$WORK/info' && grep -q 'conflicts: *0' '$WORK/info'"
+  check "cloudfs hydrate downloads a directory" cloudfs hydrate "$S/new"
+  check "now local" test "$(status_of Shared/new/deep/new.txt)" = local
+  ;;
+
+conflict-prep)
+  # Before going offline: doc.txt and keep.txt are downloaded here.
+  check "doc.txt downloaded" test "$(cat "$MNT/Shared/doc.txt")" = "original doc"
+  check "keep.txt downloaded" test "$(cat "$MNT/Shared/keep.txt")" = "original keep"
+  ;;
+
+conflict-offline)
+  # Offline, change the files the other machine is about to change too.
+  S=$MNT/Shared
+  printf "client's edit\n" > "$S/doc.txt"
+  printf "client's keep\n" > "$S/keep.txt"
+  rm "$S/plan.txt"
+  check "offline edits are pending upload" test "$(status_of Shared/doc.txt)" = pending-upload
+  ;;
+
+conflict)
+  # Back online: the client's changes cross the other machine's (M2 exit
+  # criterion: a notification, and no data lost).
+  S=$MNT/Shared
+  check "monitor reports online" wait_conn online 15
+  cp_of() { compgen -G "$S/doc (conflict e2e-client *).txt" | head -1; }
+  has_copy() { [ -n "$(cp_of)" ]; }
+  check "the local version is kept as a conflict copy" eventually 30 has_copy
+  CP=$(cp_of)
+  echo "  copy: $CP"
+  check "the copy has the client's edit" test "$(cat "$CP")" = "client's edit"
+  check "doc.txt has the other machine's edit" eventually 15 file_is "$S/doc.txt" "peer's edit"
+  check "both versions are on the remote" eventually 30 remote_is "Shared/$(basename "$CP")" "client's edit"
+  check "doc.txt on the remote is the other machine's" remote_is Shared/doc.txt "peer's edit"
+  check "status: both are in conflict" \
+    sh -c "[ \"\$(cloudfs status '$S/doc.txt' | cut -d' ' -f1)\" = conflict ] && [ \"\$(cloudfs status '$CP' | cut -d' ' -f1)\" = conflict ]"
+  check "a change beats a delete on the remote: keep.txt uploaded again" \
+    eventually 30 remote_is Shared/keep.txt "client's keep"
+  check "a delete loses to a remote change: plan.txt is back" \
+    eventually 30 file_is "$S/plan.txt" "peer's plan"
+  check "and still on the remote" remote_is Shared/plan.txt "peer's plan"
+  check "a notification was raised for doc.txt" \
+    eventually 10 grep -q '"Summary":"Sync conflict: doc.txt"' "$NOTES"
+  check "with Keep mine / Keep theirs / Keep both" \
+    grep -q '"keep-local","Keep mine","keep-remote","Keep theirs","keep-both","Keep both"' "$NOTES"
+  cloudfs conflicts "$MNT" > "$WORK/conflicts" 2>&1
+  cat "$WORK/conflicts"
+  check "cloudfs conflicts lists all three" \
+    sh -c "grep -q both-changed '$WORK/conflicts' && grep -q remote-deleted '$WORK/conflicts' && grep -q local-deleted '$WORK/conflicts'"
+  ;;
+
+resolve)
+  S=$MNT/Shared
+  CP=$(compgen -G "$S/doc (conflict e2e-client *).txt" | head -1)
+  # "Keep mine", clicked in the notification.
+  id=$(python3 -c 'import json, sys
+for l in open(sys.argv[1]):
+    n = json.loads(l)
+    if n["Summary"] == "Sync conflict: doc.txt": print(n["ID"])' "$NOTES" | tail -1)
+  check "clicking Keep mine in the notification" busctl --user call org.freedesktop.Notifications \
+    /org/freedesktop/Notifications org.cloudfs.Test.Notifications Invoke us "$id" keep-local
+  check "puts the client's version in place" eventually 15 file_is "$S/doc.txt" "client's edit"
+  check "and removes the copy" test ! -e "$CP"
+  check "the remote has the client's version" eventually 30 remote_is Shared/doc.txt "client's edit"
+  check "and no copy" eventually 30 remote_gone "Shared/$(basename "$CP")"
+  check "doc.txt is no longer in conflict" eventually 10 status_is Shared/doc.txt local
+  check "cloudfs resolve --keep remote" cloudfs resolve "$S/plan.txt" --keep remote
+  check "cloudfs resolve --keep both" cloudfs resolve "$S/keep.txt" --keep both
+  check "no conflicts left" sh -c "cloudfs conflicts '$MNT' | grep -qx 'No conflicts.'"
+  check "plan.txt and keep.txt are as they were" \
+    sh -c "[ \"\$(cat '$S/plan.txt')\" = \"peer's plan\" ] && [ \"\$(cat '$S/keep.txt')\" = \"client's keep\" ]"
   ;;
 
 stop)

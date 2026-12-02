@@ -20,6 +20,7 @@ import (
 // Defaults for optional profile settings.
 const (
 	DefaultPollInterval   = 5 * time.Minute
+	DefaultFullReconcile  = 24 * time.Hour
 	DefaultHydrateTimeout = 30 * time.Second
 	DefaultProbeTimeout   = 10 * time.Second
 	DefaultUploadDelay    = 3 * time.Second
@@ -53,8 +54,11 @@ type Profile struct {
 	Local string `toml:"local"`
 	// Remote is an rclone remote spec, e.g. "onedrive:Documents".
 	Remote string `toml:"remote"`
-	// PollInterval is how often remotes without change notifications are polled (M2).
+	// PollInterval is how often remotes without change notifications are polled.
 	PollInterval Duration `toml:"poll_interval"`
+	// FullReconcileInterval is how often remotes with change notifications
+	// are listed in full anyway, to catch missed notifications ("0": never).
+	FullReconcileInterval Duration `toml:"full_reconcile_interval"`
 	// HydrateTimeout aborts a download that makes no progress for this long.
 	HydrateTimeout Duration `toml:"hydrate_timeout"`
 	// ProbeTimeout is how long the connectivity monitor waits for the remote
@@ -128,6 +132,9 @@ func Parse(data []byte) (*Config, error) {
 			return nil, fmt.Errorf("config: profile %q is empty", name)
 		}
 		p.Name = name
+		if !md.IsDefined("profiles", name, "full_reconcile_interval") {
+			p.FullReconcileInterval.Duration = DefaultFullReconcile
+		}
 		if err := p.normalize(); err != nil {
 			return nil, err
 		}
@@ -269,4 +276,16 @@ func quote(s string) string {
 		panic(err)
 	}
 	return strings.TrimSpace(strings.TrimPrefix(b.String(), "v = "))
+}
+
+// ProfileFor returns the profile whose local directory contains the
+// absolute path p.
+func (c *Config) ProfileFor(p string) (*Profile, error) {
+	p = filepath.Clean(p)
+	for _, prof := range c.Profiles {
+		if within(p, prof.Local) {
+			return prof, nil
+		}
+	}
+	return nil, fmt.Errorf("%s is not in any cloud-fs profile's directory", p)
 }

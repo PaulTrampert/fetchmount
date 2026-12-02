@@ -161,8 +161,20 @@ func (m *Monitor) Report(err error) {
 	m.Kick()
 }
 
-// Kick asks for a probe as soon as possible (network configuration changed,
-// a request failed, …). Kicks are coalesced.
+// NetworkChanged reports a change in the network configuration (a link,
+// address or route event). It asks for a probe at once and, while offline,
+// restarts the probe backoff: the network may need a few seconds after
+// the event to become usable, so the probes right after it come quickly
+// instead of after a backoff that grew during a long outage.
+func (m *Monitor) NetworkChanged() {
+	m.mu.Lock()
+	m.backoff = m.o.MinBackoff
+	m.mu.Unlock()
+	m.Kick()
+}
+
+// Kick asks for a probe as soon as possible (a request failed or went
+// quiet, …). Kicks are coalesced.
 func (m *Monitor) Kick() {
 	select {
 	case m.kick <- struct{}{}:

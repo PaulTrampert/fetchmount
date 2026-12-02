@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"strings"
 	"time"
 
 	_ "modernc.org/sqlite" // registers the "sqlite" driver
@@ -30,7 +31,8 @@ const (
 // as HYDRATING live only in memory, so a crash can't leave them behind.
 type State string
 
-// Persisted states. M2 adds conflict.
+// Persisted states. Conflicts are not a state: they are recorded in the
+// conflicts table, and both versions are ordinary files (PLAN.md §9).
 const (
 	// StateStub: metadata only, content not downloaded.
 	StateStub State = "stub"
@@ -55,6 +57,37 @@ type Version struct {
 	ETag  string // backend object ID / etag, empty if unknown
 	Size  int64
 	MTime time.Time
+}
+
+// Same reports whether a and b are the same version of a file's content:
+// equal hashes when both are known (and of the same type), otherwise equal
+// sizes and modification times no further apart than precision (the
+// backend's mtime precision). ETags aren't compared: rclone gives object
+// IDs, which survive content changes.
+func (a Version) Same(b Version, precision time.Duration) bool {
+	if a.Hash != "" && b.Hash != "" && hashType(a.Hash) == hashType(b.Hash) {
+		return a.Hash == b.Hash
+	}
+	if a.Size != b.Size {
+		return false
+	}
+	d := a.MTime.Sub(b.MTime)
+	if d < 0 {
+		d = -d
+	}
+	return d <= precision
+}
+
+// IsZero reports whether v records no version at all.
+func (v Version) IsZero() bool { return v == Version{} }
+
+func hashType(h string) string {
+	for i := 0; i < len(h); i++ {
+		if h[i] == ':' {
+			return h[:i]
+		}
+	}
+	return ""
 }
 
 // Node is one row of the nodes table.
@@ -99,6 +132,11 @@ type Entry struct {
 	MTime    time.Time
 	RemoteID string
 	Hash     string
+}
+
+// Version returns the content version the entry describes.
+func (e Entry) Version() Version {
+	return Version{Hash: e.Hash, ETag: e.RemoteID, Size: e.Size, MTime: e.MTime}
 }
 
 // DB is the metadata database.
@@ -181,6 +219,25 @@ var migrations = []string{
 	   created_at  INTEGER NOT NULL
 	 );
 	 CREATE INDEX outbox_node ON outbox(node_id);`,
+	// 3: remote changes and conflicts (M2).
+	`ALTER TABLE outbox ADD COLUMN expect_hash  TEXT NOT NULL DEFAULT '';
+	 ALTER TABLE outbox ADD COLUMN expect_size  INTEGER NOT NULL DEFAULT -1; -- -1: nothing expected
+	 ALTER TABLE outbox ADD COLUMN expect_mtime INTEGER NOT NULL DEFAULT 0;
+	 ALTER TABLE outbox ADD COLUMN touched INTEGER NOT NULL DEFAULT 0;
+	 CREATE TABLE conflicts(
+	   id          INTEGER PRIMARY KEY,
+	   kind        TEXT NOT NULL CHECK(kind IN ('both-changed','remote-deleted','local-deleted')),
+	   node_id     INTEGER NOT NULL DEFAULT 0, -- the file at path (no FK: it may go)
+	   copy_id     INTEGER NOT NULL DEFAULT 0, -- the conflict copy, if one was made
+	   path        TEXT NOT NULL,              -- local paths when detected
+	   copy_path   TEXT NOT NULL DEFAULT '',
+	   remote_json TEXT NOT NULL DEFAULT '',   -- the remote version that conflicted
+	   created_at  INTEGER NOT NULL,
+	   resolved_at INTEGER NOT NULL DEFAULT 0,
+	   resolution  TEXT NOT NULL DEFAULT ''
+	 );
+	 CREATE INDEX conflicts_node ON conflicts(node_id) WHERE resolved_at = 0;
+	 CREATE INDEX conflicts_copy ON conflicts(copy_id) WHERE resolved_at = 0;`,
 }
 
 func (d *DB) migrate(ctx context.Context) error {
@@ -294,6 +351,25 @@ func children(ctx context.Context, q querier, parent int64) ([]*Node, error) {
 	return out, rows.Err()
 }
 
+// LookupPath returns the node at local path p ("" is the root).
+func (d *DB) LookupPath(ctx context.Context, p string) (*Node, error) {
+	n, err := get(ctx, d.db, RootID)
+	if err != nil {
+		return nil, err
+	}
+	for p != "" {
+		name, rest, _ := strings.Cut(p, "/")
+		p = rest
+		if name == "" || name == "." {
+			continue
+		}
+		if n, err = lookup(ctx, d.db, n.ID, name); err != nil {
+			return nil, err
+		}
+	}
+	return n, nil
+}
+
 // RemotePath returns the node's path relative to the remote root, using
 // remote names where they differ from local names. The root is "".
 func (d *DB) RemotePath(ctx context.Context, id int64) (string, error) {
@@ -370,19 +446,7 @@ func (d *DB) ApplyListing(ctx context.Context, dir int64, entries []Entry) error
 		return fmt.Errorf("store: ApplyListing on non-directory %d", dir)
 	}
 
-	ins, err := tx.PrepareContext(ctx, `
-		INSERT INTO nodes(parent_id, name, remote_id, kind, state, size, mtime, mode,
-		                  remote_hash, remote_etag, remote_size, remote_mtime)
-		VALUES(?, ?, nullif(?, ''), ?, ?, ?, ?, ?, nullif(?, ''), nullif(?, ''), ?, ?)
-		ON CONFLICT(parent_id, name) DO UPDATE SET
-		  remote_id    = excluded.remote_id,
-		  remote_hash  = excluded.remote_hash,
-		  remote_etag  = excluded.remote_etag,
-		  remote_size  = excluded.remote_size,
-		  remote_mtime = excluded.remote_mtime,
-		  size  = CASE WHEN nodes.state = 'stub' THEN excluded.size  ELSE nodes.size  END,
-		  mtime = CASE WHEN nodes.state IN ('stub') OR nodes.kind = 'dir' THEN excluded.mtime ELSE nodes.mtime END
-		WHERE nodes.kind = excluded.kind`)
+	ins, err := tx.PrepareContext(ctx, upsertEntry)
 	if err != nil {
 		return err
 	}
@@ -391,13 +455,7 @@ func (d *DB) ApplyListing(ctx context.Context, dir int64, entries []Entry) error
 		if dir == RootID && e.Name == ReservedName {
 			continue
 		}
-		state, mode := StateStub, DefaultFileMode
-		if e.Kind == KindDir {
-			state, mode = StateClean, DefaultDirMode
-		}
-		mt := timeToDB(e.MTime)
-		if _, err := ins.ExecContext(ctx, dir, e.Name, e.RemoteID, e.Kind, state, e.Size, mt, mode,
-			e.Hash, "", e.Size, mt); err != nil {
+		if _, err := ins.ExecContext(ctx, entryArgs(dir, e)...); err != nil {
 			return fmt.Errorf("store: insert %q: %w", e.Name, err)
 		}
 	}
@@ -405,6 +463,32 @@ func (d *DB) ApplyListing(ctx context.Context, dir int64, entries []Entry) error
 		return err
 	}
 	return tx.Commit()
+}
+
+// upsertEntry inserts a remote entry as a new stub (or unlisted directory),
+// or refreshes the remote metadata of the node already there (and its stat
+// fields, for a stub). Arguments: entryArgs.
+const upsertEntry = `
+	INSERT INTO nodes(parent_id, name, remote_id, kind, state, size, mtime, mode,
+	                  remote_hash, remote_etag, remote_size, remote_mtime)
+	VALUES(?, ?, nullif(?, ''), ?, ?, ?, ?, ?, nullif(?, ''), nullif(?, ''), ?, ?)
+	ON CONFLICT(parent_id, name) DO UPDATE SET
+	  remote_id    = excluded.remote_id,
+	  remote_hash  = excluded.remote_hash,
+	  remote_etag  = excluded.remote_etag,
+	  remote_size  = excluded.remote_size,
+	  remote_mtime = excluded.remote_mtime,
+	  size  = CASE WHEN nodes.state = 'stub' THEN excluded.size  ELSE nodes.size  END,
+	  mtime = CASE WHEN nodes.state IN ('stub') OR nodes.kind = 'dir' THEN excluded.mtime ELSE nodes.mtime END
+	WHERE nodes.kind = excluded.kind`
+
+func entryArgs(dir int64, e Entry) []any {
+	state, mode := StateStub, DefaultFileMode
+	if e.Kind == KindDir {
+		state, mode = StateClean, DefaultDirMode
+	}
+	mt := timeToDB(e.MTime)
+	return []any{dir, e.Name, e.RemoteID, e.Kind, state, e.Size, mt, mode, e.Hash, "", e.Size, mt}
 }
 
 // UnlistedDirs returns the IDs of directories whose listing is not yet in the DB.

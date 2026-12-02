@@ -30,17 +30,20 @@ import (
 	"github.com/PaulTrampert/cloud-fs/internal/remote/remotetest"
 	"github.com/PaulTrampert/cloud-fs/internal/store"
 	"github.com/PaulTrampert/cloud-fs/internal/walker"
+	"github.com/PaulTrampert/cloud-fs/internal/watch"
 )
 
 type env struct {
-	mnt  string
-	r    *remotetest.Fake
-	db   *store.DB
-	w    *walker.Walker
-	mon  *conn.Monitor
-	mu   sync.Mutex
-	down bool // all remote calls fail
-	hang bool // all remote calls block until cancelled
+	mnt   string
+	r     *remotetest.Fake
+	db    *store.DB
+	w     *walker.Walker
+	mon   *conn.Monitor
+	nodes *nodemgr.Manager
+	watch *watch.Watcher
+	mu    sync.Mutex
+	down  bool // all remote calls fail
+	hang  bool // all remote calls block until cancelled
 }
 
 func (e *env) setDown(v bool) { e.mu.Lock(); e.down = v; e.mu.Unlock() }
@@ -123,6 +126,16 @@ func mount(t *testing.T, walk bool) *env {
 	})
 	if err != nil {
 		t.Fatal(err)
+	}
+	// Remote changes, as the daemon wires them.
+	e.nodes = nodes
+	nodes.Host = "test"
+	nodes.OnChange = f.Invalidate
+	nodes.OnStale = h.Refresh
+	e.watch = watch.New(watch.Options{DB: db, R: e.r, Nodes: nodes, Conn: e.mon, Log: log, PollInterval: time.Hour})
+	ob.Relist = e.watch.Relist
+	if walk {
+		go e.watch.Run(ctx, e.w.Done())
 	}
 	t.Cleanup(func() {
 		if err := f.Unmount(); err != nil {
@@ -585,4 +598,100 @@ func TestConnectivityXattr(t *testing.T) {
 	if _, err := syscall.Getxattr(e.p("hello.txt"), ConnectivityXattr, buf); !errors.Is(err, syscall.ENODATA) {
 		t.Errorf("connectivity xattr on a file: %v", err)
 	}
+}
+
+// Changes made on the remote by someone else show through the mount after
+// a refresh, including new content of a file already read (and cached by
+// the kernel).
+func TestRemoteChanges(t *testing.T) {
+	e := mount(t, true)
+	ctx := context.Background()
+	if b, err := os.ReadFile(e.p("hello.txt")); err != nil || string(b) != "hello, world\n" {
+		t.Fatalf("read %q, %v", b, err)
+	}
+	e.r.SetFile("hello.txt", "hello again, world\n", time.Unix(1800000000, 0))
+	e.r.AddFile("docs/new.md", "new")
+	e.r.Remove("docs/report.md")
+	if err := e.watch.Refresh(ctx); err != nil {
+		t.Fatal(err)
+	}
+	// Read as soon as the new version is in place, well within the
+	// kernel's 1 s attribute timeout: only an invalidation of the page
+	// cache (kept with FOPEN_KEEP_CACHE) makes the new content visible.
+	eventually(t, "new version swapped in", func() bool {
+		n, err := e.db.LookupPath(ctx, "hello.txt")
+		return err == nil && n.Base.Size == 19
+	})
+	if b, err := os.ReadFile(e.p("hello.txt")); err != nil || string(b) != "hello again, world\n" {
+		t.Errorf("read right after the swap: %q, %v (stale page cache?)", b, err)
+	}
+	if fi, err := os.Stat(e.p("hello.txt")); err != nil || fi.Size() != 19 {
+		t.Errorf("stat after refresh: %v, %v", fi, err)
+	}
+	if xattr(t, e.p("hello.txt")) != StatusLocal {
+		t.Error("refreshed file not local")
+	}
+	eventually(t, "new file listed, deleted file gone", func() bool {
+		names := tree(t, e.p("docs"))
+		return strings.Contains(strings.Join(names, " "), "new.md") && !strings.Contains(strings.Join(names, " "), "report.md")
+	})
+	if xattr(t, e.p("docs/new.md")) != StatusCloudOnly {
+		t.Error("new remote file is not cloud-only")
+	}
+}
+
+// The same file edited here (offline) and on the remote: both versions are
+// kept, side by side, and nothing is lost.
+func TestConflictThroughMount(t *testing.T) {
+	e := mount(t, true)
+	ctx := context.Background()
+	os.ReadFile(e.p("hello.txt"))
+	e.setDown(true)
+	e.waitConn(t, conn.Offline)
+	if err := os.WriteFile(e.p("hello.txt"), []byte("my edit\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	e.r.SetFile("hello.txt", "their edit\n", time.Unix(1800000000, 0))
+	e.setDown(false)
+	e.waitConn(t, conn.Online)
+	var cp string
+	eventually(t, "conflict copy", func() bool {
+		ents, _ := os.ReadDir(e.mnt)
+		for _, x := range ents {
+			if strings.HasPrefix(x.Name(), "hello (conflict test ") {
+				cp = x.Name()
+				return true
+			}
+		}
+		return false
+	})
+	eventually(t, "both versions on the remote", func() bool {
+		return e.remoteHas(cp, "my edit\n")() && e.remoteHas("hello.txt", "their edit\n")()
+	})
+	eventually(t, "their version at the original path", func() bool {
+		b, _ := os.ReadFile(e.p("hello.txt"))
+		return string(b) == "their edit\n"
+	})
+	if b, _ := os.ReadFile(e.p(cp)); string(b) != "my edit\n" {
+		t.Errorf("copy %q", b)
+	}
+	for _, p := range []string{"hello.txt", cp} {
+		if s := xattr(t, e.p(p)); s != StatusConflict {
+			t.Errorf("%s status %s", p, s)
+		}
+	}
+	cs, _ := e.db.Conflicts(ctx, false)
+	if len(cs) != 1 {
+		t.Fatalf("conflicts %+v", cs)
+	}
+	if err := e.nodes.Resolve(ctx, cs[0].ID, store.KeepLocal); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "my version in place", func() bool {
+		b, _ := os.ReadFile(e.p("hello.txt"))
+		_, err := os.Stat(e.p(cp))
+		return string(b) == "my edit\n" && os.IsNotExist(err)
+	})
+	eventually(t, "and on the remote", e.remoteHas("hello.txt", "my edit\n"))
+	eventually(t, "copy gone from the remote", func() bool { _, ok := e.r.Content(cp); return !ok })
 }

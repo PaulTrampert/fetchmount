@@ -1,0 +1,217 @@
+package watch
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/PaulTrampert/cloud-fs/internal/backing"
+	"github.com/PaulTrampert/cloud-fs/internal/conn"
+	"github.com/PaulTrampert/cloud-fs/internal/node"
+	"github.com/PaulTrampert/cloud-fs/internal/remote/remotetest"
+	"github.com/PaulTrampert/cloud-fs/internal/store"
+)
+
+type env struct {
+	db    *store.DB
+	r     *remotetest.Fake
+	nodes *node.Manager
+	w     *Watcher
+	root  string
+	stale atomic.Int32
+	polls atomic.Int32
+}
+
+func setup(t *testing.T, o Options) *env {
+	t.Helper()
+	ctx := context.Background()
+	dir := t.TempDir()
+	db, err := store.Open(filepath.Join(dir, "meta.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	db.EnsureRoot(ctx, time.Now())
+	root := filepath.Join(dir, "local")
+	os.Mkdir(root, 0o755)
+	back, err := backing.Open(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { back.Close() })
+	e := &env{db: db, r: remotetest.New(), root: root}
+	e.r.AddFile("a.txt", "a")
+	e.r.AddFile("d/b.txt", "b")
+	e.nodes = node.New(db, back, quietLog())
+	e.nodes.OnStale = func(int64) { e.stale.Add(1) }
+	if err := e.nodes.Recover(ctx); err != nil {
+		t.Fatal(err)
+	}
+	o.DB, o.R, o.Nodes = db, e.r, e.nodes
+	if o.PollInterval == 0 {
+		o.PollInterval = time.Hour
+	}
+	o.Settle = 10 * time.Millisecond
+	o.AfterPoll = func(error) { e.polls.Add(1) }
+	e.w = New(o)
+	return e
+}
+
+func (e *env) run(t *testing.T) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	ready := make(chan struct{})
+	close(ready)
+	go func() { e.w.Run(ctx, ready); close(done) }()
+	t.Cleanup(func() { cancel(); <-done })
+}
+
+func (e *env) has(p string) bool {
+	_, err := e.db.LookupPath(context.Background(), p)
+	return err == nil
+}
+
+func (e *env) isStub(p string) bool {
+	b, err := os.Stat(filepath.Join(e.root, p))
+	return err == nil && b.Mode().Perm() == 0 && b.Size() == 0
+}
+
+func eventually(t *testing.T, what string, f func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for !f() {
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting: %s", what)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+func TestPollAppliesChanges(t *testing.T) {
+	e := setup(t, Options{})
+	ctx := context.Background()
+	e.run(t)
+	// The first full listing runs at start.
+	eventually(t, "first listing", func() bool { return e.has("d/b.txt") })
+	if !e.isStub("d/b.txt") || e.w.Notifying() {
+		t.Error("not a stub, or not polling")
+	}
+	e.r.AddFile("d/sub/new.txt", "n")
+	e.r.Remove("a.txt")
+	e.r.SetFile("d/b.txt", "changed", time.Unix(1800000000, 0))
+	if err := e.w.Refresh(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if !e.has("d/sub/new.txt") || !e.isStub("d/sub/new.txt") {
+		t.Error("new nested file missing")
+	}
+	if e.has("a.txt") {
+		t.Error("deleted file still there")
+	}
+	if n, _ := e.db.LookupPath(ctx, "d/b.txt"); n.Size != 7 {
+		t.Errorf("changed stub size %d", n.Size)
+	}
+}
+
+func TestPollsPeriodically(t *testing.T) {
+	e := setup(t, Options{PollInterval: 30 * time.Millisecond})
+	e.run(t)
+	eventually(t, "first listing", func() bool { return e.has("a.txt") })
+	e.r.AddFile("later.txt", "x")
+	eventually(t, "change picked up by a poll", func() bool { return e.has("later.txt") })
+}
+
+func TestChangeNotifications(t *testing.T) {
+	e := setup(t, Options{})
+	e.r.Notify = true
+	e.run(t)
+	eventually(t, "first listing", func() bool { return e.has("d/b.txt") })
+	if !e.w.Notifying() {
+		t.Fatal("not using notifications")
+	}
+	polls := e.polls.Load()
+	e.r.AddFile("x/y/z.txt", "deep")
+	e.r.Remove("d/b.txt")
+	eventually(t, "notified changes applied", func() bool { return e.has("x/y/z.txt") && !e.has("d/b.txt") })
+	if e.polls.Load() != polls {
+		t.Error("a notification caused a full listing")
+	}
+	if e.r.Calls(remotetest.OpList, "") < 2 || e.r.Calls(remotetest.OpList, "x/y") != 1 {
+		t.Errorf("lists: root %d, x/y %d", e.r.Calls(remotetest.OpList, ""), e.r.Calls(remotetest.OpList, "x/y"))
+	}
+}
+
+func TestOffline(t *testing.T) {
+	var up atomic.Bool
+	mon := conn.New(conn.Options{
+		Probe: func(context.Context) error {
+			if up.Load() {
+				return nil
+			}
+			return errors.New("down")
+		},
+		MinBackoff: 5 * time.Millisecond, MaxBackoff: 5 * time.Millisecond,
+	})
+	e := setup(t, Options{Conn: mon})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go mon.Run(ctx)
+	eventually(t, "offline", mon.Offline)
+	e.run(t)
+	if err := e.w.Refresh(ctx); !errors.Is(err, ErrOffline) {
+		t.Errorf("Refresh while offline: %v", err)
+	}
+	time.Sleep(20 * time.Millisecond)
+	if e.r.Calls(remotetest.OpList, "") != 0 {
+		t.Error("listed while offline")
+	}
+	up.Store(true)
+	mon.Kick()
+	eventually(t, "the missed listing runs once back", func() bool { return e.has("d/b.txt") })
+}
+
+func TestListingFailure(t *testing.T) {
+	e := setup(t, Options{})
+	var fail atomic.Bool
+	fail.Store(true)
+	e.r.SetFault(func(ctx context.Context, op, p string) error {
+		if op == remotetest.OpList && p == "d" && fail.Load() {
+			return errors.New("boom")
+		}
+		return nil
+	})
+	e.run(t)
+	if err := e.w.Refresh(context.Background()); err == nil {
+		t.Error("failure not reported")
+	}
+	fail.Store(false)
+	if err := e.w.Refresh(context.Background()); err != nil || !e.has("d/b.txt") {
+		t.Errorf("after recovery: %v", err)
+	}
+}
+
+func TestWideTree(t *testing.T) {
+	e := setup(t, Options{Workers: 4})
+	for i := range 30 {
+		for j := range 5 {
+			e.r.AddFile(fmt.Sprintf("t%02d/s%d/f.txt", i, j), "x")
+		}
+	}
+	e.run(t)
+	if err := e.w.Refresh(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	s, _ := e.db.Stats(context.Background())
+	if s.Files != 152 || s.Unlisted != 0 {
+		t.Errorf("stats %+v", s)
+	}
+}
+
+func quietLog() *slog.Logger { return slog.New(slog.DiscardHandler) }
