@@ -1,5 +1,8 @@
 #!/bin/bash
 set -euxo pipefail
+# Vagrant passes on the vagrant user's session variables; as root, dconf and
+# GLib would then create root-owned files in /run/user/1000.
+unset XDG_RUNTIME_DIR DBUS_SESSION_BUS_ADDRESS
 
 dnf -y install @workstation-product-environment nautilus-python \
   gnome-shell-extension-appindicator python3-pyside6 gnome-extensions-app
