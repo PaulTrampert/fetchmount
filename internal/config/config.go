@@ -277,3 +277,15 @@ func quote(s string) string {
 	}
 	return strings.TrimSpace(strings.TrimPrefix(b.String(), "v = "))
 }
+
+// ProfileFor returns the profile whose local directory contains the
+// absolute path p.
+func (c *Config) ProfileFor(p string) (*Profile, error) {
+	p = filepath.Clean(p)
+	for _, prof := range c.Profiles {
+		if within(p, prof.Local) {
+			return prof, nil
+		}
+	}
+	return nil, fmt.Errorf("%s is not in any cloud-fs profile's directory", p)
+}

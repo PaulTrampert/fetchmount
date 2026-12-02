@@ -27,7 +27,7 @@ func (c *Client) call(ctx context.Context, method string, args ...any) *dbus.Cal
 	call := c.obj.CallWithContext(ctx, Iface+"."+method, 0, args...)
 	var de dbus.Error
 	if errors.As(call.Err, &de) && de.Name == "org.freedesktop.DBus.Error.ServiceUnknown" {
-		call.Err = fmt.Errorf("%s (profile %q)", ErrNotRunning, c.profile)
+		call.Err = fmt.Errorf("%w (profile %q)", ErrNotRunning, c.profile)
 	} else if errors.As(call.Err, &de) && len(de.Body) > 0 {
 		call.Err = fmt.Errorf("%v", de.Body[0])
 	}
