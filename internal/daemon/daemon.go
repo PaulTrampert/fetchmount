@@ -169,7 +169,7 @@ func Run(ctx context.Context, o Options) error {
 	obDone := make(chan struct{})
 	go func() { ob.Run(wctx); close(obDone) }()
 	go func() {
-		if err := conn.WatchNetwork(wctx, mon.Kick); err != nil {
+		if err := conn.WatchNetwork(wctx, mon.NetworkChanged); err != nil {
 			log.Warn("not watching network changes", "err", err)
 		}
 	}()
