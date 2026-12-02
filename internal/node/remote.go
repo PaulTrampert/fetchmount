@@ -13,8 +13,12 @@ import (
 // Change describes a local change that other components (the FUSE frontend
 // and the D-Bus service) may want to hear about.
 type Change struct {
-	ID   int64
+	ID   int64  // 0 for a new entry
 	Path string // local path ("" is the root)
+	// Parent and Name, if Name is set, identify the directory entry, for a
+	// node that came or went.
+	Parent int64
+	Name   string
 	// Content is true if the node's content was replaced behind the back
 	// of the kernel's page cache (a remote change), so the cache must go.
 	Content bool
@@ -124,7 +128,7 @@ func (m *Manager) ApplyRemote(ctx context.Context, dir int64, entries []store.En
 			if err := tx.ResolveConflictsOf(k.ID); err != nil {
 				return err
 			}
-			changes = append(changes, Change{ID: k.ID, Path: rel, Gone: true})
+			changes = append(changes, Change{ID: k.ID, Path: rel, Gone: true, Parent: dir, Name: k.Name})
 			return tx.Delete(k.ID)
 		}
 
@@ -147,7 +151,7 @@ func (m *Manager) ApplyRemote(ctx context.Context, dir int64, entries []store.En
 				if err := tx.PutEntry(dir, e); err != nil {
 					return err
 				}
-				changes = append(changes, Change{Path: rel})
+				changes = append(changes, Change{Path: rel, Parent: dir, Name: e.Name})
 			case k.LocalOnly || !k.OnRemote:
 				// Local-only, or made here and not uploaded yet: the
 				// outbox sorts out what's at the remote path.
@@ -161,7 +165,7 @@ func (m *Manager) ApplyRemote(ctx context.Context, dir int64, entries []store.En
 				if err := tx.PutEntry(dir, e); err != nil {
 					return err
 				}
-				changes = append(changes, Change{Path: rel})
+				changes = append(changes, Change{Path: rel, Parent: dir, Name: e.Name})
 			case k.IsDir():
 				if err := tx.PutEntry(dir, e); err != nil {
 					return err

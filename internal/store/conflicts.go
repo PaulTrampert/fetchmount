@@ -101,11 +101,13 @@ func (d *DB) GetConflict(ctx context.Context, id int64) (*Conflict, error) {
 	return scanConflict(d.db.QueryRowContext(ctx, `SELECT `+conflictCols+` FROM conflicts WHERE id = ?`, id))
 }
 
-// ResolveConflict marks conflict id resolved. It returns ErrNotFound if
-// there is no such unresolved conflict.
+// ResolveConflict records how conflict id was resolved (replacing an
+// earlier ResolvedGone, which a resolution's own deletes can cause). It
+// returns ErrNotFound if there is no such conflict.
 func (t *Tx) ResolveConflict(id int64, resolution string) error {
-	return t.exec1(`UPDATE conflicts SET resolved_at = ?, resolution = ? WHERE id = ? AND resolved_at = 0`,
-		time.Now().UnixNano(), resolution, id)
+	return t.exec1(`UPDATE conflicts SET resolution = ?,
+		resolved_at = CASE WHEN resolved_at = 0 THEN ? ELSE resolved_at END WHERE id = ?`,
+		resolution, time.Now().UnixNano(), id)
 }
 
 // ResolveConflictsOf marks every unresolved conflict involving node id

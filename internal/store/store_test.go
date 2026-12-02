@@ -155,3 +155,20 @@ func TestMarkHydratedMissing(t *testing.T) {
 		t.Errorf("err = %v", err)
 	}
 }
+
+func TestLookupPath(t *testing.T) {
+	ctx := context.Background()
+	d := openTest(t)
+	d.ApplyListing(ctx, RootID, []Entry{{Name: "docs", Kind: KindDir}})
+	docs, _ := d.Lookup(ctx, RootID, "docs")
+	d.ApplyListing(ctx, docs.ID, []Entry{{Name: "a b.txt", Kind: KindFile}})
+	for p, want := range map[string]string{"": "", "docs": "docs", "docs/a b.txt": "a b.txt", "docs/": "docs", "./docs//a b.txt": "a b.txt"} {
+		n, err := d.LookupPath(ctx, p)
+		if err != nil || n.Name != want {
+			t.Errorf("LookupPath(%q) = %v, %v", p, n, err)
+		}
+	}
+	if _, err := d.LookupPath(ctx, "docs/nope"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("missing: %v", err)
+	}
+}

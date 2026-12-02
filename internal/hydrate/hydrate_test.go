@@ -585,11 +585,11 @@ func TestRefreshSkipsWhileOffline(t *testing.T) {
 	if e.r.Calls(remotetest.OpOpen, "a.txt") != 1 {
 		t.Error("refresh tried the network while offline")
 	}
-	// Stubs aren't refreshed (they have nothing to refresh).
+	// A stub is simply downloaded.
 	e.h.Conn = nil
 	e.h.Refresh(e.id(t, "d/b.bin"))
 	e.h.Wait()
-	if e.r.Calls(remotetest.OpOpen, "d/b.bin") != 0 {
-		t.Error("stub refreshed")
+	if !e.hasContent(t, e.id(t, "d/b.bin")) {
+		t.Error("stub not downloaded")
 	}
 }

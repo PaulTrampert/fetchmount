@@ -54,6 +54,10 @@ type Manager struct {
 	// OnStale, if set, is called (under the same rules) for a downloaded
 	// file whose remote version changed: it needs downloading again.
 	OnStale func(id int64)
+	// OnConflict, if set, is told about every new conflict (same rules).
+	OnConflict func(*store.Conflict)
+	// Host names this machine in conflict copies' names.
+	Host string
 
 	mu sync.Mutex
 	// gen is the outbox generation (see Gen).
@@ -68,8 +72,9 @@ type Manager struct {
 
 // New returns a manager.
 func New(db *store.DB, back *backing.Dir, log *slog.Logger) *Manager {
+	host, _ := os.Hostname()
 	return &Manager{db: db, back: back, log: log, writers: map[int64]int{}, queued: map[int64]time.Time{},
-		wo: WriteOptions{Debounce: 3 * time.Second, MaxDirtyAge: time.Minute}}
+		wo: WriteOptions{Debounce: 3 * time.Second, MaxDirtyAge: time.Minute}, Host: host}
 }
 
 // DB returns the metadata DB.

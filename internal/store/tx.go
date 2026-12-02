@@ -131,6 +131,17 @@ func (t *Tx) MarkDirty(id int64) error {
 		WHERE id = ? AND kind = 'file'`, id)
 }
 
+// MakeStub turns file id back into a stub of remote version v, which
+// becomes its base: its content is now whatever the remote has.
+func (t *Tx) MakeStub(id int64, v Version) error {
+	return t.exec1(`UPDATE nodes SET state = 'stub', local_sig = NULL, size = ?, mtime = ?,
+		  base_hash = nullif(?, ''), base_etag = nullif(?, ''), base_size = ?, base_mtime = ?,
+		  remote_hash = nullif(?, ''), remote_etag = nullif(?, ''), remote_size = ?, remote_mtime = ?
+		WHERE id = ? AND kind = 'file'`,
+		v.Size, timeToDB(v.MTime), v.Hash, v.ETag, v.Size, timeToDB(v.MTime),
+		v.Hash, v.ETag, v.Size, timeToDB(v.MTime), id)
+}
+
 // SetLocalOnly changes whether a file is excluded from syncing. A
 // local-only file is never dirty.
 func (t *Tx) SetLocalOnly(id int64, localOnly bool) error {

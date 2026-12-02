@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"strings"
 	"time"
 
 	_ "modernc.org/sqlite" // registers the "sqlite" driver
@@ -348,6 +349,25 @@ func children(ctx context.Context, q querier, parent int64) ([]*Node, error) {
 		out = append(out, n)
 	}
 	return out, rows.Err()
+}
+
+// LookupPath returns the node at local path p ("" is the root).
+func (d *DB) LookupPath(ctx context.Context, p string) (*Node, error) {
+	n, err := get(ctx, d.db, RootID)
+	if err != nil {
+		return nil, err
+	}
+	for p != "" {
+		name, rest, _ := strings.Cut(p, "/")
+		p = rest
+		if name == "" || name == "." {
+			continue
+		}
+		if n, err = lookup(ctx, d.db, n.ID, name); err != nil {
+			return nil, err
+		}
+	}
+	return n, nil
 }
 
 // RemotePath returns the node's path relative to the remote root, using

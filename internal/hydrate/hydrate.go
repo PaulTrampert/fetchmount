@@ -83,7 +83,8 @@ func New(db *store.DB, r remote.Remote, back Committer, timeout time.Duration, l
 
 // Refresh downloads the remote's new version of downloaded file id in the
 // background, and swaps it in once complete (PLAN.md §8.7). Until then,
-// and if it fails, the old content stays. It does nothing while the remote
+// and if it fails, the old content stays. A stub is simply downloaded (the
+// remote version of a conflict, §9). It does nothing while the remote
 // is offline (the next poll asks again) or if id is already being
 // refreshed. It doesn't block.
 func (h *Hydrator) Refresh(id int64) {
@@ -109,6 +110,10 @@ func (h *Hydrator) Refresh(id int64) {
 		defer func() { <-h.refreshSem }()
 		ctx := context.Background()
 		n, err := h.db.Get(ctx, id)
+		if err == nil && n.Kind == store.KindFile && n.State == store.StateStub {
+			h.Ensure(ctx, id)
+			return
+		}
 		if err != nil || n.Kind != store.KindFile || n.State != store.StateClean || n.LocalOnly {
 			return
 		}

@@ -115,9 +115,9 @@ func TestConflicts(t *testing.T) {
 	if err := d.Update(ctx, func(tx *Tx) error { return tx.ResolveConflict(id2, KeepRemote) }); err != nil {
 		t.Fatal(err)
 	}
-	err = d.Update(ctx, func(tx *Tx) error { return tx.ResolveConflict(id2, KeepLocal) })
+	err = d.Update(ctx, func(tx *Tx) error { return tx.ResolveConflict(99, KeepLocal) })
 	if !errors.Is(err, ErrNotFound) {
-		t.Errorf("resolving twice: %v", err)
+		t.Errorf("resolving a missing conflict: %v", err)
 	}
 	open, _ := d.Conflicts(ctx, false)
 	all, _ := d.Conflicts(ctx, true)
