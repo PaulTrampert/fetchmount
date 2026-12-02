@@ -41,6 +41,7 @@ const (
 	StatusLocal     = "local"          // hydrated, in sync
 	StatusPending   = "pending-upload" // changed locally, upload queued
 	StatusLocalOnly = "local-only"     // matches the ignore list; never synced
+	StatusConflict  = "conflict"       // part of an unresolved conflict (PLAN.md §9)
 	StatusDir       = "dir"
 )
 
@@ -77,6 +78,10 @@ type FS struct {
 	server *fuse.Server
 	uid    uint32
 	gid    uint32
+	inval  chan nodemgr.Change
+
+	done      chan struct{} // closed on unmount
+	stopInval sync.Once
 }
 
 type node struct {
@@ -133,11 +138,56 @@ func Mount(dir string, o Options) (*FS, error) {
 		return nil, err
 	}
 	f.server = srv
+	f.inval = make(chan nodemgr.Change, 1024)
+	f.done = make(chan struct{})
+	go f.invalidator()
 	return f, nil
 }
 
+// Invalidate drops what the kernel caches about a node changed behind the
+// mount's back (a remote change, a conflict): its pages if its content was
+// replaced, and the directory entry if it came or went. It never blocks:
+// notifications are sent from another goroutine, since sending one from
+// inside a request for the same inode would deadlock.
+func (f *FS) Invalidate(c nodemgr.Change) {
+	if !c.Content && c.Name == "" {
+		return
+	}
+	select {
+	case f.inval <- c:
+	default:
+		// Too many at once: the kernel's 1 s attribute and entry timeouts
+		// catch up; only replaced content could be served stale.
+		f.opts.Log.Warn("dropping a cache invalidation", "path", c.Path)
+	}
+}
+
+func (f *FS) invalidator() {
+	for {
+		var c nodemgr.Change
+		select {
+		case c = <-f.inval:
+		case <-f.done:
+			return
+		}
+		if c.Content && c.ID != 0 {
+			// Unknown inodes (never looked up) report ENOENT: nothing cached.
+			f.server.InodeNotify(uint64(c.ID), 0, 0)
+		}
+		if c.Name != "" {
+			f.server.EntryNotify(uint64(c.Parent), c.Name)
+		}
+	}
+}
+
 // Unmount unmounts the filesystem.
-func (f *FS) Unmount() error { return f.server.Unmount() }
+func (f *FS) Unmount() error {
+	err := f.server.Unmount()
+	if err == nil {
+		f.stopInval.Do(func() { close(f.done) })
+	}
+	return err
+}
 
 // Wait blocks until the filesystem is unmounted.
 func (f *FS) Wait() { f.server.Wait() }
@@ -546,6 +596,15 @@ func (n *node) Link(ctx context.Context, target fs.InodeEmbedder, name string, o
 	return nil, syscall.EPERM
 }
 
+func (f *FS) status(ctx context.Context, n *store.Node) string {
+	if !n.IsDir() {
+		if in, err := f.opts.DB.InConflict(ctx, n.ID); err == nil && in {
+			return StatusConflict
+		}
+	}
+	return status(n)
+}
+
 func status(n *store.Node) string {
 	switch {
 	case n.IsDir():
@@ -570,7 +629,7 @@ func (n *node) Getxattr(ctx context.Context, attr string, dest []byte) (uint32, 
 		if e != 0 {
 			return 0, e
 		}
-		v = status(sn)
+		v = n.fsys.status(ctx, sn)
 	case attr == ConnectivityXattr && n.id == store.RootID && n.fsys.opts.Conn != nil:
 		v = n.fsys.opts.Conn.State().String()
 	default:
