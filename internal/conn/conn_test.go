@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -86,8 +87,8 @@ func TestStartsDegradedThenProbes(t *testing.T) {
 // offline at once.
 func TestFastFailure(t *testing.T) {
 	p := &fakeProbe{mode: "ok"}
-	offline := 0
-	m := start(t, p, Options{OnOffline: func() { offline++ }})
+	var offline atomic.Int32 // OnOffline runs on the monitor's goroutine
+	m := start(t, p, Options{OnOffline: func() { offline.Add(1) }})
 	waitState(t, m, Online, time.Second)
 	p.set("fail")
 	m.Report(errors.New("connection refused"))
@@ -97,8 +98,12 @@ func TestFastFailure(t *testing.T) {
 	if d := waitState(t, m, Offline, time.Second); d > 500*time.Millisecond {
 		t.Errorf("went offline after %v", d)
 	}
-	if offline != 1 {
-		t.Errorf("OnOffline called %d times", offline)
+	// The state changes just before OnOffline runs.
+	for deadline := time.Now().Add(time.Second); offline.Load() == 0 && time.Now().Before(deadline); {
+		time.Sleep(time.Millisecond)
+	}
+	if n := offline.Load(); n != 1 {
+		t.Errorf("OnOffline called %d times", n)
 	}
 	p.set("ok")
 	waitState(t, m, Online, time.Second)
@@ -139,6 +144,45 @@ func TestStuckProbe(t *testing.T) {
 	p.set("ok")
 	close(p.stuck)
 	waitState(t, m, Online, time.Second)
+}
+
+// A probe stuck since an outage doesn't override real requests that
+// succeed after it: a new probe decides. Seen in the e2e nonet phase, where
+// the state flapped online/offline (and reads failed) until the stuck
+// probe returned.
+func TestStaleStuckProbe(t *testing.T) {
+	p := &fakeProbe{mode: "ok", stuck: make(chan struct{})}
+	m := start(t, p, Options{})
+	waitState(t, m, Online, time.Second)
+	p.set("stuck")
+	m.Kick()
+	waitState(t, m, Offline, time.Second)
+	m.Report(nil) // the network is back: a real request got through
+	p.set("ok")   // new probes answer; the stuck one stays stuck
+	for range 5 {
+		m.Kick()
+		time.Sleep(150 * time.Millisecond)
+		if st := m.State(); st != Online {
+			t.Fatalf("state %v after a successful request, with a stuck probe left over", st)
+		}
+	}
+	close(p.stuck)
+}
+
+// But if the remote still hangs (the e2e tarpit: established connections
+// work, new ones hang), the new probe hangs too and the monitor goes
+// offline.
+func TestStaleStuckProbeStillHanging(t *testing.T) {
+	p := &fakeProbe{mode: "ok", stuck: make(chan struct{})}
+	m := start(t, p, Options{})
+	waitState(t, m, Online, time.Second)
+	p.set("stuck")
+	m.Kick()
+	waitState(t, m, Offline, time.Second)
+	m.Report(nil)
+	m.Kick()
+	waitState(t, m, Offline, time.Second)
+	close(p.stuck)
 }
 
 func TestSuccessfulRequestMeansOnline(t *testing.T) {
