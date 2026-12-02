@@ -34,16 +34,16 @@ import (
 )
 
 type env struct {
-	mnt  string
-	r    *remotetest.Fake
-	db   *store.DB
-	w    *walker.Walker
+	mnt   string
+	r     *remotetest.Fake
+	db    *store.DB
+	w     *walker.Walker
 	mon   *conn.Monitor
 	nodes *nodemgr.Manager
 	watch *watch.Watcher
 	mu    sync.Mutex
-	down bool // all remote calls fail
-	hang bool // all remote calls block until cancelled
+	down  bool // all remote calls fail
+	hang  bool // all remote calls block until cancelled
 }
 
 func (e *env) setDown(v bool) { e.mu.Lock(); e.down = v; e.mu.Unlock() }
