@@ -39,6 +39,9 @@ type Committer interface {
 	Discard(f *os.File, rel string)
 	// CommitHydration puts the downloaded file in place of the stub.
 	CommitHydration(ctx context.Context, id int64, f *os.File, rel string, v store.Version) error
+	// CommitRefresh puts a newly downloaded version in place of a
+	// downloaded file, unless it changed locally since local_seq seq.
+	CommitRefresh(ctx context.Context, id int64, f *os.File, rel string, v store.Version, seq int64) error
 }
 
 // Hydrator turns stubs into local files.
@@ -56,8 +59,11 @@ type Hydrator struct {
 	// a probe, so a hung connection is noticed well before the timeout.
 	SlowAfter time.Duration
 
-	mu       sync.Mutex
-	inflight map[int64]*call
+	mu         sync.Mutex
+	inflight   map[int64]*call
+	refreshing map[int64]bool
+	refreshSem chan struct{} // bounds concurrent refreshes
+	wg         sync.WaitGroup
 }
 
 type call struct {
@@ -71,8 +77,51 @@ type call struct {
 // New returns a hydrator. timeout is the longest a download may go without
 // receiving any data.
 func New(db *store.DB, r remote.Remote, back Committer, timeout time.Duration, log *slog.Logger) *Hydrator {
-	return &Hydrator{db: db, r: r, back: back, timeout: timeout, log: log, inflight: map[int64]*call{}}
+	return &Hydrator{db: db, r: r, back: back, timeout: timeout, log: log,
+		inflight: map[int64]*call{}, refreshing: map[int64]bool{}, refreshSem: make(chan struct{}, 4)}
 }
+
+// Refresh downloads the remote's new version of downloaded file id in the
+// background, and swaps it in once complete (PLAN.md §8.7). Until then,
+// and if it fails, the old content stays. It does nothing while the remote
+// is offline (the next poll asks again) or if id is already being
+// refreshed. It doesn't block.
+func (h *Hydrator) Refresh(id int64) {
+	if h.Conn != nil && h.Conn.Offline() {
+		return
+	}
+	h.mu.Lock()
+	if h.refreshing[id] {
+		h.mu.Unlock()
+		return
+	}
+	h.refreshing[id] = true
+	h.wg.Add(1)
+	h.mu.Unlock()
+	go func() {
+		defer h.wg.Done()
+		defer func() {
+			h.mu.Lock()
+			delete(h.refreshing, id)
+			h.mu.Unlock()
+		}()
+		h.refreshSem <- struct{}{}
+		defer func() { <-h.refreshSem }()
+		ctx := context.Background()
+		n, err := h.db.Get(ctx, id)
+		if err != nil || n.Kind != store.KindFile || n.State != store.StateClean || n.LocalOnly {
+			return
+		}
+		dctx, cancel := context.WithCancelCause(ctx)
+		defer cancel(nil)
+		h.download(dctx, cancel, n, func(ctx context.Context, f *os.File, rel string, v store.Version) error {
+			return h.back.CommitRefresh(ctx, id, f, rel, v, n.LocalSeq)
+		})
+	}()
+}
+
+// Wait waits for background refreshes to finish (tests).
+func (h *Hydrator) Wait() { h.wg.Wait() }
 
 // Ensure makes sure node id's content is local, downloading it if needed.
 // It returns when the content is available, the download fails, or ctx
@@ -103,7 +152,9 @@ func (h *Hydrator) Ensure(ctx context.Context, id int64) error {
 		c = &call{ctx: dctx, done: make(chan struct{}), cancel: func() { cancel(context.Canceled) }}
 		h.inflight[id] = c
 		go func() {
-			err := h.download(dctx, cancel, n)
+			err := h.download(dctx, cancel, n, func(ctx context.Context, f *os.File, rel string, v store.Version) error {
+				return h.back.CommitHydration(ctx, n.ID, f, rel, v)
+			})
 			cancel(nil)
 			h.mu.Lock()
 			c.err = err
@@ -167,7 +218,10 @@ func (h *Hydrator) leave(id int64, c *call) {
 	}
 }
 
-func (h *Hydrator) download(ctx context.Context, cancel context.CancelCauseFunc, n *store.Node) (err error) {
+// download fetches node n's content into a temporary file and hands it to
+// commit.
+func (h *Hydrator) download(ctx context.Context, cancel context.CancelCauseFunc, n *store.Node,
+	commit func(ctx context.Context, f *os.File, rel string, v store.Version) error) (err error) {
 	start := time.Now()
 	p, err := h.db.RemotePath(ctx, n.ID)
 	if err != nil {
@@ -262,7 +316,7 @@ func (h *Hydrator) download(ctx context.Context, cancel context.CancelCauseFunc,
 		}
 	}
 	committed = true
-	return h.back.CommitHydration(context.WithoutCancel(ctx), n.ID, tmp, tmpRel, v)
+	return commit(context.WithoutCancel(ctx), tmp, tmpRel, v)
 }
 
 func (h *Hydrator) slowAfter() time.Duration {

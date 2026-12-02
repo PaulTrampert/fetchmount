@@ -423,6 +423,54 @@ func (m *Manager) CommitHydration(ctx context.Context, id int64, f *os.File, tmp
 	return err
 }
 
+// CommitRefresh puts a newly downloaded version of downloaded file id (a
+// temporary file from CreateTemp, still open) in its place, and records it
+// as clean with base version v. The swap is atomic: a process that has the
+// file open keeps reading the old content until it closes it. If the file
+// changed locally since local_seq seq, or is open for writing (a write
+// through the old descriptor would be lost), the download is discarded;
+// the next poll asks again, or the outbox finds the conflict.
+func (m *Manager) CommitRefresh(ctx context.Context, id int64, f *os.File, tmp string, v store.Version, seq int64) error {
+	n, err := m.db.Get(ctx, id)
+	if err != nil {
+		m.back.Discard(f, tmp)
+		return err
+	}
+	sig, err := backing.Finish(f, n.Mode, v.MTime)
+	if err != nil {
+		m.back.Discard(f, tmp)
+		return err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var rel string
+	err = m.apply(ctx, func(tx *store.Tx) (journal, error) {
+		n, err := tx.Get(id)
+		if err != nil || n.State != store.StateClean || n.LocalSeq != seq || n.LocalOnly || m.writers[id] > 0 {
+			return journal{}, err
+		}
+		if rel, err = tx.LocalPath(id); err != nil {
+			return journal{}, err
+		}
+		if err := tx.MarkHydrated(id, v, sig); err != nil {
+			return journal{}, err
+		}
+		return journal{Op: "rename", From: tmp, To: rel}, nil
+	})
+	if rel == "" {
+		m.back.Discard(f, tmp)
+		if err == nil {
+			m.log.Info("not swapping in the new remote version: the file is in use or changed", "node", id)
+		}
+		return err
+	}
+	if err == nil {
+		m.log.Info("updated from the remote", "path", rel)
+		m.changed(Change{ID: id, Path: rel, Content: true})
+	}
+	return err
+}
+
 // OpenContent opens node id's backing file.
 func (m *Manager) OpenContent(ctx context.Context, id int64, flags int) (*os.File, error) {
 	rel, err := m.db.LocalPath(ctx, id)
