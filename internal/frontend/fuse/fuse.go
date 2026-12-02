@@ -68,6 +68,9 @@ type Options struct {
 	Log  *slog.Logger
 	// ListWait bounds how long lookup/readdir wait for an unlisted directory.
 	ListWait time.Duration
+	// OnUnavailable, if set, is called when a read of a stub fails because
+	// the remote is offline (for a "not available offline" notification).
+	OnUnavailable func(id int64)
 	// FsName is shown as the mount source (e.g. "cloudfs:work").
 	FsName string
 	Debug  bool
@@ -378,6 +381,9 @@ func (n *node) fileLocked(ctx context.Context, h *handle) (*os.File, syscall.Err
 		if !errors.Is(err, context.Canceled) {
 			n.fsys.opts.Log.Warn("read of stub failed", "node", n.id, "err", err)
 			h.err = errno(err)
+		}
+		if errors.Is(err, conn.ErrOffline) && n.fsys.opts.OnUnavailable != nil {
+			n.fsys.opts.OnUnavailable(n.id)
 		}
 		return nil, errno(err)
 	}

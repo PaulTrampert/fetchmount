@@ -136,3 +136,30 @@ func TestStateDir(t *testing.T) {
 		t.Errorf("StateDir = %q, %v", d, err)
 	}
 }
+
+func TestFullReconcileInterval(t *testing.T) {
+	c, err := Parse([]byte(`
+[profiles.a]
+local = "/a"
+remote = "x:"
+[profiles.b]
+local = "/b"
+remote = "x:"
+full_reconcile_interval = "0"
+[profiles.c]
+local = "/c"
+remote = "x:"
+full_reconcile_interval = "6h"
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[string]time.Duration{"a": DefaultFullReconcile, "b": 0, "c": 6 * time.Hour} {
+		if got := c.Profiles[name].FullReconcileInterval.Duration; got != want {
+			t.Errorf("%s: %v, want %v", name, got, want)
+		}
+	}
+	if len(c.Unknown) != 0 {
+		t.Errorf("unknown keys %v", c.Unknown)
+	}
+}

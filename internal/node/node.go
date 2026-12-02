@@ -407,13 +407,13 @@ func (m *Manager) CommitHydration(ctx context.Context, id int64, f *os.File, tmp
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	keep := false
+	var rel string
 	err = m.apply(ctx, func(tx *store.Tx) (journal, error) {
 		n, err := tx.Get(id)
 		if err != nil || n.State != store.StateStub {
 			return journal{}, err
 		}
-		rel, err := tx.LocalPath(id)
-		if err != nil {
+		if rel, err = tx.LocalPath(id); err != nil {
 			return journal{}, err
 		}
 		if err := tx.MarkHydrated(id, v, sig); err != nil {
@@ -424,6 +424,8 @@ func (m *Manager) CommitHydration(ctx context.Context, id int64, f *os.File, tmp
 	})
 	if !keep {
 		m.back.Discard(f, tmp)
+	} else if err == nil {
+		m.changed(Change{ID: id, Path: rel})
 	}
 	return err
 }

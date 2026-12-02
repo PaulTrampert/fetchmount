@@ -502,13 +502,23 @@ func (m *Manager) Changed(ctx context.Context, id int64) error {
 func (m *Manager) MarkDirty(ctx context.Context, id int64) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.db.Update(ctx, func(tx *store.Tx) error {
+	var became string
+	err := m.db.Update(ctx, func(tx *store.Tx) error {
 		n, err := tx.Get(id)
 		if err != nil || n.LocalOnly {
 			return err
 		}
+		if n.State != store.StateDirty {
+			if became, err = tx.LocalPath(id); err != nil {
+				return err
+			}
+		}
 		return tx.MarkDirty(id)
 	})
+	if err == nil && became != "" {
+		m.changed(Change{ID: id, Path: became})
+	}
+	return err
 }
 
 // Written records a content change (bumping local_seq, so an upload

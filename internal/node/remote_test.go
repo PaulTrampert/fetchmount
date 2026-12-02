@@ -166,6 +166,10 @@ func TestApplyRemoteDeletes(t *testing.T) {
 	e.m.Materialize(ctx, e.id(t, "d/e"))
 	e.hydrate(t, "d/e/deep.txt", "deep")
 
+	if got := paths(*changes); got != "d/b.txt d/e/deep.txt" {
+		t.Errorf("downloads reported as %q", got)
+	}
+	*changes = nil
 	// d/b.txt (downloaded) and d/e (a directory with downloaded content) are
 	// gone from the remote; so is a.txt (a stub).
 	e.apply(t, "d")
@@ -289,5 +293,22 @@ func TestApplyRemoteKindChange(t *testing.T) {
 	}
 	if got := e.trash(t); len(got) != 1 || got[0] != "a.txt" {
 		t.Errorf("old content not trashed: %v", got)
+	}
+}
+
+// Status changes are reported once per transition: downloaded, changed,
+// uploaded.
+func TestStatusChanges(t *testing.T) {
+	e, changes, _ := rsetup(t)
+	ctx := context.Background()
+	e.hydrate(t, "a.txt", "hello")
+	id := e.id(t, "a.txt")
+	e.m.MarkDirty(ctx, id)
+	e.m.MarkDirty(ctx, id) // already dirty: no change
+	e.m.Written(ctx, id, 0)
+	op, _ := e.db.NextOp(ctx)
+	e.m.UploadDone(ctx, op, e.node(t, "a.txt").LocalSeq, store.Version{Size: 5, MTime: mt})
+	if got := paths(*changes); got != "a.txt a.txt a.txt" {
+		t.Errorf("changes %q", got)
 	}
 }

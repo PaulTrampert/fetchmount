@@ -90,8 +90,13 @@ func (t *Tx) MarkListed(id int64) error {
 }
 
 // Subtree returns every node below directory id (not id itself).
-func (t *Tx) Subtree(id int64) ([]*Node, error) {
-	rows, err := t.tx.QueryContext(t.ctx, `
+func (t *Tx) Subtree(id int64) ([]*Node, error) { return subtree(t.ctx, t.tx, id) }
+
+// Subtree returns every node below directory id (not id itself).
+func (d *DB) Subtree(ctx context.Context, id int64) ([]*Node, error) { return subtree(ctx, d.db, id) }
+
+func subtree(ctx context.Context, q querier, id int64) ([]*Node, error) {
+	rows, err := q.QueryContext(ctx, `
 		WITH RECURSIVE down(id) AS (
 		  SELECT id FROM nodes WHERE parent_id = ?
 		  UNION ALL

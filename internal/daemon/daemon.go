@@ -23,10 +23,15 @@ import (
 	"github.com/PaulTrampert/cloud-fs/internal/remote"
 	"github.com/PaulTrampert/cloud-fs/internal/store"
 	"github.com/PaulTrampert/cloud-fs/internal/walker"
+	"github.com/PaulTrampert/cloud-fs/internal/watch"
 )
 
 // MetaRemote records which remote a DB was built from.
 const MetaRemote = "remote"
+
+// TrashKeep is how long local files deleted on the remote stay in
+// .cloudfs/trash (PLAN.md §8.7).
+const TrashKeep = 7 * 24 * time.Hour
 
 // Options configures a daemon run.
 type Options struct {
@@ -114,13 +119,36 @@ func Run(ctx context.Context, o Options) error {
 
 	w := walker.New(db, r, p.WalkWorkers, log)
 	w.OnListed = nodes.Materialize
+	watcher := watch.New(watch.Options{
+		DB: db, R: r, Nodes: nodes, Conn: mon, Log: log,
+		PollInterval: p.PollInterval.Duration, FullInterval: p.FullReconcileInterval.Duration,
+		Workers: p.WalkWorkers, ListTimeout: p.HydrateTimeout.Duration,
+		AfterPoll: func(err error) {
+			if err := back.CleanTrash(time.Now().Add(-TrashKeep)); err != nil {
+				log.Warn("emptying the trash", "err", err)
+			}
+		},
+	})
+	ob.Relist = watcher.Relist
+
+	// The desktop side is optional: without a session bus (a server, a
+	// system without D-Bus) the daemon works the same, just silently.
+	desk := newDesktop(ctx, p, log, db, nodes, h, watcher, mon)
+	defer desk.close()
+
 	f, err := fuse.Mount(p.Local, fuse.Options{
 		DB: db, Lister: w, Hydrator: h, Nodes: nodes, Conn: mon, Log: log,
-		FsName: "cloudfs:" + p.Name, Debug: o.FuseDebug,
+		FsName: "cloudfs:" + p.Name, Debug: o.FuseDebug, OnUnavailable: desk.unavailable,
 	})
 	if err != nil {
 		return fmt.Errorf("mount %s: %w", p.Local, err)
 	}
+	nodes.OnStale = h.Refresh
+	nodes.OnChange = func(c node.Change) {
+		f.Invalidate(c)
+		desk.changed(c)
+	}
+	nodes.OnConflict = desk.conflict
 	log.Info("mounted", "local", p.Local, "remote", p.Remote)
 	notifySystemd("READY=1\nSTATUS=mounted " + p.Local)
 
@@ -134,8 +162,10 @@ func Run(ctx context.Context, o Options) error {
 		if s == conn.Online {
 			go w.Retry()
 		}
+		desk.connectivity(s)
 	})
 	go mon.Run(wctx)
+	go watcher.Run(wctx, w.Done())
 	obDone := make(chan struct{})
 	go func() { ob.Run(wctx); close(obDone) }()
 	go func() {

@@ -107,16 +107,24 @@ func (m *Manager) UploadDone(ctx context.Context, op *store.Op, seq int64, v sto
 			}
 		}
 	}
-	return m.db.Update(ctx, func(tx *store.Tx) error {
+	var became bool
+	err := m.db.Update(ctx, func(tx *store.Tx) error {
 		if err := tx.FinishOp(op.ID); err != nil {
 			return err
 		}
-		_, err := tx.MarkUploaded(op.NodeID, seq, v, sig, clean)
+		var err error
+		became, err = tx.MarkUploaded(op.NodeID, seq, v, sig, clean)
 		if errors.Is(err, store.ErrNotFound) {
 			return nil // deleted meanwhile
 		}
 		return err
 	})
+	if err == nil && became {
+		if rel, err := m.db.LocalPath(ctx, op.NodeID); err == nil {
+			m.changed(Change{ID: op.NodeID, Path: rel})
+		}
+	}
+	return err
 }
 
 // MkdirDone records a finished mkdir op.
