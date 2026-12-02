@@ -5,8 +5,10 @@
 // and its default action opens the tray's conflict view (or, without the
 // tray, shows the files in the file manager). GNOME shows
 // the buttons only on hover, so the body says what happened and what was
-// done on its own. After an action the notification is closed, since
-// Plasma keeps resident notifications on screen.
+// done on its own. The notification is closed once the conflict is
+// resolved, from it or anywhere else, and when the daemon stops (its
+// buttons would do nothing then), since Plasma keeps resident
+// notifications on screen.
 //
 // Nothing here blocks the caller: a missing or slow notification server
 // only costs a log line.
@@ -210,6 +212,46 @@ func (n *Notifier) act(id uint32, c *store.Conflict, key string) {
 	default:
 		return
 	}
+	n.close(id)
+}
+
+// Resolved closes the notifications of conflict id, which was resolved.
+func (n *Notifier) Resolved(id int64) {
+	n.mu.Lock()
+	var ids []uint32
+	for nid, c := range n.conflicts {
+		if c.ID == id {
+			ids = append(ids, nid)
+			delete(n.conflicts, nid)
+		}
+	}
+	n.mu.Unlock()
+	for _, nid := range ids {
+		n.wg.Add(1)
+		go func() {
+			defer n.wg.Done()
+			n.close(nid)
+		}()
+	}
+}
+
+// CloseAll closes every conflict notification still shown: the daemon is
+// stopping, and nothing would answer their buttons.
+func (n *Notifier) CloseAll() {
+	n.Wait() // notifications still being sent
+	n.mu.Lock()
+	ids := make([]uint32, 0, len(n.conflicts))
+	for nid := range n.conflicts {
+		ids = append(ids, nid)
+	}
+	clear(n.conflicts)
+	n.mu.Unlock()
+	for _, nid := range ids {
+		n.close(nid)
+	}
+}
+
+func (n *Notifier) close(id uint32) {
 	ctx, cancel := context.WithTimeout(context.Background(), n.o.Timeout)
 	defer cancel()
 	n.o.Conn.Object(busName, objPath).CallWithContext(ctx, iface+".CloseNotification", 0, id)

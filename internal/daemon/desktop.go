@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"path"
 
 	"github.com/godbus/dbus/v5"
 
@@ -74,6 +75,9 @@ func newDesktop(ctx context.Context, p *config.Profile, log *slog.Logger, db *st
 }
 
 func (d *desktop) close() {
+	if d.n != nil {
+		d.n.CloseAll()
+	}
 	if d.bus != nil {
 		d.bus.Close()
 	}
@@ -81,8 +85,16 @@ func (d *desktop) close() {
 
 // changed is the node manager's OnChange (called with its lock held).
 func (d *desktop) changed(c node.Change) {
-	if d.svc != nil {
-		d.svc.StatusChanged(c.Path)
+	if d.svc == nil {
+		return
+	}
+	d.svc.StatusChanged(c.Path)
+	if c.Name != "" { // an entry came or went
+		dir := path.Dir(c.Path)
+		if dir == "." {
+			dir = ""
+		}
+		d.svc.DirChanged(dir)
 	}
 }
 
@@ -93,6 +105,13 @@ func (d *desktop) conflict(c *store.Conflict) {
 	}
 	if d.svc != nil {
 		go d.svc.ConflictDetected(c)
+	}
+}
+
+// resolved is the node manager's OnResolved (called with its lock held).
+func (d *desktop) resolved(id int64) {
+	if d.n != nil {
+		d.n.Resolved(id)
 	}
 }
 

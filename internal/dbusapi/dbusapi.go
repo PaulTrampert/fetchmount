@@ -30,6 +30,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -100,7 +101,8 @@ type Service struct {
 
 	mu       sync.Mutex
 	pending  map[string]bool
-	activity bool // an ActivityChanged is due
+	dirs     map[string]bool // for KDirNotify
+	activity bool            // an ActivityChanged is due
 	timer    *time.Timer
 }
 
@@ -110,7 +112,7 @@ var Interval = 100 * time.Millisecond
 // Serve exports the API on conn under profile's bus name. root is the
 // mount's absolute path.
 func Serve(conn *dbus.Conn, profile, root string, b Backend) (*Service, error) {
-	s := &Service{conn: conn, b: b, root: filepath.Clean(root), pending: map[string]bool{}}
+	s := &Service{conn: conn, b: b, root: filepath.Clean(root), pending: map[string]bool{}, dirs: map[string]bool{}}
 	if err := conn.Export(api{s}, Path, Iface); err != nil {
 		return nil, err
 	}
@@ -167,6 +169,22 @@ func (s *Service) StatusChanged(rel string) {
 	s.schedule()
 }
 
+// DirChanged reports that entries came or went in directory rel without
+// the kernel knowing (a remote change, a conflict copy): inotify watchers
+// such as Dolphin's would not see it. KIO's org.kde.KDirNotify FilesAdded
+// signal makes every KIO directory lister showing it list it again.
+// Signals are batched with StatusChanged.
+func (s *Service) DirChanged(rel string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.dirs[s.abs(rel)] = true
+	s.schedule()
+}
+
+// KDirNotify is KIO's interface for telling directory listers about
+// changes; its signals may come from any object path.
+const KDirNotify = "org.kde.KDirNotify"
+
 // ActivityChanged reports a new activity event. Signals are batched with
 // StatusChanged.
 func (s *Service) ActivityChanged() {
@@ -189,13 +207,22 @@ func (s *Service) flush() {
 	for p := range s.pending {
 		paths = append(paths, p)
 	}
+	dirs := make([]string, 0, len(s.dirs))
+	for d := range s.dirs {
+		dirs = append(dirs, d)
+	}
 	act := s.activity
 	s.pending = map[string]bool{}
+	s.dirs = map[string]bool{}
 	s.activity = false
 	s.timer = nil
 	s.mu.Unlock()
 	if len(paths) > 0 {
 		s.conn.Emit(Path, Iface+".StatusChanged", paths)
+	}
+	for _, d := range dirs {
+		u := url.URL{Scheme: "file", Path: d}
+		s.conn.Emit("/", KDirNotify+".FilesAdded", u.String())
 	}
 	if act {
 		s.conn.Emit(Path, Iface+".ActivityChanged")

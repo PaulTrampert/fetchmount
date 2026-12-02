@@ -114,6 +114,35 @@ func TestConflictNotificationAndActions(t *testing.T) {
 	}
 }
 
+func TestClosedWhenResolvedElsewhere(t *testing.T) {
+	n, srv, _ := setup(t)
+	n.Conflict(bothChanged)
+	n.Wait() // in order: notes[0] is conflict 7's
+	other := *bothChanged
+	other.ID = 8
+	n.Conflict(&other)
+	n.Wait()
+	if len(srv.Notes()) != 2 {
+		t.Fatalf("notes %+v", srv.Notes())
+	}
+
+	// Resolved from the tray, say: its notification goes, the other stays.
+	n.Resolved(7)
+	n.Wait()
+	notes := srv.Notes()
+	if !notes[0].Closed || notes[1].Closed {
+		t.Fatalf("after resolving 7: %+v", notes)
+	}
+	n.Resolved(7) // again: nothing left to close
+	n.Wait()
+
+	// The daemon stops: the rest go.
+	n.CloseAll()
+	if !srv.Notes()[1].Closed {
+		t.Errorf("after CloseAll: %+v", srv.Notes())
+	}
+}
+
 // trayStub stands in for cloudfs-tray's D-Bus service.
 type trayStub struct {
 	mu    sync.Mutex

@@ -239,6 +239,9 @@ func (m *Manager) Resolve(ctx context.Context, id int64, keep string) error {
 				}
 			}
 		}
+		if m.OnResolved != nil {
+			m.OnResolved(id)
+		}
 		m.mu.Unlock()
 	}
 	return err

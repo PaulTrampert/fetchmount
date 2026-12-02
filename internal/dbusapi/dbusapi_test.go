@@ -157,6 +157,40 @@ func TestNotRunning(t *testing.T) {
 	}
 }
 
+func TestDirChanged(t *testing.T) {
+	s, _, _, cc := setup(t)
+	cc.AddMatchSignal(dbus.WithMatchInterface(KDirNotify))
+	ch := make(chan *dbus.Signal, 10)
+	cc.Signal(ch)
+	for range 5 {
+		s.DirChanged("Photos")
+	}
+	s.DirChanged("My Docs")
+	s.DirChanged("")
+	var urls []string
+	timeout := time.After(2 * time.Second)
+	for len(urls) < 3 {
+		select {
+		case sig := <-ch:
+			if sig.Name != KDirNotify+".FilesAdded" {
+				t.Fatalf("signal %s", sig.Name)
+			}
+			urls = append(urls, sig.Body[0].(string))
+		case <-timeout:
+			t.Fatalf("signals %v", urls)
+		}
+	}
+	sort.Strings(urls)
+	if got := strings.Join(urls, " "); got != "file:///home/u/Cloud file:///home/u/Cloud/My%20Docs file:///home/u/Cloud/Photos" {
+		t.Errorf("FilesAdded for %s", got)
+	}
+	select {
+	case sig := <-ch:
+		t.Errorf("extra %v (should be one batch)", sig.Body)
+	case <-time.After(3 * Interval):
+	}
+}
+
 func TestOneDaemonPerProfile(t *testing.T) {
 	addr := dbustest.Bus(t)
 	if _, err := Serve(dbustest.Conn(t, addr), "p", "/m", &fake{}); err != nil {

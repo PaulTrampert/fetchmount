@@ -169,6 +169,7 @@ func Run(ctx context.Context, o Options) error {
 		desk.changed(c)
 	}
 	nodes.OnConflict = desk.conflict
+	nodes.OnResolved = desk.resolved
 	log.Info("mounted", "local", p.Local, "remote", p.Remote)
 	notifySystemd("READY=1\nSTATUS=mounted " + p.Local)
 
