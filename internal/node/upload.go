@@ -21,6 +21,16 @@ type Snapshot struct {
 	Size  int64
 	MTime time.Time
 	Hash  string // "type:hex", or "" if ht was hash.None
+	// OnRemote and Expect are the node's, when the copy was taken: whether
+	// the remote has (had) the file, and the version the local content
+	// was based on (nil if unknown). The remote should still have Expect.
+	OnRemote bool
+	Expect   *store.Version
+}
+
+// Version returns the snapshot's content version.
+func (s *Snapshot) Version() store.Version {
+	return store.Version{Hash: s.Hash, Size: s.Size, MTime: s.MTime}
 }
 
 // ErrNothingToUpload is returned by Snapshot for a node whose content isn't
@@ -66,7 +76,7 @@ func (m *Manager) Snapshot(ctx context.Context, id int64, ht hash.Type) (*Snapsh
 		f.Close()
 		return nil, err
 	}
-	s := &Snapshot{File: f, Seq: n.LocalSeq, Size: fi.Size()}
+	s := &Snapshot{File: f, Seq: n.LocalSeq, Size: fi.Size(), OnRemote: n.OnRemote, Expect: expected(n)}
 	if st, err := m.back.Stat(rel); err == nil {
 		s.MTime = time.Unix(0, st.Mtim.Nano())
 	}

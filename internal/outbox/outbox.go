@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"path"
 	"time"
 
 	"github.com/PaulTrampert/cloud-fs/internal/conn"
@@ -25,6 +26,9 @@ import (
 
 // ErrStalled is returned for an op that made no progress for Timeout.
 var ErrStalled = errors.New("outbox: remote operation made no progress")
+
+// busyRetry is how soon a conflict on a file open for writing is retried.
+var busyRetry = 5 * time.Second
 
 // slowAfter is how long a remote call may go without progress before the
 // connectivity monitor is asked to probe.
@@ -45,6 +49,9 @@ type Worker struct {
 	MaxAttempts int
 	// Backoff is the delay before retry number attempt (1, 2, …).
 	Backoff func(attempt int) time.Duration
+	// Relist, if set, asks for remote directory dir to be listed again
+	// soon (a delete that was refused left the file there).
+	Relist func(dir string)
 
 	wake chan struct{}
 }
@@ -142,6 +149,14 @@ func (w *Worker) process(ctx context.Context, op *store.Op) {
 	if ctx.Err() != nil {
 		return // shutting down; the op runs again at the next start
 	}
+	if errors.Is(err, node.ErrBusy) {
+		// A conflict, but the file is open for writing: not a failure.
+		log.Info("conflict waits for the file to be closed")
+		if err := w.db.RetryOp(ctx, op.ID, op.Attempts, time.Now().Add(busyRetry), err.Error()); err != nil {
+			log.Error("outbox: recording failure", "err", err)
+		}
+		return
+	}
 	attempts := op.Attempts + 1
 	// Give up only on ops that fail while the remote is reachable: those
 	// failures aren't about connectivity. (Reporting the failure makes the
@@ -176,6 +191,11 @@ func (w *Worker) run(ctx context.Context, op *store.Op) error {
 		w.report(nil)
 		return w.nodes.MkdirDone(ctx, op)
 	case store.OpMove, store.OpDelete, store.OpRmdir:
+		if op.Kind == store.OpDelete {
+			if done, err := w.checkDelete(ctx, op); done || err != nil {
+				return err
+			}
+		}
 		err := w.call(ctx, func(ctx context.Context, _ func()) error {
 			switch op.Kind {
 			case store.OpMove:
@@ -210,6 +230,17 @@ func (w *Worker) upload(ctx context.Context, op *store.Op) error {
 	if err != nil {
 		return err
 	}
+	if !op.Touched {
+		if done, err := w.checkUpload(ctx, op, snap); done || err != nil {
+			snap.Close()
+			return err
+		}
+		// From here on, the remote may hold part of this upload.
+		if err := w.db.TouchOp(ctx, op.ID); err != nil {
+			snap.Close()
+			return err
+		}
+	}
 	var entry store.Entry
 	err = w.call(ctx, func(ctx context.Context, progress func()) error {
 		defer snap.Close()
@@ -229,6 +260,104 @@ func (w *Worker) upload(ctx context.Context, op *store.Op) error {
 		v.MTime = snap.MTime
 	}
 	return w.nodes.UploadDone(ctx, op, snap.Seq, v)
+}
+
+// stat looks at the remote path p.
+func (w *Worker) stat(ctx context.Context, p string) (store.Entry, error) {
+	var e store.Entry
+	err := w.call(ctx, func(ctx context.Context, _ func()) error {
+		var err error
+		e, err = w.r.Stat(ctx, p)
+		return err
+	})
+	if err == nil || errors.Is(err, remote.ErrNotFound) {
+		w.report(nil)
+	}
+	return e, err
+}
+
+// checkUpload looks for a conflict before upload op sends snap (PLAN.md
+// §9): the remote should still have the version the local content was
+// based on, or nothing if it never had the file. It reports done if the
+// op needs no upload: the remote already has this content (an earlier
+// attempt got through before a crash), or a conflict was resolved by
+// keeping both versions.
+//
+// A retry of an upload that may have started writing (Touched) isn't
+// checked: it can't tell its own partial write from someone else's.
+func (w *Worker) checkUpload(ctx context.Context, op *store.Op, snap *node.Snapshot) (bool, error) {
+	cur, err := w.stat(ctx, op.Path)
+	if errors.Is(err, remote.ErrNotFound) {
+		if !snap.OnRemote {
+			return false, nil
+		}
+		// Changed here, deleted there: the change wins and is uploaded
+		// again, into its directory, which may be gone too.
+		if _, err := w.nodes.RemoteDeleted(ctx, op); err != nil {
+			return false, err
+		}
+		if dir := path.Dir(op.Path); dir != "." {
+			return false, w.call(ctx, func(ctx context.Context, _ func()) error { return w.r.Mkdir(ctx, dir) })
+		}
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if cur.Kind != store.KindFile {
+		return false, fmt.Errorf("outbox: a %s is in the way on the remote", cur.Kind)
+	}
+	prec := w.r.Precision()
+	rv := cur.Version()
+	switch {
+	case rv.Same(snap.Version(), prec):
+		w.log.Info("the remote already has this content", "path", op.Path)
+		v := rv
+		if v.Hash == "" {
+			v.Hash = snap.Hash
+		}
+		return true, w.nodes.UploadDone(ctx, op, snap.Seq, v)
+	case snap.OnRemote && (snap.Expect == nil || rv.Same(*snap.Expect, prec)):
+		return false, nil
+	}
+	// Changed on both sides (or created on both sides): keep both.
+	if _, err := w.nodes.BothChanged(ctx, op, rv); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// checkDelete looks for a conflict before delete op runs: if someone
+// changed the file on the remote since the local copy was deleted, it
+// isn't deleted (PLAN.md §9). It reports done if the op needs nothing
+// more.
+func (w *Worker) checkDelete(ctx context.Context, op *store.Op) (bool, error) {
+	if op.Expect == nil {
+		return false, nil
+	}
+	cur, err := w.stat(ctx, op.Path)
+	if errors.Is(err, remote.ErrNotFound) {
+		w.log.Info("nothing to do on the remote", "op", op.Kind, "path", op.Path)
+		return true, w.nodes.OpDone(ctx, op)
+	}
+	if err != nil {
+		return false, err
+	}
+	rv := cur.Version()
+	if cur.Kind != store.KindFile || rv.Same(*op.Expect, w.r.Precision()) {
+		return false, nil
+	}
+	if _, err := w.nodes.LocalDeleted(ctx, op, rv); err != nil {
+		return false, err
+	}
+	if w.Relist != nil {
+		dir := path.Dir(op.Path)
+		if dir == "." {
+			dir = ""
+		}
+		w.Relist(dir)
+	}
+	return true, nil
 }
 
 func (w *Worker) report(err error) {
