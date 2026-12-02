@@ -1,0 +1,185 @@
+package dbusapi
+
+import (
+	"context"
+	"errors"
+	"sort"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/godbus/dbus/v5"
+
+	"github.com/PaulTrampert/cloud-fs/internal/dbustest"
+	"github.com/PaulTrampert/cloud-fs/internal/store"
+)
+
+type fake struct {
+	mu       sync.Mutex
+	hydrated []string
+	resolved []string
+}
+
+func (f *fake) Status(ctx context.Context, rel string) (string, bool, error) {
+	switch rel {
+	case "a.txt":
+		return "local", false, nil
+	case "d/c.txt":
+		return "conflict", true, nil
+	case "":
+		return "dir", false, nil
+	}
+	return "", false, store.ErrNotFound
+}
+
+func (f *fake) Hydrate(ctx context.Context, rel string) error {
+	if rel == "bad" {
+		return errors.New("remote is offline")
+	}
+	f.mu.Lock()
+	f.hydrated = append(f.hydrated, rel)
+	f.mu.Unlock()
+	return nil
+}
+
+func (f *fake) Conflicts(ctx context.Context) ([]*store.Conflict, error) {
+	return []*store.Conflict{{ID: 3, Kind: store.ConflictBothChanged, Path: "d/c.txt", CopyPath: "d/c (conflict).txt",
+		Created: time.Unix(1800000000, 0)}}, nil
+}
+
+func (f *fake) Resolve(ctx context.Context, id int64, keep string) error {
+	f.mu.Lock()
+	f.resolved = append(f.resolved, keep)
+	f.mu.Unlock()
+	return nil
+}
+
+func (f *fake) Refresh(ctx context.Context) error { return errors.New("remote is offline") }
+
+func (f *fake) Info(ctx context.Context) (map[string]any, error) {
+	return map[string]any{"remote": "srv:data", "files": int64(3)}, nil
+}
+
+func setup(t *testing.T) (*Service, *Client, *fake, *dbus.Conn) {
+	t.Helper()
+	addr := dbustest.Bus(t)
+	f := &fake{}
+	s, err := Serve(dbustest.Conn(t, addr), "work-1", "/home/u/Cloud", f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cc := dbustest.Conn(t, addr)
+	return s, NewClient(cc, "work-1"), f, cc
+}
+
+func TestBusName(t *testing.T) {
+	for in, want := range map[string]string{
+		"work":   "org.cloudfs.Daemon.work",
+		"work-1": "org.cloudfs.Daemon.work_2d1",
+		"a.b_c":  "org.cloudfs.Daemon.a_2eb_5fc",
+		"2nd":    "org.cloudfs.Daemon._32nd",
+	} {
+		if got := BusName(in); got != want {
+			t.Errorf("BusName(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestMethods(t *testing.T) {
+	_, c, f, _ := setup(t)
+	ctx := context.Background()
+	st, err := c.Status(ctx, []string{"/home/u/Cloud/a.txt", "d/c.txt", "/home/u/Cloud", "/elsewhere/x", "missing"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(st) != 3 || st["/home/u/Cloud/a.txt"].Status != "local" || st["d/c.txt"].Flags != FlagConflict ||
+		st["/home/u/Cloud"].Status != "dir" {
+		t.Errorf("status %+v", st)
+	}
+	if err := c.Hydrate(ctx, []string{"/home/u/Cloud/d", "x.txt"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Hydrate(ctx, []string{"bad"}); err == nil || !strings.Contains(err.Error(), "offline") {
+		t.Errorf("hydrate error %v", err)
+	}
+	if err := c.Hydrate(ctx, []string{"/etc/passwd"}); err == nil {
+		t.Error("path outside the mount accepted")
+	}
+	f.mu.Lock()
+	if got := strings.Join(f.hydrated, ","); got != "d,x.txt" {
+		t.Errorf("hydrated %s", got)
+	}
+	f.mu.Unlock()
+
+	cs, err := c.Conflicts(ctx)
+	if err != nil || len(cs) != 1 || cs[0].Path != "/home/u/Cloud/d/c.txt" || cs[0].CopyPath != "/home/u/Cloud/d/c (conflict).txt" ||
+		cs[0].Kind != "both-changed" || cs[0].Created != 1800000000 {
+		t.Errorf("conflicts %+v, %v", cs, err)
+	}
+	if err := c.Resolve(ctx, "/home/u/Cloud/d/c (conflict).txt", "local"); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Resolve(ctx, "a.txt", "local"); err == nil || !strings.Contains(err.Error(), "no unresolved conflict") {
+		t.Errorf("resolve without conflict: %v", err)
+	}
+	if err := c.Refresh(ctx); err == nil || !strings.Contains(err.Error(), "offline") {
+		t.Errorf("refresh %v", err)
+	}
+	info, err := c.Info(ctx)
+	if err != nil || info["remote"] != "srv:data" || info["files"] != int64(3) {
+		t.Errorf("info %v, %v", info, err)
+	}
+}
+
+func TestNotRunning(t *testing.T) {
+	addr := dbustest.Bus(t)
+	c := NewClient(dbustest.Conn(t, addr), "nope")
+	if _, err := c.Conflicts(context.Background()); !errors.Is(err, ErrNotRunning) && !strings.Contains(err.Error(), ErrNotRunning.Error()) {
+		t.Errorf("err = %v", err)
+	}
+}
+
+func TestOneDaemonPerProfile(t *testing.T) {
+	addr := dbustest.Bus(t)
+	if _, err := Serve(dbustest.Conn(t, addr), "p", "/m", &fake{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Serve(dbustest.Conn(t, addr), "p", "/m", &fake{}); err == nil {
+		t.Error("second daemon for the same profile accepted")
+	}
+}
+
+func TestSignals(t *testing.T) {
+	s, _, _, cc := setup(t)
+	cc.AddMatchSignal(dbus.WithMatchInterface(Iface))
+	ch := make(chan *dbus.Signal, 10)
+	cc.Signal(ch)
+	for range 20 {
+		s.StatusChanged("a.txt")
+	}
+	s.StatusChanged("d/b.txt")
+	s.ConflictDetected(&store.Conflict{Kind: store.ConflictLocalDeleted, Path: "x.txt"})
+	s.ConnectivityChanged("offline")
+	got := map[string][]any{}
+	timeout := time.After(2 * time.Second)
+	for len(got) < 3 {
+		select {
+		case sig := <-ch:
+			got[sig.Name] = sig.Body
+		case <-timeout:
+			t.Fatalf("signals %v", got)
+		}
+	}
+	paths := got[Iface+".StatusChanged"][0].([]string)
+	sort.Strings(paths)
+	if strings.Join(paths, ",") != "/home/u/Cloud/a.txt,/home/u/Cloud/d/b.txt" {
+		t.Errorf("StatusChanged %v (should be one batch)", paths)
+	}
+	if b := got[Iface+".ConflictDetected"]; b[0] != "/home/u/Cloud/x.txt" || b[1] != "local-deleted" {
+		t.Errorf("ConflictDetected %v", b)
+	}
+	if b := got[Iface+".ConnectivityChanged"]; b[0] != "offline" {
+		t.Errorf("ConnectivityChanged %v", b)
+	}
+}
