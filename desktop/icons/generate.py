@@ -7,26 +7,26 @@ The app and tray mark is a small cloud resting on a drive slab. File badges
 are white rings with a coloured glyph: a dashed empty ring is "not on this
 disk yet", a filled dot is "here", and a filled red disc is an error.
 
-The brand colour only marks cloud-fs itself and "here"; it must stay clear of
-the colours that carry meaning in the badges (amber, orange, red, the
-syncing blue and the offline grey). "petrol-green" tries a success green on
-the "here" dot instead.
+The brand colour only marks cloud-fs itself (the app and tray mark); it must
+stay clear of the colours that carry meaning in the badges (the success green
+of "here", amber, orange, red, the syncing blue and the offline grey). "Here"
+is green rather than the brand colour because users of other sync clients
+read green as "fine".
 """
 
 import pathlib
 import sys
 
-# brand: the slab and "here"; light: the cloud on the slab; muted: cloud-only;
-# here (optional): the "here" dot and ring, when it isn't the brand colour.
+# brand: the slab; light: the cloud on the slab; muted: cloud-only.
 SCHEMES = {
     "petrol": ("#2f6f8f", "#86b6cf", "#6f8a99"),
-    "petrol-green": ("#2f6f8f", "#86b6cf", "#6f8a99", "#26a269"),
     "teal": ("#14868c", "#6cc6c9", "#6a9496"),
     "berry": ("#b03a83", "#e48bc0", "#9a7189"),
     "cocoa": ("#9a6a45", "#d2a985", "#8f7a6a"),
 }
 DEFAULT = "petrol"
 
+HERE = "#26a269"
 PENDING = "#b07800"
 SYNCING = "#2a6fd6"
 CONFLICT = "#e66100"
@@ -83,7 +83,7 @@ def svg(body):
     return f'<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16">{body}</svg>\n'
 
 
-def icons(brand, light, muted, here=None):
+def icons(brand, light, muted):
     on, off = mark(brand, light), mark(GREY, GREY_LIGHT)
     return {
         "apps/cloudfs.svg": on,
@@ -94,7 +94,7 @@ def icons(brand, light, muted, here=None):
         "status/cloudfs-tray-offline.svg": off + corner(ring(GREY, "slash")),
         "status/cloudfs-tray-paused.svg": off + corner(ring(GREY, "pause")),
         "emblems/emblem-cloudfs-cloud-only.svg": ring(muted, "none", dashed=True),
-        "emblems/emblem-cloudfs-local.svg": ring(here or brand, "dot"),
+        "emblems/emblem-cloudfs-local.svg": ring(HERE, "dot"),
         "emblems/emblem-cloudfs-local-only.svg": ring(LOCAL_ONLY, "minus"),
         "emblems/emblem-cloudfs-pending-upload.svg": ring(PENDING, "up"),
         "emblems/emblem-cloudfs-syncing.svg": ring(SYNCING, "sync"),
