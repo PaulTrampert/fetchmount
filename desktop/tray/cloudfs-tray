@@ -1,0 +1,9 @@
+#!/usr/bin/python3
+# Launcher: the package is installed next to this script's share directory.
+import os
+import sys
+
+sys.path.insert(0, os.environ.get("CLOUDFS_TRAY_LIB", "/usr/share/cloudfs/tray"))
+from cloudfs_tray.__main__ import main  # noqa: E402
+
+sys.exit(main())

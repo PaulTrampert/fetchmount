@@ -1,0 +1,10 @@
+{
+    "KPlugin": {
+        "Id": "cloudfsactions",
+        "Name": "cloud-fs",
+        "Description": "Download files now and resolve sync conflicts in cloud-fs folders",
+        "Icon": "cloudfs",
+        "MimeTypes": ["application/octet-stream", "inode/directory"],
+        "EnabledByDefault": true
+    }
+}

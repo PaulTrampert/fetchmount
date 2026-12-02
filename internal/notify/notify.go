@@ -2,7 +2,8 @@
 // for conflicts and for files that can't be opened offline (PLAN.md §8.3, §9).
 //
 // A conflict notification has Keep mine / Keep theirs / Keep both buttons,
-// and its default action shows the files in the file manager. GNOME shows
+// and its default action opens the tray's conflict view (or, without the
+// tray, shows the files in the file manager). GNOME shows
 // the buttons only on hover, so the body says what happened and what was
 // done on its own. After an action the notification is closed, since
 // Plasma keeps resident notifications on screen.
@@ -119,7 +120,7 @@ func (n *Notifier) Conflict(c *store.Conflict) {
 	default:
 		return
 	}
-	actions = append(actions, ActionDefault, "Show files")
+	actions = append(actions, ActionDefault, "Show conflict")
 	n.send(summary, body, "dialog-warning", actions, true, func(id uint32) {
 		n.mu.Lock()
 		n.conflicts[id] = c
@@ -202,7 +203,9 @@ func (n *Notifier) act(id uint32, c *store.Conflict, key string) {
 			n.o.Log.Warn("resolving a conflict from its notification", "conflict", c.ID, "err", err)
 		}
 	case key == ActionDefault:
-		n.showFiles(c)
+		if !n.showTray() {
+			n.showFiles(c)
+		}
 		return // leave the notification, so a choice can still be made
 	default:
 		return
@@ -212,8 +215,26 @@ func (n *Notifier) act(id uint32, c *store.Conflict, key string) {
 	n.o.Conn.Object(busName, objPath).CallWithContext(ctx, iface+".CloseNotification", 0, id)
 }
 
+// The tray app's D-Bus service (desktop/tray).
+const (
+	TrayName = "org.cloudfs.Tray"
+	trayPath = dbus.ObjectPath("/org/cloudfs/Tray")
+)
+
+// showTray opens the tray's conflict view, and reports whether it could.
+func (n *Notifier) showTray() bool {
+	ctx, cancel := context.WithTimeout(context.Background(), n.o.Timeout)
+	defer cancel()
+	err := n.o.Conn.Object(TrayName, trayPath).CallWithContext(ctx, TrayName+".ShowConflicts", 0).Err
+	if err != nil {
+		n.o.Log.Debug("no tray to show the conflict", "err", err)
+		return false
+	}
+	return true
+}
+
 // showFiles asks the file manager (org.freedesktop.FileManager1) to show
-// conflict c's files. The tray's conflict view replaces this in M3.
+// conflict c's files, when the tray isn't running.
 func (n *Notifier) showFiles(c *store.Conflict) {
 	uris := []string{fileURI(n.o.Root, c.Path)}
 	if c.CopyPath != "" {

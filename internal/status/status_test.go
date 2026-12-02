@@ -1,6 +1,8 @@
 package status
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/PaulTrampert/cloud-fs/internal/store"
@@ -29,6 +31,16 @@ func TestOf(t *testing.T) {
 	} {
 		if got := Of(&tc.n, tc.f); got != tc.want {
 			t.Errorf("Of(%+v, %+v) = %s, want %s", tc.n, tc.f, got, tc.want)
+		}
+	}
+}
+
+// Every status a file can have has a badge in the icon set (PLAN.md §10.2).
+func TestEveryStatusHasAnEmblem(t *testing.T) {
+	for _, s := range All {
+		p := filepath.Join("..", "..", "desktop", "icons", "hicolor", "scalable", "emblems", "emblem-cloudfs-"+s+".svg")
+		if _, err := os.Stat(p); err != nil {
+			t.Errorf("status %s: %v", s, err)
 		}
 	}
 }
