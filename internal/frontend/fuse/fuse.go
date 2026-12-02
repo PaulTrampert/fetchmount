@@ -25,6 +25,7 @@ import (
 
 	"github.com/PaulTrampert/cloud-fs/internal/conn"
 	nodemgr "github.com/PaulTrampert/cloud-fs/internal/node"
+	"github.com/PaulTrampert/cloud-fs/internal/status"
 	"github.com/PaulTrampert/cloud-fs/internal/store"
 )
 
@@ -35,14 +36,14 @@ const StatusXattr = "user.cloudfs.status"
 // monitor's state: online, degraded or offline.
 const ConnectivityXattr = "user.cloudfs.connectivity"
 
-// Status values reported through StatusXattr.
+// Status values reported through StatusXattr (see package status).
 const (
-	StatusCloudOnly = "cloud-only"     // stub
-	StatusLocal     = "local"          // hydrated, in sync
-	StatusPending   = "pending-upload" // changed locally, upload queued
-	StatusLocalOnly = "local-only"     // matches the ignore list; never synced
-	StatusConflict  = "conflict"       // part of an unresolved conflict (PLAN.md §9)
-	StatusDir       = "dir"
+	StatusCloudOnly = status.CloudOnly
+	StatusLocal     = status.Local
+	StatusPending   = status.Pending
+	StatusLocalOnly = status.LocalOnly
+	StatusConflict  = status.Conflict
+	StatusDir       = status.Dir
 )
 
 // Lister lists directories the first walk hasn't reached yet.
@@ -597,27 +598,11 @@ func (n *node) Link(ctx context.Context, target fs.InodeEmbedder, name string, o
 }
 
 func (f *FS) status(ctx context.Context, n *store.Node) string {
+	in := false
 	if !n.IsDir() {
-		if in, err := f.opts.DB.InConflict(ctx, n.ID); err == nil && in {
-			return StatusConflict
-		}
+		in, _ = f.opts.DB.InConflict(ctx, n.ID)
 	}
-	return status(n)
-}
-
-func status(n *store.Node) string {
-	switch {
-	case n.IsDir():
-		return StatusDir
-	case n.State == store.StateStub:
-		return StatusCloudOnly
-	case n.LocalOnly:
-		return StatusLocalOnly
-	case n.State == store.StateDirty:
-		return StatusPending
-	default:
-		return StatusLocal
-	}
+	return status.Of(n, in)
 }
 
 // Getxattr implements fs.NodeGetxattrer.
