@@ -104,6 +104,10 @@ class FolderRow(QFrame):
         status = QLabel(f.status())
         status.setObjectName("status")
         text.addWidget(status)
+        if f.usage():
+            usage = QLabel(f.usage())
+            usage.setObjectName("usage")
+            text.addWidget(usage)
         for p in problems:
             text.addWidget(ProblemLine(p))
         where = QLabel(f"{f.account(prov.label if prov else '')} · {f.remote_path}  →  "
@@ -324,7 +328,7 @@ class MainWindow(QWidget):
         fs = self.folders()
         # Rebuild only when something shown changed: a rebuild closes an
         # open menu.
-        shape = [(f.row, f.status(), [(p.kind, p.text, p.actions) for p in f.problems()],
+        shape = [(f.row, f.status(), f.usage(), [(p.kind, p.text, p.actions) for p in f.problems()],
                   f.live and (f.live.paused, f.live.offline), f.name in self.busy) for f in fs]
         shape = json.dumps(shape, sort_keys=True, default=str) + str(self.loaded)
         if shape == self._shape:

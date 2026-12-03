@@ -10,8 +10,10 @@ InfoProvider and MenuProvider and passes everything here.
   emblem-cloudfs-* emblem. The daemon's StatusChanged signal, from every
   profile's daemon at once, repaints the files the file manager has asked
   about (invalidate_extension_info).
-- Context menu: only actions the daemon implements (Download Now, and on a
-  file in conflict the conflict's choices); pin and free come with M7.
+- Context menu: Download Now, Always Keep on This Device (pin; GTK menu
+  items can't show a check mark, so a pinned selection gets "✓ " in front
+  of the label), Free Up Space, and on a file in conflict the conflict's
+  choices. A pinned folder shows the pinned emblem (its status is "dir").
 
 Entries that come or go on the remote need nothing here: the daemon makes
 the kernel raise inotify events for them, which the file manager watches.
@@ -28,9 +30,10 @@ from gi.repository import Gio, GLib
 IFACE = "org.cloudfs.Daemon"
 OBJECT_PATH = "/org/cloudfs/Daemon"
 STATUS_XATTR = "user.cloudfs.status"
+PINNED_XATTR = "user.cloudfs.pinned"
 
-# Statuses that have a badge; "dir" has none.
-SHOWN = ("cloud-only", "local", "pending-upload", "syncing", "conflict", "error", "local-only")
+# Statuses that have a badge; "dir" has none (unless it is pinned).
+SHOWN = ("cloud-only", "local", "pinned", "pending-upload", "syncing", "conflict", "error", "local-only")
 
 _LOG = os.environ.get("CLOUDFS_FM_LOG")
 
@@ -115,7 +118,18 @@ def status(path):
         return ""
 
 
-def emblem(st):
+def pinned(path):
+    """Whether a path is always kept on this device (pinned itself or
+    through a folder above it)."""
+    try:
+        return os.getxattr(path, PINNED_XATTR) == b"1"
+    except OSError:
+        return False
+
+
+def emblem(st, is_pinned=False):
+    if st == "dir" and is_pinned:
+        return "emblem-cloudfs-pinned"
     return "emblem-cloudfs-" + st if st in SHOWN else ""
 
 
@@ -144,6 +158,27 @@ def choices_for(kind):
 # Statuses on which Download Now does something. An error hides whether
 # the file is downloaded; Hydrate does nothing for one that is.
 DOWNLOADABLE = ("cloud-only", "dir", "error")
+# Statuses on which Free Up Space may free something. A file in conflict
+# gets only the conflict's choices.
+FREEABLE = ("local", "pinned", "dir", "error")
+
+PIN_LABEL = "Always Keep on This Device"
+
+# Why Free kept a file (node.Kept* in the daemon).
+KEPT_REASONS = {
+    "changed": "has changes not uploaded yet",
+    "open": "is open in a program",
+    "pinned": "is always kept on this device",
+    "local-only": "is never synced",
+}
+
+
+def kept_text(kept):
+    """A notification body for the files Free kept."""
+    lines = ["%s %s" % (os.path.basename(p), KEPT_REASONS.get(why, why)) for p, why in kept[:5]]
+    if len(kept) > 5:
+        lines.append("and %d more" % (len(kept) - 5))
+    return "\n".join(lines)
 
 
 class Core:
@@ -160,6 +195,7 @@ class Core:
         self.name = name  # menu item names: "<name>::download"
         self.mounts = Mounts()
         self.status = status
+        self.pinned = pinned
         self.seen = {}
         self.bus = bus
         if self.bus is None:
@@ -187,17 +223,21 @@ class Core:
         if len(self.seen) > self.MAX_SEEN:
             self.seen.clear()
         self.seen[path] = fi
-        e = emblem(self.status(path))
+        e = self._emblem(path)
         if e:
             fi.add_emblem(e)
         log("overlay", path, e)
+
+    def _emblem(self, path):
+        st = self.status(path)
+        return emblem(st, st == "dir" and self.pinned(path))
 
     def _status_changed(self, conn, sender, path, iface, signal, params):
         for p in params.unpack()[0]:
             fi = self.seen.get(p)
             if fi is None:
                 continue
-            log("repaint", p, emblem(self.status(p)))
+            log("repaint", p, self._emblem(p))
             fi.invalidate_extension_info()
 
     # Context menu.
@@ -206,6 +246,7 @@ class Core:
         """The cloud-fs items for a selection: all in one mount (one
         daemon), or none."""
         paths, profile, download, only = [], None, False, ""
+        freeable, pinnable, all_pinned = False, True, True
         for fi in files:
             if fi.get_uri_scheme() != "file":
                 return []
@@ -218,12 +259,26 @@ class Core:
             paths.append(p)
             only = self.status(p)
             download = download or only in DOWNLOADABLE
+            freeable = freeable or only in FREEABLE
+            pinnable = pinnable and only not in ("", "local-only", "conflict")
+            all_pinned = all_pinned and self.pinned(p)
         if not paths:
             return []
         items = []
         if download:
             it = self._item("download", "Download Now", "Download the selected files now")
             it.connect("activate", lambda _it: self.download(profile, paths))
+            items.append(it)
+        if pinnable:
+            label = ("✓ " if all_pinned else "") + PIN_LABEL
+            tip = ("Let these files be freed up to make room" if all_pinned
+                   else "Download these files and keep them on this device")
+            it = self._item("pin", label, tip)
+            it.connect("activate", lambda _it: self.pin(profile, paths, not all_pinned))
+            items.append(it)
+        if freeable:
+            it = self._item("free", "Free Up Space", "Remove the downloaded copies; they stay in the cloud")
+            it.connect("activate", lambda _it: self.free(profile, paths))
             items.append(it)
         if len(paths) == 1 and only == "conflict":
             it = self._conflict_menu(profile, paths[0])
@@ -278,21 +333,41 @@ class Core:
         log("download", paths)
         self._call(profile, "Hydrate", GLib.Variant("(as)", (paths,)), "Downloading failed")
 
+    def pin(self, profile, paths, on):
+        log("pin", paths, on)
+        self._call(profile, "Pin", GLib.Variant("(asb)", (paths, on)), "Changing what is kept on this device failed")
+
+    def free(self, profile, paths):
+        log("free", paths)
+
+        def done(reply):
+            _freed, kept = reply.unpack()
+            if kept:
+                log("kept", kept)
+                self._failed("Some files were kept on this device", kept_text(kept))
+
+        # From a menu, freeing a pinned file unpins it (as in other sync
+        # clients); the CLI asks for --unpin.
+        self._call(profile, "Free", GLib.Variant("(asb)", (paths, True)), "Freeing up space failed", done)
+
     def resolve(self, profile, path, keep):
         log("resolve", path, keep)
         self._call(profile, "Resolve", GLib.Variant("(ss)", (path, keep)), "Resolving the conflict failed")
 
-    def _call(self, profile, method, args, what):
+    def _call(self, profile, method, args, what, then=None):
         if self.bus is None:
             self._failed(what, "no session bus")
             return
 
         def done(conn, res):
             try:
-                conn.call_finish(res)
+                reply = conn.call_finish(res)
             except GLib.Error as e:
                 Gio.DBusError.strip_remote_error(e)
                 self._failed(what, e.message)
+                return
+            if then is not None:
+                then(reply)
 
         self.bus.call(bus_name(profile), OBJECT_PATH, IFACE, method, args, None,
                       Gio.DBusCallFlags.NONE, GLib.MAXINT, None, done)

@@ -123,12 +123,27 @@ inline QString status(const QString &path)
     return n > 0 ? QString::fromLatin1(buf, int(n)) : QString();
 }
 
-// emblem returns the overlay icon for a status, or "" for none.
-inline QString emblem(const QString &status)
+// pinned reports whether path is always kept on this device (the
+// user.cloudfs.pinned xattr: pinned itself or through a folder above it).
+inline bool pinned(const QString &path)
 {
+    char buf[8];
+    const QByteArray p = QFile::encodeName(path);
+    const ssize_t n = getxattr(p.constData(), "user.cloudfs.pinned", buf, sizeof buf);
+    return n == 1 && buf[0] == '1';
+}
+
+// emblem returns the overlay icon for a status, or "" for none. A folder
+// ("dir") has none unless it is pinned.
+inline QString emblem(const QString &status, bool isPinned = false)
+{
+    if (status == QLatin1String("dir") && isPinned) {
+        return QStringLiteral("emblem-cloudfs-pinned");
+    }
     static const QStringList shown{
         QStringLiteral("cloud-only"),
         QStringLiteral("local"),
+        QStringLiteral("pinned"),
         QStringLiteral("pending-upload"),
         QStringLiteral("syncing"),
         QStringLiteral("conflict"),
@@ -160,6 +175,13 @@ inline QString busName(const QString &profile)
 inline QDBusMessage call(const QString &profile, const QString &method)
 {
     return QDBusMessage::createMethodCall(busName(profile), ObjectPath, Iface, method);
+}
+
+// emblemFor returns path's overlay icon.
+inline QString emblemFor(const QString &path)
+{
+    const QString st = status(path);
+    return emblem(st, st == QLatin1String("dir") && pinned(path));
 }
 
 } // namespace cloudfs

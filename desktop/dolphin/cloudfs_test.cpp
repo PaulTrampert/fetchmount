@@ -35,7 +35,9 @@ private Q_SLOTS:
     {
         QCOMPARE(cloudfs::emblem(QStringLiteral("cloud-only")), QStringLiteral("emblem-cloudfs-cloud-only"));
         QCOMPARE(cloudfs::emblem(QStringLiteral("pending-upload")), QStringLiteral("emblem-cloudfs-pending-upload"));
+        QCOMPARE(cloudfs::emblem(QStringLiteral("pinned")), QStringLiteral("emblem-cloudfs-pinned"));
         QCOMPARE(cloudfs::emblem(QStringLiteral("dir")), QString());
+        QCOMPARE(cloudfs::emblem(QStringLiteral("dir"), true), QStringLiteral("emblem-cloudfs-pinned"));
         QCOMPARE(cloudfs::emblem(QStringLiteral("something-new")), QString());
     }
 };

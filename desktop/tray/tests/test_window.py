@@ -113,6 +113,9 @@ class WindowTest(unittest.TestCase):
         self.load(rows=rows)
         until("marked", lambda: self.row("work") is not None and self.row("work").findChild(QPushButton, "action:resolve"))
         self.assertIsNotNone(self.row("work").findChild(QWidget, "problem-conflicts"))
+        # The folder's local usage, from the daemon (the fake's 1 KiB).
+        self.assertEqual(self.row("work").findChild(QLabel, "usage").text(), "1 KiB on this device")
+        self.assertIsNone(self.row("nas").findChild(QLabel, "usage"))
         self.assertIsNone(self.row("nas").findChild(QPushButton, "action:resolve"))
         self.button(self.row("work"), "action:resolve").click()
         cw = self.win.conflicts

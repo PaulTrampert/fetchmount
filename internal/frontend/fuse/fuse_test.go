@@ -900,3 +900,71 @@ func TestProbeDoesNotHydrate(t *testing.T) {
 		t.Errorf("probe of a downloaded file: %q, %v", b, err)
 	}
 }
+
+func pinnedXattr(t *testing.T, path string) string {
+	t.Helper()
+	buf := make([]byte, 8)
+	n, err := syscall.Getxattr(path, PinnedXattr, buf)
+	if err != nil {
+		t.Fatalf("getxattr %s: %v", path, err)
+	}
+	return string(buf[:n])
+}
+
+// Freeing through the node manager while the file is open through the
+// mount (PLAN.md §8.8): refused while open, and once freed the file is a
+// stub again that downloads on the next read. Pinning shows in both
+// xattrs.
+func TestFreeAndPinThroughMount(t *testing.T) {
+	e := mount(t, true)
+	ctx := context.Background()
+	b, err := os.ReadFile(e.p("docs/report.md"))
+	if err != nil || string(b) != "# Report\n" {
+		t.Fatalf("read = %q, %v", b, err)
+	}
+	n, err := e.db.LookupPath(ctx, "docs/report.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.Open(e.p("docs/report.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := e.nodes.Free(ctx, n.ID, false)
+	if err != nil || res.Files != 0 || len(res.Kept) != 1 || res.Kept[0].Reason != nodemgr.KeptOpen {
+		t.Errorf("free while open: %+v %v", res, err)
+	}
+	f.Close()
+	if res, err = e.nodes.Free(ctx, n.ID, false); err != nil || res.Files != 1 {
+		t.Fatalf("free: %+v %v", res, err)
+	}
+	if st := xattr(t, e.p("docs/report.md")); st != StatusCloudOnly {
+		t.Errorf("status after free %s", st)
+	}
+	var st syscall.Stat_t
+	eventually(t, "blocks of a freed file", func() bool {
+		syscall.Stat(e.p("docs/report.md"), &st)
+		return st.Blocks == 0 && st.Size == 9
+	})
+	calls := e.r.Calls(remotetest.OpOpen, "docs/report.md")
+	if b, err = os.ReadFile(e.p("docs/report.md")); err != nil || string(b) != "# Report\n" {
+		t.Fatalf("read after free = %q, %v", b, err)
+	}
+	if e.r.Calls(remotetest.OpOpen, "docs/report.md") != calls+1 {
+		t.Error("a freed file was not downloaded again")
+	}
+
+	d, _ := e.db.LookupPath(ctx, "docs")
+	if err := e.nodes.Pin(ctx, d.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	if pinnedXattr(t, e.p("docs/deep/er/file.bin")) != "1" || pinnedXattr(t, e.p("hello.txt")) != "0" {
+		t.Error("pinned xattr")
+	}
+	if st := xattr(t, e.p("docs/report.md")); st != StatusPinned {
+		t.Errorf("status of a downloaded pinned file %s", st)
+	}
+	if st := xattr(t, e.p("docs/deep/er/file.bin")); st != StatusCloudOnly {
+		t.Errorf("status of a pinned stub %s", st)
+	}
+}
