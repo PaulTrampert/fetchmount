@@ -168,6 +168,7 @@ class FieldsForm(QWidget):
                 h.setContentsMargins(0, 0, 0, 0)
                 edit = QLineEdit(v)
                 edit.setPlaceholderText(f.placeholder)
+                edit.setAccessibleName(f.label)
                 edit.textChanged.connect(self.changed)
                 h.addWidget(edit, 1)
                 pick = QPushButton(QIcon.fromTheme("document-open"), "Choose…")
@@ -182,7 +183,8 @@ class FieldsForm(QWidget):
                     w.setEchoMode(QLineEdit.EchoMode.Password)
                 w.textChanged.connect(self.changed)
             w.setObjectName(f"field:{f.key}")
-            w.setAccessibleName(f.label)
+            if f.kind != "file":  # the text box inside has the name
+                w.setAccessibleName(f.label)
             self.widgets[f.key] = w
             label = f.label + ("" if f.required or f.kind not in ("text", "password", "file") else " (optional)")
             form.addRow(label, w)
@@ -283,6 +285,7 @@ class RemoteFolders(QTreeWidget):
             self._list(item)
 
     def path(self) -> str:
-        item = self.currentItem() or self.top
+        sel = self.selectedItems()  # what accessibility tools set
+        item = (sel[0] if sel else None) or self.currentItem() or self.top
         p = item.data(0, Qt.ItemDataRole.UserRole)
         return p if isinstance(p, str) else ""

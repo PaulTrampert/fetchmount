@@ -53,6 +53,7 @@ class FolderTest(unittest.TestCase):
         live = Profile(bus_name=state.bus_name("work"), name="work", connectivity="auth", conflicts=1, errors=2)
         f = Folder(dict(ROW, state="running"), live)
         self.assertEqual(self.kinds(f), ["signin", "conflicts", "errors"])
+        self.assertEqual(f.conflicts, 1)
         self.assertEqual(f.status(), "Needs sign-in · 1 conflict · 2 errors")
         # Running, but the tray hasn't read the daemon yet: the CLI's view.
         f = Folder(dict(ROW, state="running", daemon={"connectivity": "offline"}))

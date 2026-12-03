@@ -9,6 +9,7 @@ the downloaded files (moving it is deferred).
 from __future__ import annotations
 
 import json
+import os
 
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QIcon
@@ -219,6 +220,8 @@ class EditDialog(QDialog):
             if fl.key == "url" and new:
                 new = providers.webdav_url(self.prov.preset.get("vendor", "other"), new, values.get("user", ""))
             old = self.loaded.get(fl.key, fl.default if fl.kind != "check" else "false")
+            if fl.kind == "file":
+                old = os.path.expanduser(old) if old else ""  # the form shows ~ expanded
             if new.strip() != old:
                 out[fl.key] = new.strip()
         return out
@@ -234,7 +237,14 @@ class EditDialog(QDialog):
             return
         changes = self.changes()
         if not changes:
-            self.accept()
+            if self.focus_key:
+                # Opened to sign in again, saved as it was: the server side
+                # was fixed, say. Restart now rather than wait for the
+                # daemon's next try (minutes, after a refused sign-in).
+                self.buttons.setEnabled(False)
+                restart_users(self.win, self.f.remote_name, then=self.accept)
+            else:
+                self.accept()
             return
         self.buttons.setEnabled(False)
         conv = cli.Conversation(["remote", "edit", self.f.remote_name, "--json"], changes, self)

@@ -77,6 +77,7 @@ class ConflictWindow(QWidget):
         self.setWindowTitle("Sync Conflicts — cloud-fs")
         self.setWindowIcon(QIcon.fromTheme("cloudfs"))
         self.resize(640, 420)
+        self.only: str | None = None  # a profile's bus name: its conflicts only
         outer = QVBoxLayout(self)
         self.summary = QLabel()
         outer.addWidget(self.summary)
@@ -96,7 +97,12 @@ class ConflictWindow(QWidget):
         daemons.failed.connect(lambda *_: self._reset())
         self.update_rows()
 
-    def present(self) -> None:
+    def present(self, only: str | None = None) -> None:
+        """Show the window: every folder's conflicts, or only those of one
+        profile (its bus name), when opened from that folder."""
+        if only != self.only:
+            self.only = only
+            self._shape = None
         self.update_rows()
         self.show()
         self.raise_()
@@ -107,7 +113,10 @@ class ConflictWindow(QWidget):
         self.update_rows()
 
     def update_rows(self) -> None:
-        items = [(p, c) for p in self.daemons.sorted() for c in p.conflict_list]
+        profiles = [p for p in self.daemons.sorted() if self.only is None or p.bus_name == self.only]
+        items = [(p, c) for p in profiles for c in p.conflict_list]
+        where = f" in {profiles[0].name}" if self.only is not None and profiles else ""
+        self.setWindowTitle(f"Sync Conflicts{where} — cloud-fs")
         # The local root is in it: rows show paths relative to it once known.
         shape = [(p.bus_name, p.local, c.id, c.path, c.copy_path) for p, c in items]
         if shape == self._shape:
@@ -123,5 +132,5 @@ class ConflictWindow(QWidget):
         need = self.body.minimumSizeHint().width() + self.scroll.verticalScrollBar().sizeHint().width() + \
             2 * self.scroll.frameWidth() + self.layout().contentsMargins().left() + self.layout().contentsMargins().right()
         self.setMinimumWidth(need)
-        self.summary.setText(state.plural(len(items), "unresolved conflict") if items else
-                             "No conflicts. Everything that changed in two places has been sorted out.")
+        self.summary.setText(state.plural(len(items), "unresolved conflict") + where if items else
+                             f"No conflicts{where}. Everything that changed in two places has been sorted out.")

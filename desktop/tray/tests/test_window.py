@@ -75,7 +75,8 @@ class WindowTest(unittest.TestCase):
         self.assertIn("me@nas.lan", nas.findChild(QLabel, "where").text())
         bad = self.row("bad")
         self.assertEqual(bad.findChild(QLabel, "status").text(), "Stopped after an error")
-        self.button(bad.findChild(QWidget, "problem-failed"), "action:start").click()
+        self.assertIsNotNone(bad.findChild(QWidget, "problem-failed"))
+        self.button(bad, "action:start").click()
         until("start called", lambda: "start bad" in self.args())
 
     def test_needs_signin_live(self):
@@ -89,7 +90,7 @@ class WindowTest(unittest.TestCase):
                                          {"type": "question", "name": "config_driveid", "examples": [
                                              {"value": "d1", "help": "OneDrive (personal)"}], "exclusive": True}]})
         until("banner", lambda: self.row("od") and self.row("od").findChild(QWidget, "problem-signin"))
-        self.button(self.row("od").findChild(QWidget, "problem-signin"), "action:signin").click()
+        self.button(self.row("od"), "action:signin").click()
         dlg = self.win.dialog
         until("question", lambda: dlg.findChild(QWidget, "question") is not None)
         self.assertIn("Which drive", dlg.findChild(QWidget, "question").findChild(QLabel).text())
@@ -98,6 +99,28 @@ class WindowTest(unittest.TestCase):
         rec = next(c for c in self.calls() if c["args"][:2] == ["remote", "reconnect"])
         self.assertEqual(rec["settings"], {"config_is_local": "true"})
         self.assertEqual(rec["answers"], ["d1"])
+
+    def test_conflicts(self):
+        # A conflict is a line of the folder's row, with a button that opens the
+        # conflict window on that folder's conflicts only.
+        work, other = Fake("work", "/tmp/Work"), Fake("other", "/tmp/Other")
+        self.addCleanup(work.stop)
+        self.addCleanup(other.stop)
+        work.do("conflict both-changed d/a.txt d/a (conflict).txt")
+        other.do("conflict local-deleted b.txt")
+        rows = [dict(SFTP_ROW, name=n, local=f"/tmp/{n.title()}", state="running", active="active")
+                for n in ("work", "other", "nas")]
+        self.load(rows=rows)
+        until("marked", lambda: self.row("work") is not None and self.row("work").findChild(QPushButton, "action:resolve"))
+        self.assertIsNotNone(self.row("work").findChild(QWidget, "problem-conflicts"))
+        self.assertIsNone(self.row("nas").findChild(QPushButton, "action:resolve"))
+        self.button(self.row("work"), "action:resolve").click()
+        cw = self.win.conflicts
+        until("scoped", lambda: cw.isVisible() and cw.summary.text() == "1 unresolved conflict in work")
+        self.assertEqual(cw.windowTitle(), "Sync Conflicts in work — cloud-fs")
+        cw.present()  # from the tray: every folder
+        until("all", lambda: cw.summary.text() == "2 unresolved conflicts")
+        cw.close()
 
     def test_add_sftp(self):
         local = os.path.join(self.dir, "Cloud", "Nas")
@@ -184,7 +207,7 @@ class WindowTest(unittest.TestCase):
         self.assertEqual(add["settings"]["vendor"], "nextcloud")
 
     def test_edit_and_remove(self):
-        show = {"name": "nas", "type": "sftp", "settings": {"host": "nas.lan", "user": "me",
+        show = {"name": "nas", "type": "sftp", "settings": {"host": "nas.lan", "user": "me", "key_file": "~/.ssh/k",
                                                              "description": providers.APP_DESCRIPTION},
                 "secrets": ["pass"]}
         self.load(rows=[dict(SFTP_ROW, pending=2)], shows={"nas": show})

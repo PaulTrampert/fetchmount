@@ -257,6 +257,11 @@ class Folder:
         who = f"{user}@{server}" if user and server else (server or user)
         return " · ".join(x for x in (label or self.row.get("remote_type") or self.remote_name, who) if x)
 
+    @property
+    def conflicts(self) -> int:
+        """Conflicts waiting for the user to choose a version."""
+        return self.live.conflicts if self.live is not None else 0
+
     def status(self) -> str:
         """A one-line summary of where the profile stands."""
         if self.live is not None:
@@ -279,10 +284,10 @@ class Folder:
         connectivity = live.connectivity if live else str(info.get("connectivity", ""))
         if self.row.get("failing"):
             out.append(Problem("failed", "error",
-                               f"{self.name} stopped after an error, so the folder isn't synced or mounted.",
+                               "The folder isn't synced or mounted. Show Log, in the menu, says why.",
                                ["start", "log"]))
         elif live is None and self.row.get("daemon") is None and st in ("stopped", "inactive"):
-            out.append(Problem("stopped", "info", "Stopped: the folder isn't synced or mounted.", ["start"]))
+            out.append(Problem("stopped", "info", "The folder isn't synced or mounted until it is started.", ["start"]))
         if connectivity == "auth":
             out.append(Problem("signin", "error",
                                f"{self.account(label) or self.remote_name} no longer accepts the saved sign-in. "
@@ -295,8 +300,8 @@ class Folder:
         if live is not None:
             if live.conflicts:
                 out.append(Problem("conflicts", "warning",
-                                   f"{plural(live.conflicts, 'conflict')} to resolve: both versions were kept.",
-                                   ["resolve"]))
+                                   f"{plural(live.conflicts, 'file')} changed both here and on the remote: "
+                                   "choose which version to keep.", ["resolve"]))
             if live.errors:
                 out.append(Problem("errors", "warning",
                                    f"{plural(live.errors, 'file')} failed to sync.", ["activity"]))

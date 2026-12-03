@@ -100,7 +100,7 @@ class Tray(QObject):
             m.addSeparator()
         if n:
             a = m.addAction(QIcon.fromTheme("emblem-cloudfs-conflict"), f"Resolve Conflicts ({n})…")
-            a.triggered.connect(self.conflicts.present)
+            a.triggered.connect(lambda: self.conflicts.present())
         if recent:
             sub = m.addMenu("Recent Activity")
             roots = {p.bus_name: p.local for p in profiles}

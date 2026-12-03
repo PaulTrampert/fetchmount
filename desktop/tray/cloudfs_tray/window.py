@@ -9,8 +9,8 @@ from __future__ import annotations
 import json
 import subprocess
 
-from PySide6.QtCore import QSize, Qt, QTimer, QUrl
-from PySide6.QtGui import QAction, QDesktopServices, QIcon, QKeySequence
+from PySide6.QtCore import QPoint, QSize, Qt, QTimer, QUrl
+from PySide6.QtGui import QAction, QDesktopServices, QIcon, QKeySequence, QPainter, QPixmap
 from PySide6.QtWidgets import (QDialog, QDialogButtonBox, QFrame, QHBoxLayout, QLabel, QMenu, QMessageBox,
                                QPlainTextEdit, QPushButton, QScrollArea, QSizePolicy, QToolButton, QVBoxLayout,
                                QWidget)
@@ -25,37 +25,49 @@ from .state import Folder, Problem
 POLL_MS = 5000
 
 PROBLEM_ICONS = {"error": "dialog-error", "warning": "dialog-warning", "info": "dialog-information"}
-# Tints for problem banners, like KMessageWidget's: the theme's text colour
-# stays readable on them in light and dark themes.
-PROBLEM_TINTS = {"error": "rgba(218, 68, 83, 0.16)", "warning": "rgba(246, 116, 0, 0.16)",
-                 "info": "rgba(61, 174, 233, 0.14)"}
-ACTION_LABELS = {"start": "Start", "log": "Show Log", "signin": "Sign In Again…", "resolve": "Resolve…",
+# Problem lines take Breeze's negative and neutral text colours, readable on
+# light and dark backgrounds alike; info keeps the theme's text colour.
+PROBLEM_COLOURS = {"error": "#da4453", "warning": "#f67400"}
+# The emblem on a folder's icon: its most urgent problem.
+EMBLEMS = {"failed": "emblem-cloudfs-error", "signin": "emblem-cloudfs-error",
+           "conflicts": "emblem-cloudfs-conflict", "errors": "emblem-cloudfs-error", "offline": "dialog-warning"}
+ACTION_LABELS = {"start": "Start", "log": "Show Log", "signin": "Sign In Again…", "resolve": "Resolve Conflicts…",
                  "activity": "Show Activity"}
+
+
+def with_emblem(pix: QPixmap, emblem: str) -> QPixmap:
+    """pix with an emblem in its bottom-right corner, at half its size."""
+    out = QPixmap(pix)
+    size = pix.deviceIndependentSize().toSize()
+    e = icon(emblem, "dialog-warning").pixmap(size / 2)
+    p = QPainter(out)
+    p.drawPixmap(size.width() - size.width() // 2, size.height() - size.height() // 2, e)
+    p.end()
+    return out
 
 
 def icon(name: str, fallback: str = "cloudfs") -> QIcon:
     return QIcon.fromTheme(name, QIcon.fromTheme(fallback))
 
 
-class ProblemBanner(QFrame):
-    def __init__(self, p: Problem, act, parent: QWidget | None = None):
+class ProblemLine(QWidget):
+    """A problem, as a line of the folder's row: icon and text. Its action
+    is a button of the row."""
+
+    def __init__(self, p: Problem, parent: QWidget | None = None):
         super().__init__(parent)
         self.setObjectName(f"problem-{p.kind}")
-        self.setStyleSheet(f"#problem-{p.kind} {{ background: {PROBLEM_TINTS[p.severity]}; border-radius: 4px; }}")
         lay = QHBoxLayout(self)
-        lay.setContentsMargins(8, 6, 8, 6)
+        lay.setContentsMargins(0, 0, 0, 0)
         pic = QLabel()
-        pic.setPixmap(icon(PROBLEM_ICONS[p.severity]).pixmap(QSize(22, 22)))
+        pic.setPixmap(icon(PROBLEM_ICONS[p.severity]).pixmap(QSize(16, 16)))
         lay.addWidget(pic, 0, Qt.AlignmentFlag.AlignTop)
         text = QLabel(p.text)
         text.setWordWrap(True)
         text.setAccessibleName(p.text)
+        if p.severity in PROBLEM_COLOURS:
+            text.setStyleSheet(f"color: {PROBLEM_COLOURS[p.severity]};")
         lay.addWidget(text, 1)
-        for a in p.actions:
-            b = QPushButton(ACTION_LABELS[a])
-            b.setObjectName(f"action:{a}")
-            b.clicked.connect(lambda _=False, a=a: act(a))
-            lay.addWidget(b, 0, Qt.AlignmentFlag.AlignVCenter)
 
 
 class FolderRow(QFrame):
@@ -73,18 +85,27 @@ class FolderRow(QFrame):
 
         prov = providers.for_remote(str(f.row.get("remote_type", "")), str(f.row.get("vendor", "")))
         self.provider = prov
+        problems = f.problems(prov.label if prov else "")
         pic = QLabel()
-        pic.setPixmap(icon(prov.icon if prov else "folder-cloud").pixmap(QSize(40, 40)))
+        pix = icon(prov.icon if prov else "folder-cloud").pixmap(QSize(40, 40))
+        marked = next((p for p in problems if p.kind in EMBLEMS), None)
+        if marked is not None:
+            # The folder is marked, as the file manager marks files.
+            pix = with_emblem(pix, EMBLEMS[marked.kind])
+        pic.setPixmap(pix)
         top.addWidget(pic, 0, Qt.AlignmentFlag.AlignTop)
 
         text = QVBoxLayout()
         top.addLayout(text, 1)
         title = QLabel(f"<b>{f.name}</b>")
         title.setTextFormat(Qt.TextFormat.RichText)
+        title.setAccessibleName(f.name)
         text.addWidget(title)
         status = QLabel(f.status())
         status.setObjectName("status")
         text.addWidget(status)
+        for p in problems:
+            text.addWidget(ProblemLine(p))
         where = QLabel(f"{f.account(prov.label if prov else '')} · {f.remote_path}  →  "
                        f"{state.home_path(str(f.row.get('local', '')))}")
         where.setObjectName("where")
@@ -92,6 +113,13 @@ class FolderRow(QFrame):
         where.setEnabled(False)  # the theme's secondary text colour
         text.addWidget(where)
 
+        # Each problem's first action is a button of the row (the others,
+        # such as Show Log, are in its menu).
+        for a in dict.fromkeys(p.actions[0] for p in problems if p.actions):
+            b = QPushButton(ACTION_LABELS[a])
+            b.setObjectName(f"action:{a}")
+            b.clicked.connect(lambda _=False, a=a: self.act(a))
+            top.addWidget(b, 0, Qt.AlignmentFlag.AlignTop)
         if f.running and f.row.get("local"):
             b = QPushButton(icon("folder-open"), "Open Folder")
             b.setObjectName("open-folder")
@@ -102,13 +130,13 @@ class FolderRow(QFrame):
         more.setIcon(icon("application-menu", "open-menu"))
         more.setToolTip("More actions")
         more.setAccessibleName(f"More actions for {f.name}")
-        more.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         more.setAutoRaise(True)
-        more.setMenu(self._menu())
+        # popup(), not setMenu(): a tool button's own menu runs a nested
+        # event loop, and an accessibility tool pressing it waits until the
+        # menu closes.
+        self.more_menu = self._menu()
+        more.clicked.connect(lambda: self.more_menu.popup(more.mapToGlobal(QPoint(0, more.height()))))
         top.addWidget(more, 0, Qt.AlignmentFlag.AlignTop)
-
-        for p in f.problems(prov.label if prov else ""):
-            outer.addWidget(ProblemBanner(p, self.act))
 
     def _menu(self) -> QMenu:
         f, m = self.f, QMenu(self)
@@ -337,7 +365,7 @@ class MainWindow(QWidget):
         elif what == "log":
             self.open_dialog(LogDialog(f.name, self))
         elif what == "resolve":
-            self.conflicts.present()
+            self.conflicts.present(f.live.bus_name if f.live is not None else None)
         elif what == "activity" and f.live is not None:
             self.open_dialog(ActivityDialog(f.live, self))
         elif what == "signin":

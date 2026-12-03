@@ -140,6 +140,9 @@ class AddDialog(QDialog):
         self.list.setSpacing(2)
         self.list.itemDoubleClicked.connect(lambda _: self.go_next())
         self.list.currentRowChanged.connect(lambda _: self._update_buttons())
+        # Selecting (accessibility tools do) makes the item current too.
+        self.list.itemSelectionChanged.connect(
+            lambda: self.list.selectedItems() and self.list.setCurrentItem(self.list.selectedItems()[0]))
         self.provider_page.lay.addWidget(self.list)
         more = QLabel("Other services and protocols (S3, Dropbox, and every other rclone remote) can be set up "
                       "with the command line: <tt>cloudfs remote add</tt>, then <tt>cloudfs init</tt>.")
