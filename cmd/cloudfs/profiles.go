@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -20,17 +19,8 @@ import (
 	"github.com/PaulTrampert/cloud-fs/internal/backing"
 	"github.com/PaulTrampert/cloud-fs/internal/config"
 	"github.com/PaulTrampert/cloud-fs/internal/store"
+	"github.com/PaulTrampert/cloud-fs/internal/units"
 )
-
-// systemctl runs `systemctl --user` (a variable for tests). A missing
-// systemctl isn't an error: the daemon may be run some other way.
-var systemctl = func(args ...string) (string, error) {
-	out, err := exec.Command("systemctl", append([]string{"--user"}, args...)...).CombinedOutput()
-	if errors.Is(err, exec.ErrNotFound) {
-		return "", nil
-	}
-	return strings.TrimSpace(string(out)), err
-}
 
 // mountedAt reports whether a cloud-fs mount is at dir (a variable for
 // tests).
@@ -84,8 +74,6 @@ func unescapeMount(s string) string {
 // stopping the unit (the unit's TimeoutStopSec, and a little more).
 var unmountWait = 35 * time.Second
 
-func unitName(profile string) string { return "cloudfsd@" + profile }
-
 func profileCmd(cfgPath *string) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "profile",
@@ -114,15 +102,30 @@ func profileListCmd(cfgPath *string) *cobra.Command {
 				names = append(names, n)
 			}
 			sort.Strings(names)
+			m, err := connectUnits(cmd.Context())
+			if err != nil {
+				m = nil
+			} else {
+				defer m.Close()
+			}
 			tw := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 4, 2, ' ', 0)
-			fmt.Fprintln(tw, "NAME\tLOCAL\tREMOTE\tSTATE")
+			fmt.Fprintln(tw, "NAME\tLOCAL\tREMOTE\tSTATE\tAT LOGIN")
 			for _, n := range names {
 				p := cfg.Profiles[n]
-				state := "stopped"
+				// Without systemd (or its unit), the mount tells.
+				state, login := "stopped", "-"
 				if mountedAt(p.Local) {
 					state = "running"
 				}
-				fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", n, p.Local, p.Remote, state)
+				if m != nil {
+					if st, err := m.State(cmd.Context(), n); err == nil {
+						state, login = st.Summary(), "no"
+						if st.Enabled {
+							login = "yes"
+						}
+					}
+				}
+				fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", n, p.Local, p.Remote, state, login)
 			}
 			return tw.Flush()
 		},
@@ -219,12 +222,27 @@ func profileRemoveCmd(cfgPath *string) *cobra.Command {
 				}
 			}
 
-			unit := unitName(p.Name)
-			active, _ := systemctl("is-active", unit)
-			if out, err := systemctl("disable", "--now", unit); err != nil && !strings.Contains(out, "not loaded") &&
-				!strings.Contains(out, "does not exist") {
-				return fmt.Errorf("stopping %s: %v: %s", unit, err, out)
+			// Stop the daemon and keep it from starting at login. Without
+			// systemd (or its unit) it may have been started by hand: then
+			// the mount check below says whether it is still running.
+			var st units.State
+			m, err := connectUnits(ctx)
+			if err != nil {
+				m = nil
+			} else {
+				defer m.Close()
+				st, err = m.State(ctx, p.Name)
+				if err == nil {
+					sctx, cancel := context.WithTimeout(ctx, unitTimeout)
+					err = m.Stop(sctx, p.Name, true)
+					cancel()
+					if err != nil {
+						return withJournal(ctx, p.Name, err)
+					}
+				}
 			}
+			// A daemon that died leaves a mount nothing serves.
+			clearDeadMount(p.Local)
 			deadline := time.Now().Add(unmountWait)
 			for mountedAt(p.Local) && time.Now().Before(deadline) {
 				time.Sleep(200 * time.Millisecond)
@@ -237,8 +255,10 @@ func profileRemoveCmd(cfgPath *string) *cobra.Command {
 				return err
 			}
 			if n > 0 && !force {
-				if active == "active" {
-					systemctl("enable", "--now", unit)
+				if m != nil && st.Active == "active" {
+					sctx, cancel := context.WithTimeout(ctx, unitTimeout)
+					_ = m.Start(sctx, p.Name, st.Enabled)
+					cancel()
 				}
 				return refuse(n)
 			}

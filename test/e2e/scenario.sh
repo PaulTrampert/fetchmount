@@ -191,7 +191,7 @@ setup)
   check "cloudfs remote add dav (webdav)" cloudfs remote add dav webdav url="http://$SERVER_IP:8080" vendor=other
   check "remotes are in cloud-fs's own file, owner-only" \
     test "$(stat -c %a ~/.config/cloudfs/remotes.conf)" = 600
-  check "cloudfs init" cloudfs init "$PROFILE" --local "$MNT" --remote "$REMOTE"
+  check "cloudfs init" cloudfs init "$PROFILE" --local "$MNT" --remote "$REMOTE" --no-start
   cat >> ~/.config/cloudfs/config.toml <<EOF
 hydrate_timeout = "${HYDRATE_TIMEOUT}s"
 probe_timeout = "${PROBE_TIMEOUT}s"
@@ -210,7 +210,7 @@ ExecStart=/opt/cloudfs/bin/fakenotifyd $NOTES
 EOF
   systemctl --user daemon-reload
   check "notification server runs" systemctl --user restart fakenotifyd
-  check "daemon starts (Type=notify)" systemctl --user start "$UNIT"
+  check "cloudfs start: returns once mounted (Type=notify)" cloudfs start "$PROFILE"
   check "mounted as fuse.cloudfs" mounted
   ;;
 
@@ -554,10 +554,25 @@ profile-remove)
   fusermount3 -uz "$M" 2> /dev/null
   cloudfs profile remove "$P" --force --delete-files --yes > /dev/null 2>&1
   rm -rf "$M"
-  check "cloudfs init $P" cloudfs init "$P" --local "$M" --remote srv:rmtest
+  check "cloudfs init $P starts it" cloudfs init "$P" --local "$M" --remote srv:rmtest
+  check "... mounted, and enabled for login" sh -c "mountpoint -q '$M' && systemctl --user -q is-enabled 'cloudfsd@$P'"
   echo 'upload_delay = "1s"' >> ~/.config/cloudfs/config.toml
-  check "its unit starts" systemctl --user enable --now "cloudfsd@$P"
-  check "profile list shows it running" sh -c "cloudfs profile list | grep -E '^$P +' | grep -q running"
+  check "cloudfs restart (new settings)" cloudfs restart "$P"
+  check "profile list shows it running, at login" sh -c "cloudfs profile list | grep -E '^$P +' | grep -qE 'running +yes'"
+  check "cloudfs stop" cloudfs stop "$P"
+  check "... unmounted and disabled" sh -c "! mountpoint -q '$M' && ! systemctl --user -q is-enabled 'cloudfsd@$P'"
+  check "profile list shows it stopped" sh -c "cloudfs profile list | grep -E '^$P +' | grep -qE 'stopped +no'"
+  # A start that fails says why. The profile names a remote that isn't
+  # set up, so cloudfsd exits at start-up (and systemd keeps retrying it).
+  sed -i "s|srv:rmtest|nosuch:rmtest|" ~/.config/cloudfs/config.toml
+  out=$(cloudfs start "$P" 2>&1)
+  check "a failed start says so, with the daemon's log" says 'is not set up' "$out"
+  out=$(cloudfs info "$P" 2>&1)
+  check "cloudfs info explains the failing daemon" says 'restarting\|failed' "$out"
+  check "profile list shows it failing" sh -c "cloudfs profile list | grep -E '^$P +' | grep -qE 'restarting|failed'"
+  check "cloudfs stop ends the retries" cloudfs stop "$P"
+  sed -i "s|nosuch:rmtest|srv:rmtest|" ~/.config/cloudfs/config.toml
+  check "cloudfs start" cloudfs start "$P"
   check "a file is downloaded" eventually 20 file_is "$M/kept.txt" kept
   check "pause" cloudfs pause "$P"
   echo local > "$M/new.txt"
@@ -567,7 +582,14 @@ profile-remove)
   check "... and leaves it running" sh -c "mountpoint -q '$M' && systemctl --user -q is-active 'cloudfsd@$P'"
   check "resume" cloudfs resume "$P"
   check "the change is uploaded" eventually 20 on_server rmtest/new.txt
-  check "cloudfs profile remove" cloudfs profile remove "$P"
+  # A daemon that died left a mount nothing serves (as when it was killed
+  # before unmounting): kill -9, then stop the unit before systemd starts
+  # it again (which would clear the mount itself).
+  systemctl --user kill -s KILL "cloudfsd@$P"
+  sleep 1
+  systemctl --user stop "cloudfsd@$P"
+  check "a dead mount is left behind" sh -c "ls '$M' 2>&1 | grep -q 'not connected'"
+  check "cloudfs profile remove (clears the dead mount)" cloudfs profile remove "$P"
   check "the unit is stopped and disabled" sh -c "! systemctl --user -q is-active 'cloudfsd@$P' && ! systemctl --user -q is-enabled 'cloudfsd@$P'"
   check "unmounted" sh -c "! findmnt '$M' > /dev/null"
   check "the downloaded file is a plain file" file_is "$M/kept.txt" kept

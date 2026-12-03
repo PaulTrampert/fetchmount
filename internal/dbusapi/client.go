@@ -12,6 +12,16 @@ import (
 // ErrNotRunning is returned when no daemon serves the profile.
 var ErrNotRunning = errors.New("the profile's daemon is not running")
 
+// NotRunningError is ErrNotRunning for a named profile.
+type NotRunningError struct{ Profile string }
+
+func (e *NotRunningError) Error() string {
+	return fmt.Sprintf("%v (profile %q)", ErrNotRunning, e.Profile)
+}
+
+// Is makes errors.Is(err, ErrNotRunning) true.
+func (e *NotRunningError) Is(target error) bool { return target == ErrNotRunning }
+
 // Client calls one profile's daemon.
 type Client struct {
 	obj     dbus.BusObject
@@ -27,7 +37,7 @@ func (c *Client) call(ctx context.Context, method string, args ...any) *dbus.Cal
 	call := c.obj.CallWithContext(ctx, Iface+"."+method, 0, args...)
 	var de dbus.Error
 	if errors.As(call.Err, &de) && de.Name == "org.freedesktop.DBus.Error.ServiceUnknown" {
-		call.Err = fmt.Errorf("%w (profile %q)", ErrNotRunning, c.profile)
+		call.Err = &NotRunningError{Profile: c.profile}
 	} else if errors.As(call.Err, &de) && len(de.Body) > 0 {
 		call.Err = fmt.Errorf("%v", de.Body[0])
 	}

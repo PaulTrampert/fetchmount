@@ -69,7 +69,7 @@ export XDG_RUNTIME_DIR=/run/user/1000 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/us
 systemctl --user stop cloudfsd@work 2>/dev/null || true
 rm -rf ~/.config/cloudfs/config.toml ~/.local/state/cloudfs/work
 fusermount3 -u -z ~/Cloud 2>/dev/null || true
-cloudfs init work --local ~/Cloud --remote srv:data
+cloudfs init work --local ~/Cloud --remote srv:data --no-start
 cat >> ~/.config/cloudfs/config.toml <<INI
 poll_interval = "5s"
 upload_delay = "1s"

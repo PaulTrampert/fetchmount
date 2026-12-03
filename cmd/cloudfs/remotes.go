@@ -247,7 +247,7 @@ func remoteEditCmd(f remoteFlags) *cobra.Command {
 		Short: "Change a remote's settings",
 		Long: "With settings, change just those (an empty value removes one; passwords in plain text).\n" +
 			"Without, ask every question again, with the current values as the defaults.\n\n" +
-			"A running daemon uses the new settings when it next connects; restart it to use them now.",
+			"Running profiles that use the remote are offered a restart, to use the new settings at once.",
 		Args: cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if _, err := f.use(false); err != nil {
@@ -270,6 +270,7 @@ func remoteEditCmd(f remoteFlags) *cobra.Command {
 				}
 			}
 			fmt.Fprintf(cmd.OutOrStdout(), "Remote %q updated.\n", args[0])
+			offerRestart(cmd, f, args[0])
 			return nil
 		},
 	}
@@ -292,6 +293,7 @@ func remoteReconnectCmd(f remoteFlags) *cobra.Command {
 				return err
 			}
 			fmt.Fprintf(cmd.OutOrStdout(), "Remote %q reconnected.\n", args[0])
+			offerRestart(cmd, f, args[0])
 			return nil
 		},
 	}

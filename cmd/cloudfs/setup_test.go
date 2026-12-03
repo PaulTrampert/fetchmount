@@ -3,17 +3,21 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/PaulTrampert/cloud-fs/internal/config"
 	"github.com/PaulTrampert/cloud-fs/internal/daemon"
 	"github.com/PaulTrampert/cloud-fs/internal/store"
+	"github.com/PaulTrampert/cloud-fs/internal/units"
 )
 
 // setupCLI runs cloudfs with a fresh config directory and state directory
@@ -88,7 +92,7 @@ func TestRemoteCommands(t *testing.T) {
 	}
 
 	// A remote in use by a profile can't be renamed or deleted.
-	if out, err := run("", "init", "p", "--local", filepath.Join(dir, "P"), "--remote", "nas:x", "--no-check"); err != nil {
+	if out, err := run("", "init", "p", "--local", filepath.Join(dir, "P"), "--remote", "nas:x", "--no-check", "--no-start"); err != nil {
 		t.Fatalf("init: %v %s", err, out)
 	}
 	if out, _ := run("", "remote", "list"); !regexp.MustCompile(`nas\s+sftp\s+p\n`).MatchString(out) {
@@ -187,24 +191,69 @@ func TestInitOffersRemote(t *testing.T) {
 	}
 }
 
-// stubbed replaces systemctl and the mount check for a test.
-func stubbed(t *testing.T, mounted *bool) *[]string {
-	var calls []string
-	oldS, oldM, oldW := systemctl, mountedAt, unmountWait
-	systemctl = func(args ...string) (string, error) {
-		calls = append(calls, strings.Join(args, " "))
-		if args[0] == "disable" {
-			*mounted = false
-		}
-		if args[0] == "is-active" {
-			return "active", nil
-		}
-		return "", nil
+// fakeUnits stands in for the systemd user manager.
+type fakeUnits struct {
+	mu        sync.Mutex
+	states    map[string]units.State
+	calls     []string
+	mounted   *bool
+	startErr  error
+	noUnmount bool // a stop that leaves the mount (a daemon run by hand)
+}
+
+func (f *fakeUnits) State(_ context.Context, p string) (units.State, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if st, ok := f.states[p]; ok {
+		return st, nil
 	}
+	return units.State{Active: "inactive"}, nil
+}
+func (f *fakeUnits) record(c string) { f.mu.Lock(); f.calls = append(f.calls, c); f.mu.Unlock() }
+func (f *fakeUnits) set(p string, st units.State) {
+	f.mu.Lock()
+	f.states[p] = st
+	f.mu.Unlock()
+}
+func (f *fakeUnits) Start(_ context.Context, p string, enable bool) error {
+	f.record(fmt.Sprintf("start %s enable=%v", p, enable))
+	if f.startErr != nil {
+		f.set(p, units.State{Active: "failed", Result: "exit-code", Enabled: enable})
+		return f.startErr
+	}
+	f.set(p, units.State{Active: "active", Enabled: enable})
+	*f.mounted = true
+	return nil
+}
+func (f *fakeUnits) Stop(_ context.Context, p string, disable bool) error {
+	f.record(fmt.Sprintf("stop %s disable=%v", p, disable))
+	f.set(p, units.State{Active: "inactive"})
+	if !f.noUnmount {
+		*f.mounted = false
+	}
+	return nil
+}
+func (f *fakeUnits) Restart(_ context.Context, p string) error {
+	f.record("restart " + p)
+	return nil
+}
+func (f *fakeUnits) Close() {}
+func (f *fakeUnits) log() string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return strings.Join(f.calls, ";")
+}
+
+// stubbed puts a fake systemd and mount check in place for a test.
+func stubbed(t *testing.T, mounted *bool) *fakeUnits {
+	f := &fakeUnits{states: map[string]units.State{}, mounted: mounted}
+	oldC, oldM, oldW, oldJ := connectUnits, mountedAt, unmountWait, journal
+	connectUnits = func(context.Context) (unitManager, error) { return f, nil }
 	mountedAt = func(string) bool { return *mounted }
 	unmountWait = time.Second
-	t.Cleanup(func() { systemctl, mountedAt, unmountWait = oldS, oldM, oldW })
-	return &calls
+	journal = func(context.Context, string, int) string { return "level=ERROR msg=\"the last words\"" }
+	t.Cleanup(func() { connectUnits, mountedAt, unmountWait, journal = oldC, oldM, oldW, oldJ })
+	return f
 }
 
 // makeProfile adds profile p with a database and a local folder holding a
@@ -212,7 +261,7 @@ func stubbed(t *testing.T, mounted *bool) *[]string {
 func makeProfile(t *testing.T, run func(string, ...string) (string, error), dir, name string) (local, state string) {
 	t.Helper()
 	local = filepath.Join(dir, name)
-	if out, err := run("", "init", name, "--local", local, "--remote", "srv:x", "--no-check"); err != nil {
+	if out, err := run("", "init", name, "--local", local, "--remote", "srv:x", "--no-check", "--no-start"); err != nil {
 		t.Fatalf("init: %v %s", err, out)
 	}
 	state, _ = config.StateDir(name)
@@ -232,17 +281,18 @@ func makeProfile(t *testing.T, run func(string, ...string) (string, error), dir,
 func TestProfileListAndRemove(t *testing.T) {
 	run, dir := setupCLI(t)
 	mounted := true
-	calls := stubbed(t, &mounted)
+	fu := stubbed(t, &mounted)
 	local, state := makeProfile(t, run, dir, "work")
-	if out, _ := run("", "profile", "list"); !strings.Contains(out, "work") || !strings.Contains(out, "running") {
+	fu.set("work", units.State{Active: "active", Enabled: true})
+	if out, _ := run("", "profile", "list"); !regexp.MustCompile(`work .* running +yes`).MatchString(out) {
 		t.Errorf("list:\n%s", out)
 	}
 	out, err := run("", "profile", "remove", "work")
 	if err != nil {
 		t.Fatalf("remove: %v\n%s", err, out)
 	}
-	if !strings.Contains(strings.Join(*calls, ";"), "disable --now cloudfsd@work") {
-		t.Errorf("systemctl calls: %v", *calls)
+	if fu.log() != "stop work disable=true" {
+		t.Errorf("systemd calls: %v", fu.log())
 	}
 	for _, gone := range []string{"docs/stub.txt", "cloudonly", ".cloudfs"} {
 		if _, err := os.Lstat(filepath.Join(local, gone)); err == nil {
@@ -287,7 +337,7 @@ func TestProfileRemoveDeleteFiles(t *testing.T) {
 func TestProfileRemoveRefusesPendingChanges(t *testing.T) {
 	run, dir := setupCLI(t)
 	mounted := false
-	calls := stubbed(t, &mounted)
+	fu := stubbed(t, &mounted)
 	local, state := makeProfile(t, run, dir, "work")
 	cfg, _ := config.Load(filepath.Join(dir, "config", "cloudfs", "config.toml"))
 	db, err := daemon.OpenDB(context.Background(), state, cfg.Profiles["work"])
@@ -309,8 +359,8 @@ func TestProfileRemoveRefusesPendingChanges(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "1 change(s)") {
 		t.Errorf("err = %v", err)
 	}
-	if len(*calls) != 0 {
-		t.Errorf("daemon touched before refusing: %v", *calls)
+	if fu.log() != "" {
+		t.Errorf("daemon touched before refusing: %v", fu.log())
 	}
 	if _, err := os.Stat(filepath.Join(local, "docs/stub.txt")); err != nil {
 		t.Error("files touched before refusing")
@@ -323,8 +373,7 @@ func TestProfileRemoveRefusesPendingChanges(t *testing.T) {
 func TestProfileRemoveStillMounted(t *testing.T) {
 	run, dir := setupCLI(t)
 	mounted := true
-	stubbed(t, &mounted)
-	systemctl = func(args ...string) (string, error) { return "", nil } // stops nothing
+	stubbed(t, &mounted).noUnmount = true
 	makeProfile(t, run, dir, "work")
 	if _, err := run("", "profile", "remove", "work"); err == nil || !strings.Contains(err.Error(), "still mounted") {
 		t.Errorf("err = %v", err)
@@ -337,5 +386,111 @@ func TestProfileRemoveStillMounted(t *testing.T) {
 func TestUnescapeMount(t *testing.T) {
 	if got := unescapeMount(`/home/a\040b`); got != "/home/a b" {
 		t.Errorf("got %q", got)
+	}
+}
+
+// No test may reach the real systemd user manager: by default there is none.
+func TestMain(m *testing.M) {
+	connectUnits = func(context.Context) (unitManager, error) { return nil, units.ErrNoSystemd }
+	journal = func(context.Context, string, int) string { return "" }
+	os.Exit(m.Run())
+}
+
+func TestInitStarts(t *testing.T) {
+	run, dir := setupCLI(t)
+	mounted := false
+	fu := stubbed(t, &mounted)
+	out, err := run("", "init", "p", "--local", filepath.Join(dir, "P"), "--remote", "srv:x", "--no-check")
+	if err != nil || !strings.Contains(out, "p is running") || fu.log() != "start p enable=true" {
+		t.Errorf("init: %v %q calls %q", err, out, fu.log())
+	}
+	fu.startErr = &units.JobError{Unit: "cloudfsd@q.service", What: "start", Result: "failed"}
+	_, err = run("", "init", "q", "--local", filepath.Join(dir, "Q"), "--remote", "srv:x", "--no-check")
+	for _, want := range []string{"start of cloudfsd@q.service failed", "the last words", "cloudfs start q"} {
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("failed start: error lacks %q: %v", want, err)
+		}
+	}
+	if out, _ := run("", "profile", "list"); !regexp.MustCompile(`q .* failed \(exit-code\) +yes`).MatchString(out) {
+		t.Errorf("list:\n%s", out)
+	}
+}
+
+func TestInitWithoutSystemd(t *testing.T) {
+	run, dir := setupCLI(t)
+	out, err := run("", "init", "p", "--local", filepath.Join(dir, "P"), "--remote", "srv:x", "--no-check")
+	if err != nil || !strings.Contains(out, "cloudfsd p") {
+		t.Errorf("init: %v %q", err, out)
+	}
+}
+
+func TestStartStopRestart(t *testing.T) {
+	run, dir := setupCLI(t)
+	mounted := false
+	fu := stubbed(t, &mounted)
+	run("", "init", "p", "--local", filepath.Join(dir, "P"), "--remote", "srv:x", "--no-check", "--no-start")
+	for _, c := range [][2]string{
+		{"start", "p is running"}, {"restart", "p restarted"}, {"stop", "won't start at login"},
+	} {
+		// The only profile: no name needed.
+		if out, err := run("", c[0]); err != nil || !strings.Contains(out, c[1]) {
+			t.Errorf("%s: %v %q", c[0], err, out)
+		}
+	}
+	if want := "start p enable=true;restart p;stop p disable=true"; fu.log() != want {
+		t.Errorf("calls %q, want %q", fu.log(), want)
+	}
+	if _, err := run("", "start", "nope"); err == nil {
+		t.Error("started a missing profile")
+	}
+}
+
+func TestWhyNotRunning(t *testing.T) {
+	mounted := false
+	fu := stubbed(t, &mounted)
+	if got := whyNotRunning("p"); got != "Start it with: cloudfs start p" {
+		t.Errorf("stopped: %q", got)
+	}
+	fu.set("p", units.State{Active: "failed", Result: "exit-code"})
+	got := whyNotRunning("p")
+	for _, want := range []string{"failed (exit-code)", "the last words", "cloudfs start p"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("failed: %q lacks %q", got, want)
+		}
+	}
+}
+
+func TestEditOffersRestart(t *testing.T) {
+	run, dir := setupCLI(t)
+	mounted := false
+	fu := stubbed(t, &mounted)
+	run("", "remote", "add", "srv", "sftp", "host=h")
+	run("", "init", "p", "--local", filepath.Join(dir, "P"), "--remote", "srv:x", "--no-check")
+	// No terminal: a hint.
+	if out, _ := run("", "remote", "edit", "srv", "user=u"); !strings.Contains(out, "cloudfs restart p") {
+		t.Errorf("no hint:\n%s", out)
+	}
+	old := isTerminal
+	isTerminal = func(io.Reader) bool { return true }
+	t.Cleanup(func() { isTerminal = old })
+	if out, _ := run("y\n", "remote", "edit", "srv", "user=v"); !strings.Contains(out, "p restarted") {
+		t.Errorf("not restarted:\n%s", out)
+	}
+	if !strings.HasSuffix(fu.log(), "restart p") {
+		t.Errorf("calls %q", fu.log())
+	}
+	// Stopped profiles aren't offered one.
+	fu.set("p", units.State{Active: "inactive"})
+	if out, _ := run("", "remote", "edit", "srv", "user=w"); strings.Contains(out, "Restart") {
+		t.Errorf("offered for a stopped profile:\n%s", out)
+	}
+}
+
+func TestConnectWithoutSystemd(t *testing.T) {
+	t.Setenv("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent")
+	t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
+	m, err := connectSystemd(context.Background())
+	if !errors.Is(err, units.ErrNoSystemd) || m != nil {
+		t.Errorf("connect = %#v, %v; want a nil manager and ErrNoSystemd", m, err)
 	}
 }

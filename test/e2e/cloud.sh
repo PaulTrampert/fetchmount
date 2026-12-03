@@ -110,7 +110,7 @@ run)
   # copy of its own, the first time.
   cloudfs remote show "$NAME" > /dev/null 2>&1 ||
     check "cloudfs remote import $NAME" cloudfs remote import "$NAME"
-  check "cloudfs init" cloudfs init "$PROFILE" --local "$MNT" --remote "$REMOTE"
+  check "cloudfs init" cloudfs init "$PROFILE" --local "$MNT" --remote "$REMOTE" --no-start
   cat >> ~/.config/cloudfs/config.toml << EOF
 poll_interval = "20s"
 upload_delay = "1s"

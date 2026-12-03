@@ -59,7 +59,7 @@ setup)
   sed 's|/usr/bin/cloudfsd|/opt/cloudfs/bin/cloudfsd|' /opt/cloudfs/packaging/systemd/cloudfsd@.service \
     > ~/.config/systemd/user/cloudfsd@.service
   systemctl --user daemon-reload
-  check "cloudfs init" /opt/cloudfs/bin/cloudfs init "$PROFILE" --local "$MNT" --remote self:data
+  check "cloudfs init" /opt/cloudfs/bin/cloudfs init "$PROFILE" --local "$MNT" --remote self:data --no-start
   cat >> ~/.config/cloudfs/config.toml <<EOF
 poll_interval = "5s"
 upload_delay = "1s"

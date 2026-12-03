@@ -30,8 +30,9 @@ func main() {
 	rlog.Opt.Format = 0
 	rlog.InitLogging()
 	if err := rootCmd().Execute(); err != nil {
-		if errors.Is(err, dbusapi.ErrNotRunning) {
-			fmt.Fprintln(os.Stderr, "Start it with: systemctl --user start cloudfsd@<profile>")
+		var nr *dbusapi.NotRunningError
+		if errors.As(err, &nr) {
+			fmt.Fprintln(os.Stderr, whyNotRunning(nr.Profile))
 		}
 		os.Exit(1)
 	}
@@ -51,6 +52,7 @@ func rootCmd() *cobra.Command {
 	rf := remoteFlags{cfgPath: &cfgPath, rcloneCfg: &rcloneCfg}
 	root.AddCommand(initCmd(rf), remoteCmd(rf), profileCmd(&cfgPath), statusCmd(), conflictsCmd(&cfgPath), resolveCmd(&cfgPath),
 		refreshCmd(&cfgPath), hydrateCmd(&cfgPath), infoCmd(&cfgPath), pauseCmd(&cfgPath, true), pauseCmd(&cfgPath, false),
+		unitCmd(&cfgPath, "start"), unitCmd(&cfgPath, "stop"), unitCmd(&cfgPath, "restart"),
 		logCmd(&cfgPath))
 	return root
 }
@@ -58,11 +60,13 @@ func rootCmd() *cobra.Command {
 func initCmd(rf remoteFlags) *cobra.Command {
 	cfgPath := rf.cfgPath
 	var local, rem string
-	var noCheck bool
+	var noCheck, noStart bool
 	cmd := &cobra.Command{
 		Use:   "init <profile> --local DIR --remote REMOTE:PATH",
-		Short: "Add a profile, check the remote is reachable, and create its database",
-		Args:  cobra.ExactArgs(1),
+		Short: "Add a profile, check the remote is reachable, and start it",
+		Long: "Add a profile, check that its remote is reachable, create its database, and start its daemon\n" +
+			"(the cloudfsd@<profile> user unit, enabled so it starts at every login too).",
+		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			p := config.Profile{Name: args[0], Local: local, Remote: rem}
 			// Validate before touching anything (AddProfile validates too).
@@ -105,14 +109,28 @@ func initCmd(rf remoteFlags) *cobra.Command {
 				return err
 			}
 			db.Close()
-			fmt.Fprintf(cmd.OutOrStdout(), "Profile %q added to %s.\nStart it with: systemctl --user enable --now cloudfsd@%s\n",
-				p.Name, *cfgPath, p.Name)
+			out := cmd.OutOrStdout()
+			fmt.Fprintf(out, "Profile %q added to %s.\n", p.Name, *cfgPath)
+			if noStart {
+				fmt.Fprintf(out, "Start it with: cloudfs start %s\n", p.Name)
+				return nil
+			}
+			m, err := connectUnits(cmd.Context())
+			if err != nil {
+				fmt.Fprintf(out, "There is no systemd user manager to start it (%v): run 'cloudfsd %s'.\n", err, p.Name)
+				return nil
+			}
+			defer m.Close()
+			if err := startProfile(cmd.Context(), out, m, prof); err != nil {
+				return fmt.Errorf("%w\n\nThe profile is set up: once the problem is fixed, start it with 'cloudfs start %s'", err, p.Name)
+			}
 			return nil
 		},
 	}
 	cmd.Flags().StringVar(&local, "local", "", "local directory to mount (e.g. ~/Cloud/Work)")
 	cmd.Flags().StringVar(&rem, "remote", "", "remote and path (e.g. work-sftp:projects); see 'cloudfs remote'")
 	cmd.Flags().BoolVar(&noCheck, "no-check", false, "don't check that the remote is reachable")
+	cmd.Flags().BoolVar(&noStart, "no-start", false, "don't start the daemon (start it later with 'cloudfs start')")
 	cmd.MarkFlagRequired("local")
 	cmd.MarkFlagRequired("remote")
 	return cmd

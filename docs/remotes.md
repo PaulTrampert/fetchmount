@@ -11,12 +11,11 @@ cloudfs remote add nas sftp host=nas.lan user=me key_file=~/.ssh/id_ed25519
 # OneDrive: opens a browser to sign in, then asks which drive.
 cloudfs remote add od onedrive
 
-# A profile, and its daemon:
+# A profile: it starts at once, and at every login.
 cloudfs init docs --local ~/Cloud/Docs --remote od:Documents
-systemctl --user enable --now cloudfsd@docs
 ```
 
-`cloudfs init` checks that the remote is reachable. If the remote isn't set up yet, it offers to copy it from rclone's config (if rclone has one of that name) or to set it up there and then.
+`cloudfs init` checks that the remote is reachable, then starts the profile's daemon and returns once the folder is mounted. If the remote isn't set up yet, it offers to copy it from rclone's config (if rclone has one of that name) or to set it up there and then.
 
 ## Where remotes are kept
 
@@ -119,15 +118,22 @@ After the copy, rclone and cloud-fs each keep their own settings and tokens. A f
 | `cloudfs remote rename NAME NEW` | Renames it |
 | `cloudfs remote delete NAME` | Deletes its settings (nothing on the remote is touched) |
 
-A remote used by a profile can't be renamed or deleted: remove the profile first. A running daemon picks up changed settings when it next connects; restart it (`systemctl --user restart cloudfsd@PROFILE`) to use them at once.
+A remote used by a profile can't be renamed or deleted: remove the profile first. After `edit` or `reconnect`, cloud-fs offers to restart the running profiles that use the remote, so they use the new settings at once (without a terminal, it prints the `cloudfs restart` command instead).
 
 ## Profiles
 
 | Command | Does |
 |---|---|
-| `cloudfs init NAME --local DIR --remote REMOTE:PATH` | Adds a profile. The local folder must be empty or not exist yet |
-| `cloudfs profile list` | Profiles and whether each is running |
-| `cloudfs profile remove NAME` | Stops and disables its daemon, removes it from `config.toml` and deletes its database |
+| `cloudfs init NAME --local DIR --remote REMOTE:PATH` | Adds a profile and starts it (`--no-start` doesn't). The local folder must be empty or not exist yet |
+| `cloudfs profile list` | Profiles, whether each is running (or has failed), and whether it starts at login |
+| `cloudfs start [NAME]` | Starts a profile's daemon, and at every login; returns once the folder is mounted |
+| `cloudfs stop [NAME]` | Stops it, and at login: the folder is unmounted, and downloaded files stay in it as plain files |
+| `cloudfs restart [NAME]` | Restarts it |
+| `cloudfs profile remove NAME` | Stops it for good, removes it from `config.toml` and deletes its database |
+
+Each profile's daemon is a systemd user service, `cloudfsd@NAME`; these commands manage it for you. With a single profile, NAME can be left out; inside a profile's folder, it is that profile. A start that fails shows the end of the daemon's log, and so do `cloudfs info` and the other commands when they find the daemon has failed. To keep the folder working while not syncing for a while, use `cloudfs pause` and `cloudfs resume` instead of `stop`.
+
+Without systemd, run the daemon yourself: `cloudfsd NAME`.
 
 `profile remove` leaves the remote alone. In the local folder it keeps every downloaded file as a plain file, and removes the cloud-only placeholders (and folders that held only those). Files the remote deleted in the last few days, which cloud-fs keeps in case they're wanted, are moved to `.cloudfs-trash` in the folder. `--delete-files` deletes the whole folder instead; it asks first, unless `--yes` is given.
 
