@@ -2,6 +2,8 @@
 
 A **remote** is a storage service and how to reach it: an SFTP server and its key, a OneDrive account. A **profile** pairs a folder on a remote with a local folder, and has its own daemon (`cloudfsd@<profile>`). Both are set up with `cloudfs`. The `rclone` program isn't needed: cloud-fs uses rclone's code as a library, including its set-up questions and its browser sign-in.
 
+**From the app:** the cloud-fs window (the tray icon, *Open cloud-fs…* in its menu, or *cloud-fs* in the app launcher) does the same without a terminal: *Add Folder…* for OneDrive, Google Drive, Nextcloud, ownCloud, WebDAV, SFTP, SMB and FTP, and each folder's menu to edit its connection, sign in again, start, stop or remove it. A folder added there gets a remote of its own, named after it (marked `description = Set up by the cloud-fs app`), which is deleted with it. Remotes made with the commands below show up there too, and are left alone when a folder is removed. Everything else (other services, several folders sharing one remote) is done with the commands.
+
 ## Quick start
 
 ```sh
@@ -115,6 +117,7 @@ After the copy, rclone and cloud-fs each keep their own settings and tokens. A f
 | `cloudfs remote edit NAME key=value…` | Changes those settings (an empty value removes one) |
 | `cloudfs remote edit NAME` | Asks every question again, with the current values as defaults |
 | `cloudfs remote reconnect NAME` | Signs in again (a revoked or expired OAuth token) |
+| `cloudfs remote ls REMOTE:PATH` | Lists a folder on the remote (`--dirs`: folders only) |
 | `cloudfs remote rename NAME NEW` | Renames it |
 | `cloudfs remote delete NAME` | Deletes its settings (nothing on the remote is touched) |
 
@@ -129,6 +132,7 @@ A remote used by a profile can't be renamed or deleted: remove the profile first
 | `cloudfs start [NAME]` | Starts a profile's daemon, and at every login; returns once the folder is mounted |
 | `cloudfs stop [NAME]` | Stops it, and at login: the folder is unmounted, and downloaded files stay in it as plain files |
 | `cloudfs restart [NAME]` | Restarts it |
+| `cloudfs enable [NAME]` / `disable [NAME]` | Starts it at login, or not, without starting or stopping it now |
 | `cloudfs profile remove NAME` | Stops it for good, removes it from `config.toml` and deletes its database |
 
 Each profile's daemon is a systemd user service, `cloudfsd@NAME`; these commands manage it for you. With a single profile, NAME can be left out; inside a profile's folder, it is that profile. A start that fails shows the end of the daemon's log, and so do `cloudfs info` and the other commands when they find the daemon has failed. To keep the folder working while not syncing for a while, use `cloudfs pause` and `cloudfs resume` instead of `stop`.
@@ -138,3 +142,11 @@ Without systemd, run the daemon yourself: `cloudfsd NAME`.
 `profile remove` leaves the remote alone. In the local folder it keeps every downloaded file as a plain file, and removes the cloud-only placeholders (and folders that held only those). Files the remote deleted in the last few days, which cloud-fs keeps in case they're wanted, are moved to `.cloudfs-trash` in the folder. `--delete-files` deletes the whole folder instead; it asks first, unless `--yes` is given.
 
 A profile with changes not yet sent to the remote isn't removed: they would be lost. Let them upload (`cloudfs info NAME` shows `pending_ops`), or give `--force`.
+
+## Needs sign-in
+
+When a remote refuses the saved sign-in (a revoked or expired token, a changed password, a key no longer accepted), the profile shows *needs sign-in* instead of offline: in `cloudfs info` and `cloudfs profile list`, the tray (attention icon, *Sign In Again…*), a notification, and the app's window. Nothing syncs meanwhile; downloaded files still open, and changes wait. The daemon tries again every few minutes. To fix it, sign in again from the window or the notification, or with `cloudfs remote reconnect NAME` (OAuth) or `cloudfs remote edit NAME pass=…`, then let cloud-fs restart the profile.
+
+## For scripts: `--json`
+
+`profile list`, `remote list`, `remote show` and `remote ls` take `--json`. `remote add NAME TYPE`, `remote edit NAME` and `remote reconnect NAME` take `--json` for a conversation over stdin and stdout, which the app uses: the first stdin line is `{"settings": {"key": "value", …}}` (so passwords never appear in the process list), then each output line is a JSON object with `type` `question` (answer with a line `{"answer": "…"}`), `notice`, `browser` (`url`: the sign-in page, opened already), and finally `done` or `error` (`message`). Closing stdin cancels; a cancelled `add` removes the half-made remote.

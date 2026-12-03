@@ -68,7 +68,10 @@ install:
 		> $(DESTDIR)$(PREFIX)/bin/cloudfs-tray
 	chmod 755 $(DESTDIR)$(PREFIX)/bin/cloudfs-tray
 	install -Dm644 desktop/tray/org.cloudfs.Tray.desktop $(DESTDIR)$(PREFIX)/share/applications/org.cloudfs.Tray.desktop
-	install -Dm644 desktop/tray/org.cloudfs.Tray.desktop $(DESTDIR)$(SYSCONFDIR)/xdg/autostart/org.cloudfs.Tray.desktop
+	install -Dm644 desktop/tray/cloudfs-tray-autostart.desktop $(DESTDIR)$(SYSCONFDIR)/xdg/autostart/org.cloudfs.Tray.desktop
+	install -dm755 $(DESTDIR)$(PREFIX)/share/dbus-1/services
+	sed 's|/usr/bin/cloudfs-tray|$(PREFIX)/bin/cloudfs-tray|' desktop/tray/org.cloudfs.Tray.service \
+		> $(DESTDIR)$(PREFIX)/share/dbus-1/services/org.cloudfs.Tray.service
 	install -Dm644 -t $(DESTDIR)$(PREFIX)/share/cloudfs/fm desktop/gtkfm/cloudfs_fm.py
 	for fm in nautilus nemo caja; do \
 		install -dm755 $(DESTDIR)$(PREFIX)/share/$$fm-python/extensions; \

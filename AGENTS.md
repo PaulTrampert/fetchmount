@@ -37,6 +37,7 @@ Known hangs:
 - **`vagrant rsync`** only syncs the folders a VM was brought up with. New `synced_folder` entries need `vagrant reload`.
 - **Go process hung in a FUSE test:** send SIGQUIT (`timeout -s QUIT …`) and read the goroutine dump. Never touch mmapped pages of a mount from the process serving it (GC stop-the-world deadlock); mmap from a child process.
 - **Hung mount:** `echo 1 > /sys/fs/fuse/connections/<minor>/abort`, then `umount -l`. Inside `vagrant ssh -c`, use `pkill -x`, never `pkill -f` (it matches the ssh command itself).
+- **Desktop VMs slow, a session process at 100% CPU:** GLib 2.86 programs (gnome-shell, xdg-desktop-portal-gtk, ibus-extension-gtk3, seapplet) leak a pidfd per D-Bus client and spin once at 1024 files (`ls -l /proc/<pid>/fd | grep -c pidfd`). `test/desktop/scenario/apps.sh` restarts the helpers; for gnome-shell, `sudo systemctl restart gdm`. Never kill gnome-shell or plasmashell from a script.
 - **In `scenario.sh`:** `eventually N test "$(cmd)" = x` expands `$(cmd)` once, before the first try. Use the helper functions (`file_is`, `status_is`, …), which re-read on every try.
 
 ## Credentials

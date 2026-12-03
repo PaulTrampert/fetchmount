@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -25,6 +26,7 @@ type fakeDaemon struct {
 	paused    *bool
 	hydrated  []string
 	refreshed bool
+	info      map[string]any // GetProfileInfo's answer, if set
 }
 
 func (f *fakeDaemon) Status(ctx context.Context, rel string) (string, bool, error) {
@@ -75,6 +77,9 @@ func (f *fakeDaemon) Activity(ctx context.Context) ([]activity.Event, error) {
 }
 
 func (f *fakeDaemon) Info(ctx context.Context) (map[string]any, error) {
+	if f.info != nil {
+		return f.info, nil
+	}
 	return map[string]any{"remote": "srv:data", "pending_ops": int64(2)}, nil
 }
 
@@ -86,6 +91,10 @@ func cli(t *testing.T, d *fakeDaemon) (func(args ...string) (string, error), str
 	addr := dbustest.Bus(t)
 	t.Setenv("DBUS_SESSION_BUS_ADDRESS", addr)
 	dir := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(dir, "xdg-config"))
+	t.Setenv("XDG_STATE_HOME", filepath.Join(dir, "xdg-state"))
+	t.Setenv("CLOUDFS_REMOTES", filepath.Join(dir, "remotes.conf"))
+	os.WriteFile(filepath.Join(dir, "remotes.conf"), []byte("[srv]\ntype = sftp\nhost = nas.lan\nuser = me\npass = secret\n"), 0o600)
 	local := filepath.Join(dir, "Work")
 	os.MkdirAll(filepath.Join(local, "docs"), 0o755)
 	cfg := filepath.Join(dir, "config.toml")
@@ -205,5 +214,37 @@ func TestPauseResumeLog(t *testing.T) {
 	if err != nil || !strings.Contains(out, "download") || !strings.Contains(out, filepath.Join(local, "docs/a.txt")) ||
 		!strings.Contains(out, "ok") {
 		t.Errorf("log: %q, %v", out, err)
+	}
+}
+
+// A daemon whose remote refused the sign-in says so in info and in the
+// profile list, which tell how to sign in again.
+func TestNeedsSignIn(t *testing.T) {
+	d := &fakeDaemon{info: map[string]any{"remote": "srv:data", "connectivity": "auth",
+		"auth_error": "ssh: unable to authenticate", "paused": false}}
+	run, local := cli(t, d)
+	out, err := run("info")
+	if err != nil || !strings.Contains(out, "auth error:") || !strings.Contains(out, "cloudfs remote reconnect srv") {
+		t.Errorf("info: %q, %v", out, err)
+	}
+	out, err = run("profile", "list")
+	if err != nil || !strings.Contains(out, "stopped, needs sign-in") || !strings.Contains(out, "cloudfs remote reconnect srv") {
+		t.Errorf("profile list: %q, %v", out, err)
+	}
+	out, err = run("profile", "list", "--json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rows []profileRow
+	if err := json.Unmarshal([]byte(out), &rows); err != nil || len(rows) != 1 {
+		t.Fatalf("%q: %v", out, err)
+	}
+	r := rows[0]
+	if r.Name != "work" || r.Local != local || r.RemoteName != "srv" || r.RemoteType != "sftp" || r.Server != "nas.lan" ||
+		r.User != "me" || r.Daemon["connectivity"] != "auth" || r.Systemd {
+		t.Errorf("row %+v", r)
+	}
+	if strings.Contains(out, "secret") {
+		t.Errorf("a password in the listing: %s", out)
 	}
 }

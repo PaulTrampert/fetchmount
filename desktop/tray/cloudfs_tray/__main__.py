@@ -1,11 +1,14 @@
-"""cloudfs-tray: status icon, conflict view and notifications hub for cloud-fs
-(PLAN.md §10.3).
+"""cloudfs-tray: the cloud-fs app: status icon, the window with the synced
+folders, conflict view and notifications hub (PLAN.md §10.3, §14 M6).
 
     cloudfs-tray               run (one instance per session)
-    cloudfs-tray --conflicts   show the conflict view (starting the tray if needed)
+    cloudfs-tray --show        show the window (starting the app if needed)
+    cloudfs-tray --conflicts   show the conflict view (starting the app if needed)
 
-The tray owns org.cloudfs.Tray on the session bus, with ShowConflicts(): the
-daemon's conflict notifications call it when clicked.
+The app owns org.cloudfs.Tray on the session bus, with ShowWindow() and
+ShowConflicts(): the daemon's notifications call them when clicked, and a
+second start hands its request to the running one. D-Bus activation starts
+the app for them when it isn't running.
 """
 
 from __future__ import annotations
@@ -23,18 +26,24 @@ TRAY_PATH = "/org/cloudfs/Tray"
 
 
 class TrayService(dbus.service.Object):
-    def __init__(self, bus: dbus.Bus, show_conflicts):
+    def __init__(self, bus: dbus.Bus, show_conflicts, show_window):
         super().__init__(bus, TRAY_PATH)
         self._show = show_conflicts
+        self._window = show_window
 
     @dbus.service.method(TRAY_NAME, in_signature="", out_signature="")
     def ShowConflicts(self):
         self._show()
 
+    @dbus.service.method(TRAY_NAME, in_signature="", out_signature="")
+    def ShowWindow(self):
+        self._window()
+
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="cloudfs-tray", description="cloud-fs status icon and conflict view")
     ap.add_argument("--conflicts", action="store_true", help="show the conflict view")
+    ap.add_argument("--show", action="store_true", help="show the window with the synced folders")
     ap.add_argument("-v", "--verbose", action="store_true")
     args = ap.parse_args(argv)
     logging.basicConfig(level=logging.DEBUG if args.verbose else logging.INFO,
@@ -45,8 +54,9 @@ def main(argv: list[str] | None = None) -> int:
     dbus.mainloop.glib.DBusGMainLoop(set_as_default=True)
     bus = dbus.SessionBus()
     if bus.name_has_owner(TRAY_NAME):
-        if args.conflicts:
-            bus.get_object(TRAY_NAME, TRAY_PATH).ShowConflicts(dbus_interface=TRAY_NAME)
+        if args.conflicts or args.show:
+            method = "ShowConflicts" if args.conflicts else "ShowWindow"
+            getattr(bus.get_object(TRAY_NAME, TRAY_PATH), method)(dbus_interface=TRAY_NAME)
             return 0
         print("cloudfs-tray is already running", file=sys.stderr)
         return 0
@@ -58,6 +68,7 @@ def main(argv: list[str] | None = None) -> int:
     from .daemons import Daemons
     from .gnome import hint_if_no_tray
     from .tray import Tray
+    from .window import MainWindow
 
     app = QApplication(sys.argv[:1])
     app.setApplicationName("cloudfs-tray")
@@ -66,12 +77,15 @@ def main(argv: list[str] | None = None) -> int:
     app.setQuitOnLastWindowClosed(False)
 
     daemons = Daemons(bus)
-    window = ConflictWindow(daemons)
-    tray = Tray(daemons, window)
+    conflicts = ConflictWindow(daemons)
+    main_window = MainWindow(daemons, conflicts)
+    tray = Tray(daemons, conflicts, main_window)
     _name = dbus.service.BusName(TRAY_NAME, bus, do_not_queue=True)  # kept alive by the reference
-    _svc = TrayService(bus, window.present)
+    _svc = TrayService(bus, conflicts.present, main_window.present)
     if args.conflicts:
-        QTimer.singleShot(0, window.present)
+        QTimer.singleShot(0, conflicts.present)
+    elif args.show:
+        QTimer.singleShot(0, main_window.present)
     if not QSystemTrayIcon.isSystemTrayAvailable():
         hint_if_no_tray(bus)
     rc = app.exec()

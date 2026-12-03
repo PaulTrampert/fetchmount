@@ -22,6 +22,7 @@ type unitManager interface {
 	Start(ctx context.Context, profile string, enable bool) error
 	Stop(ctx context.Context, profile string, disable bool) error
 	Restart(ctx context.Context, profile string) error
+	SetEnabled(ctx context.Context, profile string, on bool) error
 	Close()
 }
 
@@ -83,6 +84,36 @@ func whyNotRunning(profile string) string {
 		msg += fmt.Sprintf(" The end of its log (journalctl --user -u %s for more):\n%s\n", units.Name(profile), log)
 	}
 	return msg + fmt.Sprintf("\nStart it again with: cloudfs start %s", profile)
+}
+
+// loginCmd makes enable and disable: whether a profile starts at login,
+// without starting or stopping it now (the app's "Start at login").
+func loginCmd(cfgPath *string, on bool) *cobra.Command {
+	use, short, done := "enable", "Start a profile's daemon at every login (not now)", "%s starts at every login.\n"
+	if !on {
+		use, short, done = "disable", "Don't start a profile's daemon at login (it keeps running now)", "%s doesn't start at login.\n"
+	}
+	return &cobra.Command{
+		Use:   use + " [profile]",
+		Short: short,
+		Args:  cobra.MaximumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			p, err := resolveProfile(*cfgPath, first(args), "")
+			if err != nil {
+				return err
+			}
+			m, err := connectUnits(cmd.Context())
+			if err != nil {
+				return err
+			}
+			defer m.Close()
+			if err := m.SetEnabled(cmd.Context(), p.Name, on); err != nil {
+				return err
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), done, p.Name)
+			return nil
+		},
+	}
 }
 
 // unitCmd makes start, stop and restart.

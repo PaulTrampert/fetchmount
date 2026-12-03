@@ -220,3 +220,51 @@ func TestNoServer(t *testing.T) {
 	}
 	n.Wait()
 }
+
+func (s *trayStub) ShowWindow() *dbus.Error {
+	s.mu.Lock()
+	s.shown += 10
+	s.mu.Unlock()
+	return nil
+}
+
+// A refused sign-in raises one notification, however often it is
+// reported; its default action opens the app's window, and it is closed
+// once the remote accepts the sign-in again.
+func TestAuthFailed(t *testing.T) {
+	n, srv, _, addr := setupBus(t)
+	tc := dbustest.Conn(t, addr)
+	stub := &trayStub{}
+	tc.Export(stub, "/org/cloudfs/Tray", TrayName)
+	if r, err := tc.RequestName(TrayName, 0); err != nil || r != dbus.RequestNameReplyPrimaryOwner {
+		t.Fatal(r, err)
+	}
+	n.AuthFailed()
+	n.AuthFailed()
+	n.Wait()
+	notes := srv.Notes()
+	if len(notes) != 1 || notes[0].Summary != "Sign in to work again" || !strings.Contains(notes[0].Body, "Open cloud-fs") {
+		t.Fatalf("notes %+v", notes)
+	}
+	if got := strings.Join(notes[0].Actions, "|"); got != "default|Sign in again" {
+		t.Errorf("actions %s", got)
+	}
+	srv.Invoke(notes[0].ID, ActionDefault)
+	waitFor(t, "window shown", func() bool { stub.mu.Lock(); defer stub.mu.Unlock(); return stub.shown == 10 })
+
+	n.AuthRestored()
+	n.Wait()
+	if !srv.Notes()[0].Closed {
+		t.Error("not closed when the sign-in works again")
+	}
+	// A later failure raises it again.
+	n.AuthFailed()
+	n.Wait()
+	if len(srv.Notes()) != 2 {
+		t.Errorf("notes %+v", srv.Notes())
+	}
+	n.CloseAll()
+	if !srv.Notes()[1].Closed {
+		t.Error("not closed by CloseAll")
+	}
+}

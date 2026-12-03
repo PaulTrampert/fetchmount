@@ -1,0 +1,5 @@
+# D-Bus activation: a daemon's notification that asks for the app's window
+# (or its conflict view) starts the app if it isn't running.
+[D-BUS Service]
+Name=org.cloudfs.Tray
+Exec=/usr/bin/cloudfs-tray

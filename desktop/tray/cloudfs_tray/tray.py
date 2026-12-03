@@ -1,8 +1,8 @@
 """The status icon and its menu (PLAN.md §10.3).
 
 On GNOME (AppIndicator extension) a left click opens the menu and never
-reaches the app, so every action is in the menu. On Plasma a left click
-opens the conflict view when there are conflicts, otherwise the folder.
+reaches the app, so every action is in the menu, Open cloud-fs (the
+window) included. On Plasma a left click opens the window.
 """
 
 from __future__ import annotations
@@ -36,10 +36,11 @@ def show_in_file_manager(bus: dbus.Bus, path: str) -> None:
 
 
 class Tray(QObject):
-    def __init__(self, daemons: Daemons, conflicts: ConflictWindow, parent: QObject | None = None):
+    def __init__(self, daemons: Daemons, conflicts: ConflictWindow, window=None, parent: QObject | None = None):
         super().__init__(parent)
         self.daemons = daemons
         self.conflicts = conflicts
+        self.window = window  # the app's window (window.MainWindow)
         self.icon = QSystemTrayIcon(self)
         self.menu = QMenu()
         self.icon.setContextMenu(self.menu)
@@ -66,7 +67,8 @@ class Tray(QObject):
 
     def _menu_shape(self, profiles: list[Profile]) -> object:
         events = [(e.time, e.kind, e.path, e.to, e.error) for e in self._recent(profiles)]
-        return ([(p.bus_name, p.name, state.profile_status(p), p.paused, p.offline, p.local) for p in profiles],
+        return ([(p.bus_name, p.name, state.profile_status(p), p.paused, p.offline, p.needs_signin, p.local)
+                 for p in profiles],
                 sum(len(p.conflict_list) for p in profiles), events)
 
     def _recent(self, profiles: list[Profile]) -> list[state.Event]:
@@ -79,6 +81,11 @@ class Tray(QObject):
     def _build(self, profiles: list[Profile]) -> None:
         m = self.menu
         m.clear()
+        if self.window is not None:
+            a = m.addAction(QIcon.fromTheme("cloudfs"), "Open cloud-fs…")
+            a.setObjectName("open-window")
+            a.triggered.connect(self.window.present)
+            m.addSeparator()
         if not profiles:
             m.addAction("No cloud-fs folders are running").setEnabled(False)
         elif len(profiles) == 1:
@@ -93,7 +100,7 @@ class Tray(QObject):
             m.addSeparator()
         if n:
             a = m.addAction(QIcon.fromTheme("emblem-cloudfs-conflict"), f"Resolve Conflicts ({n})…")
-            a.triggered.connect(self.conflicts.present)
+            a.triggered.connect(lambda: self.conflicts.present())
         if recent:
             sub = m.addMenu("Recent Activity")
             roots = {p.bus_name: p.local for p in profiles}
@@ -110,6 +117,9 @@ class Tray(QObject):
     def _profile_items(self, m: QMenu, p: Profile, header: bool) -> None:
         if header:
             m.addAction(f"{p.name} — {state.profile_status(p)}").setEnabled(False)
+        if p.needs_signin and self.window is not None:
+            a = m.addAction(QIcon.fromTheme("dialog-password"), "Sign In Again…")
+            a.triggered.connect(lambda _=False, n=p.name: self.window.sign_in(n))
         if p.local:
             a = m.addAction(QIcon.fromTheme("folder-open"), "Open Folder")
             a.triggered.connect(lambda _=False, d=p.local: QDesktopServices.openUrl(QUrl.fromLocalFile(d)))
@@ -127,6 +137,9 @@ class Tray(QObject):
 
     def _activated(self, reason: QSystemTrayIcon.ActivationReason) -> None:
         if reason != QSystemTrayIcon.ActivationReason.Trigger:
+            return
+        if self.window is not None:
+            self.window.present()
             return
         profiles = self.daemons.sorted()
         if any(p.conflict_list for p in profiles):

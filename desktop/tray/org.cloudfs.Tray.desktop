@@ -1,11 +1,11 @@
 [Desktop Entry]
 Type=Application
 Name=cloud-fs
-GenericName=Cloud Sync Status
-Comment=Sync status and conflicts of your cloud-fs folders
-Exec=cloudfs-tray
+GenericName=Synced Folders
+Comment=Set up and watch the folders synced with cloud services and servers
+Exec=cloudfs-tray --show
 Icon=cloudfs
-Categories=Utility;
+Categories=Utility;Network;FileTransfer;
+Keywords=sync;cloud;onedrive;google drive;nextcloud;sftp;webdav;smb;
 StartupNotify=false
-X-GNOME-Autostart-enabled=true
-X-KDE-autostart-phase=2
+SingleMainWindow=true

@@ -1,7 +1,9 @@
 #!/bin/bash
 set -euxo pipefail
 
-dnf -y install @kde-desktop-environment dolphin konsole python3-pyside6 \
+# Firefox: OneDrive and Google Drive sign in through a browser (M6), and
+# the KDE group brings none; without one, links open in KWrite.
+dnf -y install @kde-desktop-environment dolphin konsole python3-pyside6 firefox \
   cmake gcc-c++ extra-cmake-modules kf6-kio-devel kf6-kcoreaddons-devel qt6-qtbase-devel
 
 # Autologin into the Plasma Wayland session (SDDM).

@@ -126,6 +126,13 @@ func (d *desktop) unavailable(id int64) {
 }
 
 func (d *desktop) connectivity(s conn.State) {
+	if d.n != nil {
+		if s == conn.AuthFailed {
+			d.n.AuthFailed()
+		} else if s == conn.Online {
+			d.n.AuthRestored()
+		}
+	}
 	if d.svc != nil {
 		go d.svc.ConnectivityChanged(s.String())
 	}
@@ -232,6 +239,7 @@ func (d *desktop) Info(ctx context.Context) (map[string]any, error) {
 		"local":         d.p.Local,
 		"remote":        d.p.Remote,
 		"connectivity":  d.mon.State().String(),
+		"auth_error":    d.mon.AuthError(),
 		"watching":      watching,
 		"poll_interval": d.p.PollInterval.String(),
 		"files":         st.Files,

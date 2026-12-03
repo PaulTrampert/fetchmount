@@ -18,6 +18,12 @@
 //  3. no network at all: the probe fails at once (ENETUNREACH);
 //  4. server up, service down: the probe fails at once (ECONNREFUSED);
 //  5. server accepts TCP but never answers: the probe times out.
+//
+// A probe can also fail because the remote refuses our credentials (an
+// OAuth token that can't be refreshed, a wrong password). That is
+// AuthFailed rather than Offline: it behaves the same for requests, but
+// retrying soon won't help, so it is probed rarely, and the user is told
+// to sign in again.
 package conn
 
 import (
@@ -40,7 +46,14 @@ const (
 	// Offline: the last probe failed. Requests that need the network fail
 	// at once until a probe succeeds.
 	Offline
+	// AuthFailed: the last probe was refused for its credentials. Requests
+	// fail at once, as when Offline, until a probe succeeds.
+	AuthFailed
 )
+
+// Down reports whether requests that need the network should fail at once
+// (Offline or AuthFailed).
+func (s State) Down() bool { return s == Offline || s == AuthFailed }
 
 func (s State) String() string {
 	switch s {
@@ -48,6 +61,8 @@ func (s State) String() string {
 		return "online"
 	case Offline:
 		return "offline"
+	case AuthFailed:
+		return "auth"
 	default:
 		return "degraded"
 	}
@@ -72,9 +87,18 @@ type Options struct {
 	// (defaults 1s and 30s). It doubles after each failed probe.
 	MinBackoff, MaxBackoff time.Duration
 	// OnOffline is called (from the monitor's goroutine) each time the state
-	// becomes Offline, e.g. to drop connections that may be stuck.
+	// becomes Offline or AuthFailed, e.g. to drop connections that may be
+	// stuck, or that hold the old credentials.
 	OnOffline func()
-	Log       *slog.Logger
+	// IsAuth tells a failed probe that the remote refused the credentials
+	// apart from one that couldn't reach it. Nil: never.
+	IsAuth func(error) bool
+	// AuthInterval is how often to probe while AuthFailed (default 5m):
+	// often enough to notice new credentials (the config file is re-read
+	// on every connection), rarely enough not to hammer a sign-in server.
+	// Retry probes at once.
+	AuthInterval time.Duration
+	Log          *slog.Logger
 }
 
 // Monitor tracks connectivity to one remote.
@@ -90,6 +114,7 @@ type Monitor struct {
 	probing  bool      // a probe goroutine is still running (maybe stuck)
 	probeAt  time.Time // when it started
 	probeGen int       // which probe that is: an abandoned one doesn't clear probing
+	authErr  string    // why the last probe was refused, while AuthFailed
 	subs     []func(State)
 }
 
@@ -108,6 +133,9 @@ func New(o Options) *Monitor {
 	if o.MaxBackoff < o.MinBackoff {
 		o.MaxBackoff = max(30*time.Second, o.MinBackoff)
 	}
+	if o.AuthInterval <= 0 {
+		o.AuthInterval = 5 * time.Minute
+	}
 	if o.Log == nil {
 		o.Log = slog.New(slog.DiscardHandler)
 	}
@@ -121,8 +149,20 @@ func (m *Monitor) State() State {
 	return m.state
 }
 
-// Offline reports whether requests needing the network should fail at once.
-func (m *Monitor) Offline() bool { return m.State() == Offline }
+// Offline reports whether requests needing the network should fail at once
+// (Offline or AuthFailed).
+func (m *Monitor) Offline() bool { return m.State().Down() }
+
+// AuthError returns why the remote refused the credentials while
+// AuthFailed, and "" otherwise.
+func (m *Monitor) AuthError() string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.state != AuthFailed {
+		return ""
+	}
+	return m.authErr
+}
 
 // Watch returns the current state and a channel that is closed at the next
 // state change.
@@ -206,7 +246,7 @@ func (m *Monitor) set(s State) {
 	m.mu.Unlock()
 
 	m.o.Log.Info("connectivity changed", "from", old, "to", s)
-	if s == Offline && m.o.OnOffline != nil {
+	if s.Down() && m.o.OnOffline != nil {
 		m.o.OnOffline()
 	}
 	for _, f := range subs {
@@ -256,6 +296,8 @@ func (m *Monitor) nextProbe() time.Duration {
 		d := m.backoff
 		m.backoff = min(m.backoff*2, m.o.MaxBackoff)
 		return d
+	case AuthFailed:
+		return m.o.AuthInterval
 	default:
 		return m.o.MinBackoff
 	}
@@ -306,6 +348,14 @@ func (m *Monitor) probe(ctx context.Context) {
 		err = pctx.Err()
 	}
 	if ctx.Err() != nil {
+		return
+	}
+	if err != nil && m.o.IsAuth != nil && m.o.IsAuth(err) {
+		m.o.Log.Warn("the remote refused the credentials: sign in again (cloudfs remote reconnect)", "err", err)
+		m.mu.Lock()
+		m.authErr = err.Error()
+		m.mu.Unlock()
+		m.set(AuthFailed)
 		return
 	}
 	if err != nil {

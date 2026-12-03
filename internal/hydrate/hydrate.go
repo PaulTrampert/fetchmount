@@ -154,7 +154,7 @@ func (h *Hydrator) Ensure(ctx context.Context, id int64) error {
 	var connChanged <-chan struct{}
 	if h.Conn != nil {
 		var st conn.State
-		if st, connChanged = h.Conn.Watch(); st == conn.Offline {
+		if st, connChanged = h.Conn.Watch(); st.Down() {
 			return fmt.Errorf("hydrate: %w", conn.ErrOffline)
 		}
 	}
@@ -207,7 +207,7 @@ func (h *Hydrator) Ensure(ctx context.Context, id int64) error {
 			return c.err
 		case <-connChanged:
 			var st conn.State
-			if st, connChanged = h.Conn.Watch(); st == conn.Offline {
+			if st, connChanged = h.Conn.Watch(); st.Down() {
 				// The download is stuck or about to fail; don't wait for
 				// its timeout.
 				h.leave(id, c)
@@ -252,7 +252,7 @@ func (h *Hydrator) tracked(n *store.Node, fn func() error) error {
 	mark := false
 	if err != nil {
 		e.Err = err.Error()
-		mark = !errors.Is(err, conn.ErrOffline) && (h.Conn == nil || !h.Conn.Offline())
+		mark = !errors.Is(err, conn.ErrOffline) && (h.Conn == nil || !h.Conn.Offline()) && !remote.IsAuthError(err)
 	}
 	h.Activity.Finish(n.ID, e, mark)
 	return err

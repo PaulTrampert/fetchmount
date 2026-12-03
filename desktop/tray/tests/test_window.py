@@ -1,0 +1,235 @@
+"""The app's window against a fake cloudfs CLI (fake_cloudfs.py) and the fake
+daemon, on a private session bus, without a display. Run through
+run_tests.sh."""
+
+import json
+import os
+import sys
+import tempfile
+import unittest
+
+import dbus
+import dbus.mainloop.glib
+
+dbus.mainloop.glib.DBusGMainLoop(set_as_default=True)
+
+from PySide6.QtWidgets import QApplication, QCheckBox, QComboBox, QLabel, QLineEdit, QPushButton, QWidget  # noqa: E402
+
+from cloudfs_tray import providers  # noqa: E402
+from cloudfs_tray.conflicts import ConflictWindow  # noqa: E402
+from cloudfs_tray.daemons import Daemons  # noqa: E402
+from cloudfs_tray.window import MainWindow  # noqa: E402
+from test_tray import Fake, until  # noqa: E402
+
+app = QApplication.instance() or QApplication(sys.argv[:1])
+HERE = os.path.dirname(os.path.abspath(__file__))
+
+SFTP_ROW = {"name": "nas", "local": "/tmp/Nas", "remote": "nas:media", "remote_name": "nas", "remote_type": "sftp",
+            "server": "nas.lan", "user": "me", "state": "stopped", "failing": False, "at_login": False,
+            "systemd": True, "pending": 0}
+
+
+class WindowTest(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.state_path = os.path.join(self.dir, "state.json")
+        self.write({})
+        os.environ["FAKE_CLOUDFS_STATE"] = self.state_path
+        os.environ["CLOUDFS_CLI"] = os.path.join(HERE, "fake_cloudfs.py")
+        self.daemons = Daemons(dbus.SessionBus())
+        self.win = MainWindow(self.daemons, ConflictWindow(self.daemons))
+        self.addCleanup(self.win.close)
+
+    def write(self, st):
+        with open(self.state_path, "w") as f:
+            json.dump(st, f)
+
+    def calls(self):
+        with open(self.state_path) as f:
+            return json.load(f).get("calls", [])
+
+    def args(self):
+        return [" ".join(c["args"]) for c in self.calls()]
+
+    def load(self, **st):
+        self.write(st)
+        self.win.present()
+        until("listed", lambda: self.win.loaded and self.win._listing is None)
+
+    def row(self, name):
+        return self.win.scroll.widget().findChild(QWidget, f"folder:{name}")
+
+    def button(self, parent, name):
+        b = parent.findChild(QPushButton, name)
+        self.assertIsNotNone(b, f"no button {name}")
+        return b
+
+    def test_empty(self):
+        self.load(rows=[])
+        self.assertIsNotNone(self.win.scroll.widget().findChild(QLabel, "empty"))
+
+    def test_stopped_and_failed(self):
+        self.load(rows=[SFTP_ROW, dict(SFTP_ROW, name="bad", local="/tmp/Bad", failing=True, state="failed (exit-code)")])
+        nas = self.row("nas")
+        self.assertIsNotNone(nas.findChild(QWidget, "problem-stopped"))
+        self.assertIn("me@nas.lan", nas.findChild(QLabel, "where").text())
+        bad = self.row("bad")
+        self.assertEqual(bad.findChild(QLabel, "status").text(), "Stopped after an error")
+        self.assertIsNotNone(bad.findChild(QWidget, "problem-failed"))
+        self.button(bad, "action:start").click()
+        until("start called", lambda: "start bad" in self.args())
+
+    def test_needs_signin_live(self):
+        fake = Fake("od", "/tmp/OneDrive")
+        self.addCleanup(fake.stop)
+        fake.do("connectivity auth")
+        row = dict(SFTP_ROW, name="od", local="/tmp/OneDrive", remote="od:", remote_name="od", remote_type="onedrive",
+                   state="running", active="active")
+        self.load(rows=[row], shows={"od": {"name": "od", "type": "onedrive", "settings": {}, "secrets": ["token"]}},
+                  scripts={"reconnect": [{"type": "browser", "url": "http://127.0.0.1:53682/auth"},
+                                         {"type": "question", "name": "config_driveid", "examples": [
+                                             {"value": "d1", "help": "OneDrive (personal)"}], "exclusive": True}]})
+        until("banner", lambda: self.row("od") and self.row("od").findChild(QWidget, "problem-signin"))
+        self.button(self.row("od"), "action:signin").click()
+        dlg = self.win.dialog
+        until("question", lambda: dlg.findChild(QWidget, "question") is not None)
+        self.assertIn("Which drive", dlg.findChild(QWidget, "question").findChild(QLabel).text())
+        dlg.findChild(QPushButton, "next").click()
+        until("restarted", lambda: "restart od" in self.args())
+        rec = next(c for c in self.calls() if c["args"][:2] == ["remote", "reconnect"])
+        self.assertEqual(rec["settings"], {"config_is_local": "true"})
+        self.assertEqual(rec["answers"], ["d1"])
+
+    def test_conflicts(self):
+        # A conflict is a line of the folder's row, with a button that opens the
+        # conflict window on that folder's conflicts only.
+        work, other = Fake("work", "/tmp/Work"), Fake("other", "/tmp/Other")
+        self.addCleanup(work.stop)
+        self.addCleanup(other.stop)
+        work.do("conflict both-changed d/a.txt d/a (conflict).txt")
+        other.do("conflict local-deleted b.txt")
+        rows = [dict(SFTP_ROW, name=n, local=f"/tmp/{n.title()}", state="running", active="active")
+                for n in ("work", "other", "nas")]
+        self.load(rows=rows)
+        until("marked", lambda: self.row("work") is not None and self.row("work").findChild(QPushButton, "action:resolve"))
+        self.assertIsNotNone(self.row("work").findChild(QWidget, "problem-conflicts"))
+        self.assertIsNone(self.row("nas").findChild(QPushButton, "action:resolve"))
+        self.button(self.row("work"), "action:resolve").click()
+        cw = self.win.conflicts
+        until("scoped", lambda: cw.isVisible() and cw.summary.text() == "1 unresolved conflict in work")
+        self.assertEqual(cw.windowTitle(), "Sync Conflicts in work — cloud-fs")
+        cw.present()  # from the tray: every folder
+        until("all", lambda: cw.summary.text() == "2 unresolved conflicts")
+        cw.close()
+
+    def test_add_sftp(self):
+        local = os.path.join(self.dir, "Cloud", "Nas")
+        self.load(rows=[], remotes=[{"name": "SFTP-SSH", "type": "sftp", "used_by": []}],
+                  ls={"SFTP-SSH-2:": [{"name": "media", "dir": True}]})
+        self.win.add()
+        d = self.win.dialog
+        names = [d.list.item(i).data(0x0100) for i in range(d.list.count())]
+        d.list.setCurrentRow(names.index("sftp"))
+        d.findChild(QPushButton, "next").click()
+        self.assertEqual(d.stack.currentWidget().objectName(), "server-page")
+        d.findChild(QPushButton, "next").click()  # no host yet
+        self.assertIn("Server is needed", d.error.text())
+        d.server_form.widgets["host"].setText("nas.lan")
+        d.findChild(QPushButton, "next").click()
+        d.signin_form.widgets["user"].setText("me")
+        d.signin_form.widgets["pass"].setText("hunter2")
+        d.findChild(QPushButton, "next").click()
+        until("folders", lambda: d.stack.currentWidget().objectName() == "folder-page")
+        add = next(c for c in self.calls() if c["args"][:2] == ["remote", "add"])
+        # The remote is named so as not to clash; the password never goes in
+        # the arguments.
+        self.assertEqual(add["args"], ["remote", "add", "SFTP-SSH-2", "sftp", "--json"])
+        self.assertEqual(add["settings"], {"host": "nas.lan", "port": "22", "user": "me", "pass": "hunter2",
+                                           "description": providers.APP_DESCRIPTION})
+        until("listed", lambda: d.folders.top.childCount() == 1)
+        d.folders.setCurrentItem(d.folders.top.child(0))
+        d.findChild(QPushButton, "next").click()
+        self.assertEqual(d.name.text(), "SFTP-SSH")
+        d.name.setText("Nas")
+        d._name_edited("Nas")
+        d.local.setText(local)
+        d.findChild(QPushButton, "next").click()
+        until("init", lambda: any(a.startswith("init ") for a in self.args()))
+        self.assertIn("remote rename SFTP-SSH-2 Nas", self.args())
+        self.assertIn(f"init Nas --local {local} --remote Nas:media", self.args())
+        until("closed", lambda: self.win.dialog is None)
+        self.assertNotIn("remote delete Nas", self.args())
+
+    def test_add_onedrive_then_cancel(self):
+        self.load(rows=[], remotes=[], ls={"OneDrive:": []},
+                  scripts={"add": [{"type": "browser", "url": "http://127.0.0.1:53682/auth"},
+                                   {"type": "question", "name": "config_type", "examples": [
+                                       {"value": "onedrive", "help": "OneDrive Personal or Business"},
+                                       {"value": "sharepoint", "help": "Root Sharepoint site"}],
+                                    "exclusive": True}]})
+        self.win.add()
+        d = self.win.dialog
+        d.list.setCurrentRow(0)
+        d.findChild(QPushButton, "next").click()
+        region = d.server_form.widgets["region"]
+        region.setCurrentIndex(region.findData("us"))
+        d.findChild(QPushButton, "next").click()  # server → sign-in page
+        d.findChild(QPushButton, "next").click()  # opens the browser
+        until("question", lambda: d.stack.currentWidget().objectName() == "question-page")
+        combo = d.question.findChild(QComboBox, "answer")
+        combo.setCurrentIndex(1)
+        d.findChild(QPushButton, "next").click()
+        until("folders", lambda: d.stack.currentWidget().objectName() == "folder-page")
+        add = next(c for c in self.calls() if c["args"][:2] == ["remote", "add"])
+        self.assertEqual(add["settings"], {"region": "us", "config_is_local": "true",
+                                           "description": providers.APP_DESCRIPTION})
+        self.assertEqual(add["answers"], ["sharepoint"])
+        d.findChild(QPushButton, "cancel").click()
+        until("remote removed", lambda: "remote delete OneDrive" in self.args())
+
+    def test_add_wrong_password(self):
+        self.load(rows=[], remotes=[], ls={})
+        self.win.add()
+        d = self.win.dialog
+        names = [d.list.item(i).data(0x0100) for i in range(d.list.count())]
+        d.list.setCurrentRow(names.index("nextcloud"))
+        d.findChild(QPushButton, "next").click()
+        d.server_form.widgets["url"].setText("cloud.example.com")
+        d.findChild(QPushButton, "next").click()
+        d.signin_form.widgets["user"].setText("me")
+        d.signin_form.widgets["pass"].setText("wrong")
+        d.findChild(QPushButton, "next").click()
+        until("back at sign-in", lambda: d.stack.currentWidget().objectName() == "signin-page" and d.error.isVisible())
+        self.assertIn("unable to authenticate", d.error.text())
+        until("remote removed", lambda: "remote delete Nextcloud" in self.args())
+        add = next(c for c in self.calls() if c["args"][:2] == ["remote", "add"])
+        self.assertEqual(add["settings"]["url"], "https://cloud.example.com/remote.php/dav/files/me/")
+        self.assertEqual(add["settings"]["vendor"], "nextcloud")
+
+    def test_edit_and_remove(self):
+        show = {"name": "nas", "type": "sftp", "settings": {"host": "nas.lan", "user": "me", "key_file": "~/.ssh/k",
+                                                             "description": providers.APP_DESCRIPTION},
+                "secrets": ["pass"]}
+        self.load(rows=[dict(SFTP_ROW, pending=2)], shows={"nas": show})
+        self.win.act(self.win.folders()[0], providers.BY_ID["sftp"], "edit")
+        d = self.win.dialog
+        until("form", lambda: d.form is not None)
+        self.assertEqual(d.form.widgets["pass"].placeholderText(), "(unchanged)")
+        d.form.widgets["host"].setText("nas2.lan")
+        d.buttons.button(d.buttons.StandardButton.Save).click()
+        until("edited", lambda: any(c["args"][:2] == ["remote", "edit"] for c in self.calls()))
+        edit = next(c for c in self.calls() if c["args"][:2] == ["remote", "edit"])
+        self.assertEqual(edit["settings"], {"host": "nas2.lan"})
+        until("closed", lambda: self.win.dialog is None)
+
+        self.win.act(self.win.folders()[0], providers.BY_ID["sftp"], "remove")
+        d = self.win.dialog
+        self.assertIn("2 changes", d.findChild(QLabel, "pending-warning").text())
+        until("description read", lambda: d.description == providers.APP_DESCRIPTION)
+        d.findChild(QPushButton, "remove").click()
+        until("removed", lambda: "remote delete nas" in self.args())
+        self.assertIn("profile remove nas --force", self.args())
+
+
+if __name__ == "__main__":
+    unittest.main()

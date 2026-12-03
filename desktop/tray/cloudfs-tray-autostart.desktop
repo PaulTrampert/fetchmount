@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=cloud-fs
+Comment=Sync status and conflicts of your cloud-fs folders
+Exec=cloudfs-tray
+Icon=cloudfs
+NoDisplay=true
+StartupNotify=false
+X-GNOME-Autostart-enabled=true
+X-KDE-autostart-phase=2

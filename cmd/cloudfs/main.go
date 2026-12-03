@@ -30,6 +30,10 @@ func main() {
 	rlog.Opt.Format = 0
 	rlog.InitLogging()
 	if err := rootCmd().Execute(); err != nil {
+		if jsonOut != nil {
+			jsonOut.fail(err)
+			os.Exit(1)
+		}
 		var nr *dbusapi.NotRunningError
 		if errors.As(err, &nr) {
 			fmt.Fprintln(os.Stderr, whyNotRunning(nr.Profile))
@@ -50,9 +54,10 @@ func rootCmd() *cobra.Command {
 	root.PersistentFlags().StringVar(&rcloneCfg, "rclone-config", "",
 		"rclone config file with the remotes (default: $"+remotecfg.EnvPath+" or ~/.config/cloudfs/remotes.conf)")
 	rf := remoteFlags{cfgPath: &cfgPath, rcloneCfg: &rcloneCfg}
-	root.AddCommand(initCmd(rf), remoteCmd(rf), profileCmd(&cfgPath), statusCmd(), conflictsCmd(&cfgPath), resolveCmd(&cfgPath),
+	root.AddCommand(initCmd(rf), remoteCmd(rf), profileCmd(rf), statusCmd(), conflictsCmd(&cfgPath), resolveCmd(&cfgPath),
 		refreshCmd(&cfgPath), hydrateCmd(&cfgPath), infoCmd(&cfgPath), pauseCmd(&cfgPath, true), pauseCmd(&cfgPath, false),
 		unitCmd(&cfgPath, "start"), unitCmd(&cfgPath, "stop"), unitCmd(&cfgPath, "restart"),
+		loginCmd(&cfgPath, true), loginCmd(&cfgPath, false),
 		logCmd(&cfgPath))
 	return root
 }

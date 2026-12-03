@@ -1,6 +1,6 @@
 // Package units starts, stops and inspects the cloudfsd@<profile> user
 // units through the systemd user manager's D-Bus API (PLAN.md §14, M5).
-// The CLI uses it now, the M6 settings window later. Talking to systemd
+// The CLI uses it, and the app's window through the CLI (M6). Talking to systemd
 // over D-Bus, rather than running systemctl, gives each job's result: a
 // start is done once the daemon has mounted (the unit is Type=notify).
 package units
@@ -123,6 +123,12 @@ func (m *Manager) Stop(ctx context.Context, profile string, disable bool) error 
 // Restart restarts profile's daemon (starting it if it wasn't running).
 func (m *Manager) Restart(ctx context.Context, profile string) error {
 	return m.job(ctx, profile, "restart", m.c.RestartUnitContext)
+}
+
+// SetEnabled sets whether profile's daemon starts at login, without
+// starting or stopping it now.
+func (m *Manager) SetEnabled(ctx context.Context, profile string, on bool) error {
+	return m.setEnabled(ctx, profile, on)
 }
 
 func (m *Manager) setEnabled(ctx context.Context, profile string, on bool) error {
