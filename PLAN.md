@@ -165,6 +165,8 @@ remote = "onedrive:"
 local  = "~/Cloud/GDrive"
 remote = "gdrive:"
 gdocs_mode = "link"               # default; native Docs/Sheets appear as .gdoc/.gsheet link files (§11.1)
+cache.max_size = "20G"            # optional (M7a): free least recently used files over this
+cache.min_free = "5G"             # optional (M7a): free disk space to keep
 ```
 
 **Edits made while the daemon is down** (the user writes straight into the unmounted directory): on startup, a reconciliation pass compares each real file's (size, mtime, inode, ctime) with the DB. Differences are treated as local edits, with normal conflict checks.
@@ -283,6 +285,7 @@ File indexers and thumbnailers will otherwise download the entire tree. Defences
 - `cloudfs pin <path>`: hydrates the whole subtree and keeps it hydrated; new remote files inside it are downloaded automatically. `unpin` undoes this.
 - Optional `cache.max_size`: LRU eviction of unpinned, closed, CLEAN files.
 - *Decided (M7a):* pinning is inherited from the nearest pinned or unpinned ancestor; freeing a file in a pinned folder unpins that file; `cache.min_free` keeps free disk space as well; only files not opened for 10 minutes are evicted, and `last_access` is written in batches. See §14.
+- *As built (M7a):* each node has its own mark in `nodes.pinned`: 1 pinned, −1 unpinned, 0 inherit. Pinning a folder clears the marks below it; pinning or unpinning sets a mark only where it differs from the parent's, so the tree never holds redundant marks. Local-only files can't be pinned. Freeing replaces the file with a stub (journalled as a backing op, so a crash in the middle is replayed); it refuses, per file, files open or written to, files used within `keep_recent` (only for the size limit, not for an explicit free), local-only files, files with changes not uploaded or with an outbox op pending, and pinned files. `cloudfs free --unpin` (and the menus, which always unpin, as in other sync clients) unpins first. Use is tracked in memory: opens and closes from FUSE (probes with `O_NOATIME`, such as thumbnailers asking for status, don't count), written to `last_access` once a minute; a download counts as use. A keeper (`internal/space`) downloads cloud-only files under pinned folders in the background (two at a time; a failed file waits from 1 minute doubling to 1 hour; nothing while offline or paused) and every 30 s, or when something changes, frees least recently used files while over `cache.max_size` or under `cache.min_free`. Pinned downloads ignore `max_size` (pinned content wins, with a warning) but stop at `min_free`, so a full disk is never caused by pinning. The warning is in `GetProfileInfo`'s `space_warning`, with `local_size`, `pinned_size`, `pinned_missing`, `max_size` and `min_free`. `cache.keep_recent` (default 10m) is a setting, mostly for the e2e tests. Sizes are binary (`10M` is 10 MiB).
 
 ### 8.9 Connectivity and "never block" (R8)
 - Connectivity monitor: `ONLINE` / `DEGRADED` (errors or slow) / `OFFLINE`. Driven by the results of real requests, plus cheap probes (`About`/`List` on the root) with exponential backoff. *As built (M1):* the probe lists the remote root, with `probe_timeout` (default 10 s); a probe still stuck in the backend counts as failed. Network changes come from rtnetlink (link/address/route events, no privileges or D-Bus needed) and only trigger an early probe, since NetworkManager's view can't be trusted (case 1 below). Going offline drops the rclone connection, because a connection that died mid-session can hang for minutes even after the network is back. The state is shown in the root's `user.cloudfs.connectivity` xattr.
@@ -337,7 +340,7 @@ Policies can be set per profile or per glob: `keep-both` (default), `prefer-loca
 
 ### 10.1 Daemon D-Bus API (`org.cloudfs.Daemon`, session bus)
 ```
-Methods:  GetStatus(as paths) → a{s(su)}   # path → (state, flags)
+Methods:  GetStatus(as paths) → a{s(su)}   # path → (state, flags); flags: 1 conflict, 2 pinned (M7a)
           Hydrate(as) · Free(as) · Pin(as, b) · Resolve(s path, s choice)
           ListConflicts() · GetProfileInfo() · Pause(b)
 Signals:  StatusChanged(as paths)          # batched/coalesced, ≤ 10 Hz
@@ -364,6 +367,8 @@ Badge set: *cloud-only (stub)*, *available locally*, *pinned*, *syncing*, *pendi
 
 Context menu actions in every file manager: *Make available offline (pin)*, *Free up space*, *Download now*, *Resolve conflict…*, *View online* (where the backend supports links). An action is added to the menus (file manager and tray) only in the milestone that implements it in the daemon, never earlier as a placeholder or disabled item: pin and free arrive with M7a.
 
+*As built (M7a):* `Pin(as, b)` and `Free(as paths, b unpin) → (t freed bytes, a(ss) kept: path, reason)`, so callers can say which files were kept and why (reasons `changed`, `open`, `pinned`, `local-only`, `recent`). The status `pinned` (a downloaded file under a pin; precedence after pending-upload, before local) has `emblem-cloudfs-pinned`, a filled green disc that inverts *local*'s ring. Folders keep the `dir` status; a pinned folder shows the same emblem through the new `user.cloudfs.pinned` xattr ("1"/"0", the effective pin), which also drives the menus' check state. Menus in Dolphin, GNOME Files, Nemo and Caja: *Always Keep on This Device* on anything that isn't local-only or in conflict (checked when every selected item is pinned; choosing it then unpins; GTK file managers have no checkable items, so the label gets "✓ ") and *Free Up Space* on downloaded files, pinned files and folders. Kept files are reported in a notification (GTK) or Dolphin's error line.
+
 ### 10.3 Tray / notifier (`cloudfs-tray`)
 - A StatusNotifierItem (native in KDE; needs the AppIndicator extension in GNOME, so notifications must still work without it).
   - S0 findings: Fedora ships the GNOME AppIndicator extension **disabled** (Ubuntu enables it). With it enabled, left-click opens the menu and `Activate` never reaches the app, so **every tray action must be in the menu**. If `QSystemTrayIcon.isSystemTrayAvailable()` is false, show a one-time notification that suggests the extension.
@@ -376,6 +381,7 @@ Context menu actions in every file manager: *Make available offline (pin)*, *Fre
 ### 10.4 Terminal experience (N3)
 - Ordinary tools work unchanged: `vim stub.txt` hydrates on the first read. `cp`, `rsync`, `grep -r` also work. A plain `grep -r` **hydrates everything it reads**, so the CLI offers `cloudfs grep`-style helpers or `--local-only` guidance.
 - `cloudfs status [path…]` (like `git status`), `cloudfs ls -l` (with a state column), `cloudfs pin|free|hydrate|conflicts|resolve|log|pause`.
+- *As built (M7a):* `cloudfs pin|unpin <path>…` and `cloudfs free [--unpin] <path>…`. `free` prints what it freed and, on stderr, each file it kept and why, and exits 1 if it kept any. `cloudfs info` shows `local size`, `pinned size`, `max size`, `min free` and any `space warning`.
 - Set-up (M5): `cloudfs remote add|list|show|edit|reconnect|rename|delete|import|authorize|types`, `cloudfs init`, `cloudfs start|stop|restart`, `cloudfs profile list|remove` ([docs/remotes.md](docs/remotes.md)).
 - Optional: a prompt segment and a shell completion script.
 

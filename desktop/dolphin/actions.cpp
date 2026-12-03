@@ -227,7 +227,7 @@ public:
         if (cloudfsLog().isDebugEnabled()) {
             QStringList names;
             for (const QAction *a : std::as_const(out)) {
-                names << a->text();
+                names << a->text() + (a->isChecked() ? QStringLiteral(" (checked)") : QString());
                 if (a->menu()) {
                     for (const QAction *sub : a->menu()->actions()) {
                         names << a->text() + QStringLiteral(" > ") + sub->text();

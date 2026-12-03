@@ -73,6 +73,7 @@ type Keeper struct {
 
 	mu       sync.Mutex
 	warning  string
+	cause    string // what the warning is about, without its amounts
 	retryAt  map[int64]time.Time // pinned downloads that failed: not before
 	retryGap map[int64]time.Duration
 	// sizeMu serialises freeing (the size loop, and making room for a
@@ -119,10 +120,13 @@ func (k *Keeper) Warning() string {
 	return k.warning
 }
 
-func (k *Keeper) setWarning(w string) {
+// setWarning sets the warning shown to the user. It is logged when its
+// cause changes, not on every check: while files download over the limit,
+// each check finds a slightly different amount.
+func (k *Keeper) setWarning(cause, w string) {
 	k.mu.Lock()
-	changed := w != k.warning
-	k.warning = w
+	changed := cause != k.cause
+	k.warning, k.cause = w, cause
 	k.mu.Unlock()
 	if changed && w != "" {
 		k.o.Log.Warn("space: " + w)
@@ -175,7 +179,7 @@ func (k *Keeper) Enforce(ctx context.Context) (bool, error) {
 	over, why, err := k.over(ctx, 0)
 	if err != nil || over <= 0 {
 		if err == nil {
-			k.setWarning("")
+			k.setWarning("", "")
 		}
 		return err == nil, err
 	}
@@ -184,10 +188,10 @@ func (k *Keeper) Enforce(ctx context.Context) (bool, error) {
 		return false, err
 	}
 	if freed >= over {
-		k.setWarning("")
+		k.setWarning("", "")
 		return true, nil
 	}
-	k.setWarning(fmt.Sprintf("%s by %s; the rest is pinned, changed, open or used in the last %s",
+	k.setWarning(why, fmt.Sprintf("%s by %s; the rest is pinned, changed, open or used in the last %s",
 		why, human(over-freed), k.o.KeepRecent))
 	return false, nil
 }
@@ -377,7 +381,7 @@ func (k *Keeper) room(ctx context.Context, need int64) (bool, error) {
 		return false, err
 	}
 	if freed < over {
-		k.setWarning("not enough free disk space to download the remaining pinned files (cache.min_free is " +
+		k.setWarning("pinned", "not enough free disk space to download the remaining pinned files (cache.min_free is " +
 			human(k.o.MinFree) + ")")
 		return false, nil
 	}

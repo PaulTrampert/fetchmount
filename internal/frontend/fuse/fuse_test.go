@@ -946,13 +946,15 @@ func TestFreeAndPinThroughMount(t *testing.T) {
 		syscall.Stat(e.p("docs/report.md"), &st)
 		return st.Blocks == 0 && st.Size == 9
 	})
+	// The kernel's cached pages are dropped by the invalidator, after Free
+	// returns; until then a read is served from them (the same content).
 	calls := e.r.Calls(remotetest.OpOpen, "docs/report.md")
-	if b, err = os.ReadFile(e.p("docs/report.md")); err != nil || string(b) != "# Report\n" {
-		t.Fatalf("read after free = %q, %v", b, err)
-	}
-	if e.r.Calls(remotetest.OpOpen, "docs/report.md") != calls+1 {
-		t.Error("a freed file was not downloaded again")
-	}
+	eventually(t, "a freed file downloaded again when read", func() bool {
+		if b, err = os.ReadFile(e.p("docs/report.md")); err != nil || string(b) != "# Report\n" {
+			t.Fatalf("read after free = %q, %v", b, err)
+		}
+		return e.r.Calls(remotetest.OpOpen, "docs/report.md") == calls+1
+	})
 
 	d, _ := e.db.LookupPath(ctx, "docs")
 	if err := e.nodes.Pin(ctx, d.ID, true); err != nil {

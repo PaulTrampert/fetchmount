@@ -53,6 +53,23 @@ sha_ok() { # sha_ok <relpath>: content matches the server manifest
   [ -n "$want" ] && [ "$want" = "$got" ]
 }
 mounted() { findmnt -n -o FSTYPE "$MNT" | grep -qx 'fuse.cloudfs'; }
+# Space/ (M7a). space_ok <path under Space/>: content matches the server.
+space_ok() {
+  local want got
+  want=$(awk -v p="$1" '{h=$1; sub(/^[^ ]+  /, ""); if ($0 == p) print h}' "$WORK/space.sha256")
+  got=$(sha256sum < "$MNT/Space/$1" | cut -d' ' -f1)
+  [ -n "$want" ] && [ "$want" = "$got" ]
+}
+is_pinned() { [ "$(getfattr -n user.cloudfs.pinned --only-values "$MNT/$1" 2>/dev/null)" = 1 ]; }
+info_of() { cloudfs info "$PROFILE" 2>/dev/null | awk -F': *' -v k="$1" '$1 == k {print $2}'; }
+local_size() { info_of "local size"; }
+# all_status <dir> <status>: every file below dir (relative to the mount) has status.
+all_status() { [ -z "$(cd "$MNT" && find "$1" -type f -exec cloudfs status {} + | grep -v "^$2 ")" ]; }
+blocks_of() { stat -c %b "$MNT/$1"; } # disk blocks in use (0 when cloud-only)
+same_as_remote() { # same_as_remote <relpath>: the local file's content is the server's
+  [ "$(sha256sum < "$MNT/$1" | cut -d' ' -f1)" = "$(remote sha256sum "$(printf %q "data/$1")" | cut -d' ' -f1)" ]
+}
+under_10m() { [ "$(local_size)" -le $((10 << 20)) ]; }
 # restarted <old-pid>: a new daemon is running and has mounted (Type=notify:
 # the unit is active only once the mount is up; a dead mount from the old
 # process may still be listed until then).
@@ -81,8 +98,8 @@ tree_matches() { # every manifest entry exists with the right type and size
       [ "$(stat -c %s "$MNT/$p" 2>/dev/null)" = "$s" ] || { echo "  wrong/missing file: $p"; bad=1; }
     fi
   done < "$WORK/manifest.tree"
-  # Work/ and Shared/ are where the tests make changes; they aren't in the manifest.
-  [ "$(find "$MNT" -mindepth 1 \( -path "$MNT/Work" -o -path "$MNT/Shared" \) -prune -o -print | wc -l)" = "$(wc -l < "$WORK/manifest.tree")" ] ||
+  # Work/, Shared/ and Space/ are where the tests make changes; they aren't in the manifest.
+  [ "$(find "$MNT" -mindepth 1 \( -path "$MNT/Work" -o -path "$MNT/Shared" -o -path "$MNT/Space" \) -prune -o -print | wc -l)" = "$(wc -l < "$WORK/manifest.tree")" ] ||
     { echo "  entry count differs"; bad=1; }
   [ "$bad" = 0 ]
 }
@@ -176,7 +193,7 @@ fuse-tests)
 
 setup)
   scp -q -i ~/.ssh/e2e_key -o StrictHostKeyChecking=accept-new \
-    "remote@$SERVER_IP:manifest.sha256" "remote@$SERVER_IP:manifest.tree" "$WORK/"
+    "remote@$SERVER_IP:manifest.sha256" "remote@$SERVER_IP:manifest.tree" "remote@$SERVER_IP:space.sha256" "$WORK/"
   check "fetched server manifest ($(wc -l < "$WORK/manifest.sha256") files)" test -s "$WORK/manifest.sha256"
   systemctl --user stop "$UNIT" 2> /dev/null
   fusermount3 -uz "$MNT" 2> /dev/null
@@ -463,6 +480,101 @@ remote-changes)
     sh -c "grep -q 'watching: *poll' '$WORK/info' && grep -q 'connectivity: *online' '$WORK/info' && grep -q 'conflicts: *0' '$WORK/info'"
   check "cloudfs hydrate downloads a directory" cloudfs hydrate "$S/new"
   check "now local" test "$(status_of Shared/new/deep/new.txt)" = local
+  ;;
+
+pin)
+  # M7a: "Always keep on this device".
+  S=$MNT/Space/Pinned
+  check "cloudfs pin a folder" cloudfs pin "$S"
+  check "pinning is inherited (xattr)" is_pinned Space/Pinned/sub/c.bin
+  check "... and only below the folder" eval '! is_pinned hello.txt'
+  check "the whole folder downloads without being opened" eventually 30 all_status Space/Pinned pinned
+  check "with the right content" eval 'space_ok Pinned/a.bin && space_ok Pinned/sub/c.bin'
+  remote 'head -c 1M /dev/urandom > data/Space/Pinned/sub/new.bin'
+  check "cloudfs refresh" cloudfs refresh "$PROFILE"
+  check "a file added on the remote arrives, unopened" eventually 30 status_is Space/Pinned/sub/new.bin pinned
+  check "with the remote's content" same_as_remote Space/Pinned/sub/new.bin
+  out=$(cloudfs free "$S" 2>&1)
+  check "free refuses pinned files without --unpin" grep -q 'is pinned' <<< "$out"
+  check "... and leaves them" status_is Space/Pinned/a.bin pinned
+  # Kept across a restart; a file added while the daemon is down arrives
+  # with the start-up listing.
+  systemctl --user stop "$UNIT"
+  remote 'head -c 1M /dev/urandom > data/Space/Pinned/while-down.bin'
+  check "daemon restarts" cloudfs start "$PROFILE"
+  check "still pinned after the restart" is_pinned Space/Pinned/sub
+  check "pinned files still downloaded" all_status Space/Pinned/sub pinned
+  check "a file added while the daemon was down arrives" eventually 30 status_is Space/Pinned/while-down.bin pinned
+  # Unpinning a file in the pinned folder: it stays downloaded (until
+  # freed); the rest stays pinned.
+  check "cloudfs unpin a file in the folder" cloudfs unpin "$S/b.bin"
+  check "it shows as local, not pinned" status_is Space/Pinned/b.bin local
+  check "the others stay pinned" status_is Space/Pinned/a.bin pinned
+  check "cloudfs pin it again" cloudfs pin "$S/b.bin"
+  check "pinned again" status_is Space/Pinned/b.bin pinned
+  ;;
+
+free)
+  # M7a: "Free up space": downloaded files become cloud-only again, the
+  # remote is untouched, and changed or open files are kept.
+  F=$MNT/Space/Free
+  check "files downloaded" eval 'space_ok Free/keep.bin && space_ok Free/open.bin && space_ok Free/sub/deep.bin && cat "$F/change.txt" > /dev/null'
+  check "pause (so a change stays unsent)" cloudfs pause "$PROFILE"
+  printf 'changed here\n' >> "$F/change.txt"
+  check "the change is pending" status_is Space/Free/change.txt pending-upload
+  exec 3< "$F/open.bin"
+  before=$(local_size)
+  out=$(cloudfs free "$F" 2>&1)
+  rc=$?
+  echo "$out" | sed 's/^/  | /'
+  check "free reports what it kept (exit status 1)" test "$rc" = 1
+  check "a changed file is kept" grep -q 'change.txt: it has changes not uploaded yet' <<< "$out"
+  check "... still pending" status_is Space/Free/change.txt pending-upload
+  check "an open file is kept" grep -q 'open.bin: it is open' <<< "$out"
+  check "... still local" status_is Space/Free/open.bin local
+  check "the rest is cloud-only" eval 'status_is Space/Free/keep.bin cloud-only && status_is Space/Free/sub/deep.bin cloud-only'
+  check "and takes no disk blocks" eventually 3 test "$(blocks_of Space/Free/keep.bin)" = 0
+  check "local usage went down by 2 MiB" test $((before - $(local_size))) = $((2 << 20))
+  check "the remote still has them" remote test -e data/Space/Free/keep.bin
+  open_ok() { [ "$(sha256sum <&3 | cut -d' ' -f1)" = "$(awk '$2 == "Free/open.bin" {print $1}' "$WORK/space.sha256")" ]; }
+  check "the open file still reads" open_ok
+  exec 3<&-
+  check "once closed, it can be freed" cloudfs free "$F/open.bin"
+  check "it is cloud-only" status_is Space/Free/open.bin cloud-only
+  check "a freed file downloads again when read" space_ok Free/keep.bin
+  check "resume" cloudfs resume "$PROFILE"
+  check "the kept change is uploaded" eventually 30 remote_is Space/Free/change.txt "$(printf 'original change\nchanged here')"
+  check "then it can be freed" eventually 10 cloudfs free "$F/change.txt"
+  check "and reads back from the remote" file_is "$F/change.txt" "$(printf 'original change\nchanged here')"
+  ;;
+
+lru)
+  # M7a: cache.max_size. With a 10 MiB limit, 30 MiB read: the least
+  # recently used files are freed until local usage settles under it,
+  # but never pinned or open ones (nor those used within keep_recent).
+  t0=$(date '+%Y-%m-%d %H:%M:%S') # the VM's clock (it can lag the host's)
+  printf 'cache.max_size = "10M"\ncache.keep_recent = "5s"\n' >> ~/.config/cloudfs/config.toml
+  check "restart with a 10 MiB limit" cloudfs restart "$PROFILE"
+  echo "  local usage before: $(local_size) bytes"
+  bad=0
+  for f in $(seq -w 1 15); do
+    space_ok "LRU/f$f.bin" || bad=1
+    [ "$f" = 01 ] && exec 4< "$MNT/Space/LRU/f01.bin" # the oldest read, but kept open
+  done
+  check "read 30 MiB (15 files), all right" test "$bad" = 0
+  check "local usage settles under 10 MiB" eventually 90 under_10m
+  echo "  local usage after: $(local_size) bytes"
+  check "the pinned files were never freed" all_status Space/Pinned pinned
+  check "the open file was not freed" status_is Space/LRU/f01.bin local
+  check "the last file read is still local" status_is Space/LRU/f15.bin local
+  check "older files were freed" status_is Space/LRU/f02.bin cloud-only
+  check "the daemon logged it" eval "journalctl --user -u '$UNIT' --since '$t0' -o cat | grep -q 'freed least recently used file'"
+  exec 4<&-
+  # Back to no limit for the rest of the suite; the stop phase reads
+  # Work/vim-me.txt from the plain directory, so it is downloaded again.
+  sed -i '/^cache\./d' ~/.config/cloudfs/config.toml
+  check "restart without the limit" cloudfs restart "$PROFILE"
+  check "Work/vim-me.txt downloaded again" file_is "$MNT/Work/vim-me.txt" "edited offline vim-me"
   ;;
 
 conflict-prep)
