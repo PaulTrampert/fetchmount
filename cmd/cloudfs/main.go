@@ -30,6 +30,10 @@ func main() {
 	rlog.Opt.Format = 0
 	rlog.InitLogging()
 	if err := rootCmd().Execute(); err != nil {
+		if jsonOut != nil {
+			jsonOut.fail(err)
+			os.Exit(1)
+		}
 		var nr *dbusapi.NotRunningError
 		if errors.As(err, &nr) {
 			fmt.Fprintln(os.Stderr, whyNotRunning(nr.Profile))

@@ -1,17 +1,23 @@
 package main
 
 import (
+	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"sort"
 	"strconv"
 	"strings"
 	"text/tabwriter"
+	"time"
 
 	"github.com/rclone/rclone/fs"
 	"github.com/spf13/cobra"
 
 	"github.com/PaulTrampert/cloud-fs/internal/config"
+	"github.com/PaulTrampert/cloud-fs/internal/remote"
 	"github.com/PaulTrampert/cloud-fs/internal/remotecfg"
+	"github.com/PaulTrampert/cloud-fs/internal/store"
 )
 
 // remoteFlags are the paths every remote command needs: the profiles
@@ -55,7 +61,7 @@ func remoteCmd(f remoteFlags) *cobra.Command {
 			"with rclone can be copied over with 'cloudfs remote import'.",
 	}
 	cmd.AddCommand(remoteListCmd(f), remoteShowCmd(f), remoteAddCmd(f), remoteEditCmd(f), remoteReconnectCmd(f),
-		remoteRenameCmd(f), remoteDeleteCmd(f), remoteImportCmd(f), remoteAuthorizeCmd(), remoteTypesCmd())
+		remoteRenameCmd(f), remoteDeleteCmd(f), remoteImportCmd(f), remoteAuthorizeCmd(), remoteTypesCmd(), remoteLsCmd(f))
 	return cmd
 }
 
@@ -86,7 +92,8 @@ func remoteListCmd(f remoteFlags) *cobra.Command {
 }
 
 func remoteShowCmd(f remoteFlags) *cobra.Command {
-	return &cobra.Command{
+	var asJSON bool
+	cmd := &cobra.Command{
 		Use:   "show <name>",
 		Short: "Show a remote's settings (passwords and tokens hidden)",
 		Args:  cobra.ExactArgs(1),
@@ -94,11 +101,29 @@ func remoteShowCmd(f remoteFlags) *cobra.Command {
 			if _, err := f.use(false); err != nil {
 				return err
 			}
-			_, settings, err := remotecfg.Show(args[0])
+			typ, settings, err := remotecfg.Show(args[0])
 			if err != nil {
 				return err
 			}
 			out := cmd.OutOrStdout()
+			if asJSON {
+				// Secrets are listed by key only: whether one is set.
+				v := struct {
+					Name     string            `json:"name"`
+					Type     string            `json:"type"`
+					Settings map[string]string `json:"settings"`
+					Secrets  []string          `json:"secrets"`
+					UsedBy   []string          `json:"used_by"`
+				}{Name: args[0], Type: typ, Settings: map[string]string{}, Secrets: []string{}, UsedBy: f.usedBy(args[0])}
+				for _, s := range settings {
+					if s.Secret {
+						v.Secrets = append(v.Secrets, s.Key)
+					} else if s.Key != "type" {
+						v.Settings[s.Key] = s.Value
+					}
+				}
+				return json.NewEncoder(out).Encode(v)
+			}
 			fmt.Fprintf(out, "[%s]\n", args[0])
 			for _, s := range settings {
 				fmt.Fprintf(out, "%s = %s\n", s.Key, s.Value)
@@ -106,6 +131,8 @@ func remoteShowCmd(f remoteFlags) *cobra.Command {
 			return nil
 		},
 	}
+	cmd.Flags().BoolVar(&asJSON, "json", false, "print the settings as JSON (secrets by key only)")
+	return cmd
 }
 
 // parseSettings turns key=value arguments into a map.
@@ -122,7 +149,7 @@ func parseSettings(args []string) (map[string]string, error) {
 }
 
 func remoteAddCmd(f remoteFlags) *cobra.Command {
-	var all bool
+	var all, asJSON bool
 	cmd := &cobra.Command{
 		Use:   "add [<name> [<type> [key=value...]]]",
 		Short: "Add a remote",
@@ -142,6 +169,21 @@ func remoteAddCmd(f remoteFlags) *cobra.Command {
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if _, err := f.use(true); err != nil {
 				return err
+			}
+			if asJSON {
+				if len(args) < 2 {
+					return errors.New("--json needs the name and type of the remote")
+				}
+				settings, err := parseSettings(args[2:])
+				if err != nil {
+					return err
+				}
+				j := startJSON(cmd.OutOrStdout(), cmd.InOrStdin())
+				if err := addRemote(cmd, j, args[0], args[1], settings, all); err != nil {
+					return err
+				}
+				j.done()
+				return nil
 			}
 			p := newPrompter(cmd.InOrStdin(), cmd.OutOrStdout())
 			var name, typ string
@@ -177,12 +219,13 @@ func remoteAddCmd(f remoteFlags) *cobra.Command {
 		},
 	}
 	cmd.Flags().BoolVar(&all, "all", false, "ask every question, as with no settings given")
+	cmd.Flags().BoolVar(&asJSON, "json", false, "ask the questions as JSON lines on stdout, answers on stdin (for programs)")
 	return cmd
 }
 
 // addRemote creates a remote, removing it again if the user gives up
 // half way (Ctrl-C included).
-func addRemote(cmd *cobra.Command, p *prompter, name, typ string, settings map[string]string, all bool) error {
+func addRemote(cmd *cobra.Command, p remotecfg.Asker, name, typ string, settings map[string]string, all bool) error {
 	stop := onInterrupt(func() { _ = remotecfg.Delete(name) })
 	defer stop()
 	return remotecfg.Create(cmd.Context(), name, typ, settings, all, p)
@@ -277,19 +320,33 @@ func remoteEditCmd(f remoteFlags) *cobra.Command {
 }
 
 func remoteReconnectCmd(f remoteFlags) *cobra.Command {
-	return &cobra.Command{
-		Use:   "reconnect <name>",
+	var asJSON bool
+	cmd := &cobra.Command{
+		Use:   "reconnect <name> [key=value...]",
 		Short: "Sign in to a remote again",
-		Long:  "Run a remote's own set-up steps again: for an OAuth service, a new sign-in (when its token\nwas revoked or has expired).",
-		Args:  cobra.ExactArgs(1),
+		Long: "Run a remote's own set-up steps again: for an OAuth service, a new sign-in (when its token\n" +
+			"was revoked or has expired). Settings given answer its questions (config_is_local=true).",
+		Args: cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if _, err := f.use(false); err != nil {
 				return err
 			}
+			answers, err := parseSettings(args[1:])
+			if err != nil {
+				return err
+			}
+			if asJSON {
+				j := startJSON(cmd.OutOrStdout(), cmd.InOrStdin())
+				if err := remotecfg.Reconnect(cmd.Context(), args[0], answers, j); err != nil {
+					return err
+				}
+				j.done()
+				return nil
+			}
 			p := newPrompter(cmd.InOrStdin(), cmd.OutOrStdout())
 			stop := onInterrupt(func() {})
 			defer stop()
-			if err := remotecfg.Reconnect(cmd.Context(), args[0], p); err != nil {
+			if err := remotecfg.Reconnect(cmd.Context(), args[0], answers, p); err != nil {
 				return err
 			}
 			fmt.Fprintf(cmd.OutOrStdout(), "Remote %q reconnected.\n", args[0])
@@ -297,6 +354,8 @@ func remoteReconnectCmd(f remoteFlags) *cobra.Command {
 			return nil
 		},
 	}
+	cmd.Flags().BoolVar(&asJSON, "json", false, "ask the questions as JSON lines on stdout, answers on stdin (for programs)")
+	return cmd
 }
 
 func refuseIfUsed(f remoteFlags, name, what string) error {
@@ -466,5 +525,67 @@ func remoteTypesCmd() *cobra.Command {
 		},
 	}
 	cmd.Flags().BoolVar(&advanced, "advanced", false, "include advanced settings")
+	return cmd
+}
+
+func remoteLsCmd(f remoteFlags) *cobra.Command {
+	var asJSON, dirsOnly bool
+	cmd := &cobra.Command{
+		Use:   "ls <remote:path>",
+		Short: "List a folder on a remote",
+		Long:  "List a folder on a remote, to find the path for a profile ('cloudfs init --remote').",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if _, err := f.use(false); err != nil {
+				return err
+			}
+			if name := remotecfg.NameOf(args[0]); name != "" && !remotecfg.Defined(name) {
+				return fmt.Errorf("no remote %q in %s", name, remotecfg.Path())
+			}
+			ctx, cancel := context.WithTimeout(cmd.Context(), time.Minute)
+			defer cancel()
+			r, err := remote.New(ctx, args[0])
+			if err != nil {
+				return err
+			}
+			es, err := r.List(ctx, "")
+			if err != nil {
+				return fmt.Errorf("listing %s: %w", args[0], err)
+			}
+			type entry struct {
+				Name  string `json:"name"`
+				Dir   bool   `json:"dir"`
+				Size  int64  `json:"size"`
+				MTime int64  `json:"mtime"`
+			}
+			list := []entry{}
+			for _, e := range es {
+				if dirsOnly && e.Kind != store.KindDir {
+					continue
+				}
+				list = append(list, entry{Name: e.Name, Dir: e.Kind == store.KindDir, Size: e.Size, MTime: e.MTime.Unix()})
+			}
+			sort.Slice(list, func(i, j int) bool {
+				if list[i].Dir != list[j].Dir {
+					return list[i].Dir
+				}
+				return strings.ToLower(list[i].Name) < strings.ToLower(list[j].Name)
+			})
+			out := cmd.OutOrStdout()
+			if asJSON {
+				return json.NewEncoder(out).Encode(list)
+			}
+			for _, e := range list {
+				if e.Dir {
+					fmt.Fprintf(out, "%s/\n", e.Name)
+				} else {
+					fmt.Fprintln(out, e.Name)
+				}
+			}
+			return nil
+		},
+	}
+	cmd.Flags().BoolVar(&asJSON, "json", false, "print the entries as JSON")
+	cmd.Flags().BoolVar(&dirsOnly, "dirs", false, "list folders only")
 	return cmd
 }

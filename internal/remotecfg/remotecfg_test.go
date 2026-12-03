@@ -287,7 +287,7 @@ func TestReconnect(t *testing.T) {
 		t.Fatal(err)
 	}
 	ask := &answers{m: map[string]string{"config_signin": "true", "config_drive": "a"}}
-	if err := Reconnect(ctx, "w", ask); err != nil {
+	if err := Reconnect(ctx, "w", nil, ask); err != nil {
 		t.Fatal(err)
 	}
 	if value("w", "drive") != "a" {

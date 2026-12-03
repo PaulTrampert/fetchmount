@@ -340,7 +340,8 @@ func Edit(ctx context.Context, name string, ask Asker) error {
 
 // Reconnect runs the backend's own set-up questions again: for an OAuth
 // backend, a new sign-in (for when the token was revoked or expired).
-func Reconnect(ctx context.Context, name string, ask Asker) error {
+// answers answer questions of the same name (config_is_local=true).
+func Reconnect(ctx context.Context, name string, answers map[string]string, ask Asker) error {
 	ri, err := find(name)
 	if err != nil {
 		return err
@@ -348,7 +349,14 @@ func Reconnect(ctx context.Context, name string, ask Asker) error {
 	if ri.Config == nil {
 		return fmt.Errorf("remote %q (%s) has nothing to reconnect: change its settings with 'cloudfs remote edit'", name, ri.Name)
 	}
-	params := rc.Params{"config_refresh_token": "true", sharedClientIDKey: "false"}
+	for k := range answers {
+		if !strings.HasPrefix(k, fs.ConfigKeyEphemeralPrefix) {
+			return fmt.Errorf("%s: only answers to set-up questions (config_…) can be given here; change settings with 'cloudfs remote edit'", k)
+		}
+	}
+	params := toParams(answers)
+	params["config_refresh_token"] = "true"
+	params[sharedClientIDKey] = "false"
 	out, err := config.UpdateRemote(ctx, name, params, config.UpdateRemoteOpt{NonInteractive: true})
 	if err != nil {
 		return err
