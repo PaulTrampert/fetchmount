@@ -1,5 +1,6 @@
 // Package notify raises desktop notifications (org.freedesktop.Notifications)
-// for conflicts and for files that can't be opened offline (PLAN.md §8.3, §9).
+// for conflicts, for files that can't be opened offline (PLAN.md §8.3, §9),
+// and for a remote that refuses the saved sign-in (§14, M6).
 //
 // A conflict notification has Keep mine / Keep theirs / Keep both buttons,
 // and its default action opens the tray's conflict view (or, without the
@@ -68,6 +69,8 @@ type Notifier struct {
 	mu          sync.Mutex
 	conflicts   map[uint32]*store.Conflict // by notification ID
 	lastOffline time.Time
+	authID      uint32 // the "sign in again" notification, while shown
+	authWanted  bool   // whether it should be (it may still be being sent)
 	wg          sync.WaitGroup
 }
 
@@ -144,6 +147,48 @@ func (n *Notifier) Offline(p string) {
 		path.Base(p), n.o.Profile), "network-offline", nil, false, nil)
 }
 
+// AuthFailed raises a notification saying the remote refused the saved
+// sign-in. Its default action opens the app's window, which offers to sign
+// in again. It stays until AuthRestored or CloseAll.
+func (n *Notifier) AuthFailed() {
+	n.mu.Lock()
+	if n.authWanted {
+		n.mu.Unlock()
+		return
+	}
+	n.authWanted = true
+	n.mu.Unlock()
+	n.send("Sign in to "+n.o.Profile+" again",
+		fmt.Sprintf("%s no longer accepts the saved sign-in, so nothing syncs. Downloaded files still open. "+
+			"Open cloud-fs to sign in again.", n.o.Profile),
+		"dialog-password", []string{ActionDefault, "Sign in again"}, true, func(id uint32) {
+			n.mu.Lock()
+			wanted := n.authWanted
+			if wanted {
+				n.authID = id
+			}
+			n.mu.Unlock()
+			if !wanted { // restored while it was being sent
+				n.close(id)
+			}
+		})
+}
+
+// AuthRestored closes the AuthFailed notification.
+func (n *Notifier) AuthRestored() {
+	n.mu.Lock()
+	id := n.authID
+	n.authID, n.authWanted = 0, false
+	n.mu.Unlock()
+	if id != 0 {
+		n.wg.Add(1)
+		go func() {
+			defer n.wg.Done()
+			n.close(id)
+		}()
+	}
+}
+
 func (n *Notifier) send(summary, body, icon string, actions []string, resident bool, sent func(uint32)) {
 	if actions == nil {
 		actions = []string{}
@@ -186,7 +231,16 @@ func (n *Notifier) signals(ch <-chan *dbus.Signal) {
 		if mine && sig.Name == iface+".NotificationClosed" {
 			delete(n.conflicts, id)
 		}
+		auth := id != 0 && id == n.authID
+		if auth && sig.Name == iface+".NotificationClosed" {
+			n.authID = 0 // dismissed; shown again on the next failure
+			n.authWanted = false
+		}
 		n.mu.Unlock()
+		if auth && sig.Name == iface+".ActionInvoked" {
+			go n.showWindow()
+			continue
+		}
 		if !mine || sig.Name != iface+".ActionInvoked" {
 			continue
 		}
@@ -245,6 +299,10 @@ func (n *Notifier) CloseAll() {
 		ids = append(ids, nid)
 	}
 	clear(n.conflicts)
+	if n.authID != 0 {
+		ids = append(ids, n.authID)
+	}
+	n.authID, n.authWanted = 0, false
 	n.mu.Unlock()
 	for _, nid := range ids {
 		n.close(nid)
@@ -273,6 +331,17 @@ func (n *Notifier) showTray() bool {
 		return false
 	}
 	return true
+}
+
+// showWindow opens the app's window, which shows the profile's problem
+// and how to fix it.
+func (n *Notifier) showWindow() {
+	ctx, cancel := context.WithTimeout(context.Background(), n.o.Timeout)
+	defer cancel()
+	err := n.o.Conn.Object(TrayName, trayPath).CallWithContext(ctx, TrayName+".ShowWindow", 0).Err
+	if err != nil {
+		n.o.Log.Warn("opening the cloud-fs window", "err", err)
+	}
 }
 
 // showFiles asks the file manager (org.freedesktop.FileManager1) to show

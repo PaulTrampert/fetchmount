@@ -253,3 +253,43 @@ func TestNetworkChangeRestartsBackoff(t *testing.T) {
 		t.Errorf("online %v after the network came back", d)
 	}
 }
+
+// A probe refused for its credentials makes the monitor AuthFailed, not
+// Offline: requests fail at once all the same, but probes become rare,
+// and Retry (Sync Now) checks at once.
+func TestAuthFailed(t *testing.T) {
+	p := &fakeProbe{mode: "ok"}
+	var resets atomic.Int32
+	m := start(t, p, Options{
+		IsAuth:       func(err error) bool { return err.Error() == "connection refused" },
+		AuthInterval: time.Hour,
+		OnOffline:    func() { resets.Add(1) },
+	})
+	waitState(t, m, Online, time.Second)
+	if m.AuthError() != "" {
+		t.Errorf("AuthError while online: %q", m.AuthError())
+	}
+	p.set("fail")
+	m.Report(errors.New("refused"))
+	waitState(t, m, AuthFailed, time.Second)
+	if !m.Offline() || m.AuthError() != "connection refused" || m.State().String() != "auth" {
+		t.Errorf("offline %v, error %q, state %q", m.Offline(), m.AuthError(), m.State())
+	}
+	for deadline := time.Now().Add(time.Second); resets.Load() == 0 && time.Now().Before(deadline); {
+		time.Sleep(time.Millisecond)
+	}
+	if resets.Load() != 1 {
+		t.Errorf("connection not dropped: OnOffline called %d times", resets.Load())
+	}
+	n := p.n()
+	time.Sleep(200 * time.Millisecond) // many offline backoff periods
+	if p.n() != n {
+		t.Errorf("probed %d more times while signed out", p.n()-n)
+	}
+	p.set("ok")
+	m.Retry()
+	waitState(t, m, Online, time.Second)
+	if m.AuthError() != "" {
+		t.Errorf("AuthError after signing in again: %q", m.AuthError())
+	}
+}

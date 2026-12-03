@@ -64,7 +64,14 @@ class Profile:
 
     @property
     def offline(self) -> bool:
-        return self.connectivity == "offline"
+        """Nothing syncs: the remote can't be reached, or refused the sign-in."""
+        return self.connectivity in ("offline", "auth")
+
+    @property
+    def needs_signin(self) -> bool:
+        """The remote refused the saved sign-in (or password): the user has
+        to sign in again."""
+        return self.connectivity == "auth"
 
 
 def plural(n: int, one: str, many: str | None = None) -> str:
@@ -73,7 +80,11 @@ def plural(n: int, one: str, many: str | None = None) -> str:
 
 def profile_status(p: Profile) -> str:
     """A one-line summary, e.g. "Syncing 2 files · 1 conflict"."""
-    if p.paused:
+    if p.needs_signin:
+        main = "Needs sign-in"
+        if p.pending:
+            main += f", {plural(p.pending, 'change')} waiting"
+    elif p.paused:
         main = "Paused"
         if p.pending:
             main += f", {plural(p.pending, 'change')} waiting"
@@ -99,7 +110,7 @@ def tray_icon(profiles: list[Profile]) -> str:
     """The tray icon for all profiles together: the most urgent state wins."""
     if not profiles:
         return ICON_OFFLINE
-    if any(p.conflicts for p in profiles):
+    if any(p.conflicts or p.needs_signin for p in profiles):
         return ICON_ATTENTION
     if any(p.errors for p in profiles):
         return ICON_ERROR

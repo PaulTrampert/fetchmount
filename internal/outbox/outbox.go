@@ -98,7 +98,7 @@ func (w *Worker) Run(ctx context.Context) {
 			continue
 		}
 		if w.conn != nil {
-			if st, changed := w.conn.Watch(); st == conn.Offline {
+			if st, changed := w.conn.Watch(); st.Down() {
 				select {
 				case <-changed:
 				case <-ctx.Done():
@@ -180,8 +180,9 @@ func (w *Worker) process(ctx context.Context, op *store.Op) {
 	attempts := op.Attempts + 1
 	// Give up only on ops that fail while the remote is reachable: those
 	// failures aren't about connectivity. (Reporting the failure makes the
-	// monitor re-check, so look first.)
-	online := w.conn == nil || w.conn.State() != conn.Offline
+	// monitor re-check, so look first.) A refused sign-in isn't about the
+	// change either: the monitor turns it into AuthFailed.
+	online := (w.conn == nil || !w.conn.State().Down()) && !remote.IsAuthError(err)
 	if w.conn != nil {
 		w.conn.Report(err)
 	}

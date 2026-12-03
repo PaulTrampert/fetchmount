@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -14,10 +15,13 @@ import (
 	"text/tabwriter"
 	"time"
 
+	"github.com/godbus/dbus/v5"
 	"github.com/spf13/cobra"
 
 	"github.com/PaulTrampert/cloud-fs/internal/backing"
 	"github.com/PaulTrampert/cloud-fs/internal/config"
+	"github.com/PaulTrampert/cloud-fs/internal/dbusapi"
+	"github.com/PaulTrampert/cloud-fs/internal/remotecfg"
 	"github.com/PaulTrampert/cloud-fs/internal/store"
 	"github.com/PaulTrampert/cloud-fs/internal/units"
 )
@@ -74,62 +78,205 @@ func unescapeMount(s string) string {
 // stopping the unit (the unit's TimeoutStopSec, and a little more).
 var unmountWait = 35 * time.Second
 
-func profileCmd(cfgPath *string) *cobra.Command {
+func profileCmd(rf remoteFlags) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "profile",
 		Short: "List and remove profiles (add them with 'cloudfs init')",
 	}
-	cmd.AddCommand(profileListCmd(cfgPath), profileRemoveCmd(cfgPath))
+	cmd.AddCommand(profileListCmd(rf), profileRemoveCmd(rf.cfgPath))
 	return cmd
 }
 
-func profileListCmd(cfgPath *string) *cobra.Command {
-	return &cobra.Command{
+// profileRow is one profile in 'profile list', with what systemd, its
+// daemon and its remote's settings say about it. The JSON form is what
+// the app's window reads (PLAN.md §14, M6).
+type profileRow struct {
+	Name   string `json:"name"`
+	Local  string `json:"local"`
+	Remote string `json:"remote"`
+	// RemoteName and RemoteType come from the remotes file ("" if the
+	// remote isn't in it); Server and User describe the account, where
+	// the remote has them (a host or URL, a user name).
+	RemoteName string `json:"remote_name"`
+	RemoteType string `json:"remote_type"`
+	Vendor     string `json:"vendor,omitempty"`
+	Server     string `json:"server,omitempty"`
+	User       string `json:"user,omitempty"`
+	// SharedWith lists the other profiles using the same remote.
+	SharedWith []string `json:"shared_with,omitempty"`
+	// State is the daemon's state in a word or two (units.State.Summary,
+	// or from the mount without systemd); Active, Failing and AtLogin are
+	// systemd's view (Systemd false: there is none).
+	State   string `json:"state"`
+	Active  string `json:"active,omitempty"`
+	Failing bool   `json:"failing"`
+	AtLogin bool   `json:"at_login"`
+	Systemd bool   `json:"systemd"`
+	// Pending counts the changes not yet sent to the remote.
+	Pending int `json:"pending"`
+	// Daemon is the running daemon's GetProfileInfo (nil if it doesn't
+	// answer).
+	Daemon map[string]any `json:"daemon,omitempty"`
+}
+
+// listProfiles describes every profile, by name.
+func listProfiles(ctx context.Context, rf remoteFlags) ([]profileRow, error) {
+	cfg, err := config.Load(*rf.cfgPath)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	names := make([]string, 0, len(cfg.Profiles))
+	for n := range cfg.Profiles {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	// Without the remotes file, the rows just lack the remote's details.
+	haveRemotes := false
+	if _, err := rf.use(false); err == nil {
+		haveRemotes = true
+	}
+	m, err := connectUnits(ctx)
+	if err != nil {
+		m = nil
+	} else {
+		defer m.Close()
+	}
+	var bus *dbus.Conn
+	if b, err := dbus.ConnectSessionBus(); err == nil {
+		bus = b
+		defer bus.Close()
+	}
+	byRemote := map[string][]string{}
+	for _, n := range names {
+		if r := remotecfg.NameOf(cfg.Profiles[n].Remote); r != "" {
+			byRemote[r] = append(byRemote[r], n)
+		}
+	}
+	rows := make([]profileRow, 0, len(names))
+	for _, n := range names {
+		p := cfg.Profiles[n]
+		row := profileRow{Name: n, Local: p.Local, Remote: p.Remote, RemoteName: remotecfg.NameOf(p.Remote), State: "stopped"}
+		if row.RemoteName != "" {
+			for _, o := range byRemote[row.RemoteName] {
+				if o != n {
+					row.SharedWith = append(row.SharedWith, o)
+				}
+			}
+		}
+		if haveRemotes && row.RemoteName != "" {
+			if typ, settings, err := remotecfg.Show(row.RemoteName); err == nil {
+				row.RemoteType = typ
+				for _, s := range settings {
+					if s.Secret {
+						continue
+					}
+					switch s.Key {
+					case "host", "url":
+						if row.Server == "" {
+							row.Server = s.Value
+						}
+					case "user":
+						row.User = s.Value
+					case "vendor":
+						row.Vendor = s.Value
+					}
+				}
+			}
+		}
+		// Without systemd (or its unit), the mount tells.
+		if mountedAt(p.Local) {
+			row.State = "running"
+		}
+		if m != nil {
+			if st, err := m.State(ctx, n); err == nil {
+				row.Systemd = true
+				row.State, row.Active, row.Failing, row.AtLogin = st.Summary(), st.Active, st.Failing(), st.Enabled
+			}
+		}
+		if stateDir, err := config.StateDir(n); err == nil {
+			row.Pending, _ = pending(ctx, stateDir)
+		}
+		if bus != nil {
+			ictx, cancel := context.WithTimeout(ctx, 2*time.Second)
+			if info, err := dbusapi.NewClient(bus, n).Info(ictx); err == nil {
+				row.Daemon = info
+			}
+			cancel()
+		}
+		rows = append(rows, row)
+	}
+	return rows, nil
+}
+
+// condition is what 'profile list' shows for a running daemon's remote,
+// if it isn't simply working.
+func (r profileRow) condition() string {
+	if r.Daemon == nil {
+		return ""
+	}
+	switch r.Daemon["connectivity"] {
+	case "auth":
+		return "needs sign-in"
+	case "offline":
+		return "offline"
+	}
+	if paused, _ := r.Daemon["paused"].(bool); paused {
+		return "paused"
+	}
+	return ""
+}
+
+func profileListCmd(rf remoteFlags) *cobra.Command {
+	var asJSON bool
+	cmd := &cobra.Command{
 		Use:   "list",
 		Short: "List the profiles",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			cfg, err := config.Load(*cfgPath)
-			if errors.Is(err, os.ErrNotExist) {
-				fmt.Fprintln(cmd.OutOrStdout(), "No profiles. Add one with 'cloudfs init'.")
-				return nil
-			}
+			rows, err := listProfiles(cmd.Context(), rf)
 			if err != nil {
 				return err
 			}
-			names := make([]string, 0, len(cfg.Profiles))
-			for n := range cfg.Profiles {
-				names = append(names, n)
+			out := cmd.OutOrStdout()
+			if asJSON {
+				return json.NewEncoder(out).Encode(rows)
 			}
-			sort.Strings(names)
-			m, err := connectUnits(cmd.Context())
-			if err != nil {
-				m = nil
-			} else {
-				defer m.Close()
+			if len(rows) == 0 {
+				fmt.Fprintln(out, "No profiles. Add one with 'cloudfs init'.")
+				return nil
 			}
-			tw := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 4, 2, ' ', 0)
+			tw := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
 			fmt.Fprintln(tw, "NAME\tLOCAL\tREMOTE\tSTATE\tAT LOGIN")
-			for _, n := range names {
-				p := cfg.Profiles[n]
-				// Without systemd (or its unit), the mount tells.
-				state, login := "stopped", "-"
-				if mountedAt(p.Local) {
-					state = "running"
+			var signIn []profileRow
+			for _, r := range rows {
+				login := "-"
+				if r.Systemd {
+					login = map[bool]string{true: "yes", false: "no"}[r.AtLogin]
 				}
-				if m != nil {
-					if st, err := m.State(cmd.Context(), n); err == nil {
-						state, login = st.Summary(), "no"
-						if st.Enabled {
-							login = "yes"
-						}
-					}
+				state := r.State
+				if c := r.condition(); c != "" {
+					state += ", " + c
 				}
-				fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", n, p.Local, p.Remote, state, login)
+				if r.condition() == "needs sign-in" {
+					signIn = append(signIn, r)
+				}
+				fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", r.Name, r.Local, r.Remote, state, login)
 			}
-			return tw.Flush()
+			if err := tw.Flush(); err != nil {
+				return err
+			}
+			for _, r := range signIn {
+				fmt.Fprintf(out, "\n%s: the remote refused the saved sign-in. Sign in again with: cloudfs remote reconnect %s\n",
+					r.Name, r.RemoteName)
+			}
+			return nil
 		},
 	}
+	cmd.Flags().BoolVar(&asJSON, "json", false, "print the profiles as JSON, with their daemons' state")
+	return cmd
 }
 
 // pending counts the changes a profile hasn't sent to the remote yet:

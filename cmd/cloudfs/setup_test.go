@@ -29,6 +29,8 @@ func setupCLI(t *testing.T) (run func(in string, args ...string) (string, error)
 	t.Setenv("XDG_STATE_HOME", filepath.Join(dir, "state"))
 	t.Setenv("CLOUDFS_REMOTES", "")
 	t.Setenv("RCLONE_CONFIG", filepath.Join(dir, "rclone.conf"))
+	// Never the real session's daemons.
+	t.Setenv("DBUS_SESSION_BUS_ADDRESS", "unix:path="+filepath.Join(dir, "no-bus"))
 	return func(in string, args ...string) (string, error) {
 		root := rootCmd()
 		var out bytes.Buffer
@@ -235,6 +237,15 @@ func (f *fakeUnits) Stop(_ context.Context, p string, disable bool) error {
 }
 func (f *fakeUnits) Restart(_ context.Context, p string) error {
 	f.record("restart " + p)
+	return nil
+}
+func (f *fakeUnits) SetEnabled(_ context.Context, p string, on bool) error {
+	f.record(fmt.Sprintf("enable %s %v", p, on))
+	f.mu.Lock()
+	st := f.states[p]
+	st.Enabled = on
+	f.states[p] = st
+	f.mu.Unlock()
 	return nil
 }
 func (f *fakeUnits) Close() {}

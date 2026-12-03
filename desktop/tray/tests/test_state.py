@@ -23,6 +23,8 @@ class StateTest(unittest.TestCase):
             (prof(connectivity="offline"), "Offline"),
             (prof(conflicts=2, errors=1), "Up to date · 2 conflicts · 1 error"),
             (prof(paused=True, connectivity="offline"), "Paused"),
+            (prof(connectivity="auth", pending=1), "Needs sign-in, 1 change waiting"),
+            (prof(connectivity="auth", paused=True), "Needs sign-in"),
         ]
         for p, want in cases:
             self.assertEqual(state.profile_status(p), want)
@@ -36,6 +38,12 @@ class StateTest(unittest.TestCase):
         self.assertEqual(state.tray_icon([prof(connectivity="offline"), prof(syncing=2)]), state.ICON_OFFLINE)
         self.assertEqual(state.tray_icon([prof(errors=1, syncing=1)]), state.ICON_ERROR)
         self.assertEqual(state.tray_icon([prof(errors=1), prof(conflicts=1)]), state.ICON_ATTENTION)
+
+    def test_needs_signin(self):
+        p = prof(connectivity="auth")
+        self.assertTrue(p.needs_signin)
+        self.assertTrue(p.offline)  # nothing syncs: no Sync Now
+        self.assertEqual(state.tray_icon([prof(), p]), state.ICON_ATTENTION)
 
     def test_event_text(self):
         root = "/home/u/Cloud"

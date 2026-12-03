@@ -239,6 +239,7 @@ func newMonitor(r remote.Remote, p *config.Profile, log *slog.Logger) *conn.Moni
 	o := conn.Options{
 		ProbeTimeout: p.ProbeTimeout.Duration,
 		Log:          log,
+		IsAuth:       remote.IsAuthError,
 		Probe: func(ctx context.Context) error {
 			_, err := r.List(ctx, "")
 			return err

@@ -14,6 +14,7 @@ import (
 
 	"github.com/PaulTrampert/cloud-fs/internal/config"
 	"github.com/PaulTrampert/cloud-fs/internal/dbusapi"
+	"github.com/PaulTrampert/cloud-fs/internal/remotecfg"
 	"github.com/PaulTrampert/cloud-fs/internal/store"
 )
 
@@ -219,9 +220,19 @@ func infoCmd(cfgPath *string) *cobra.Command {
 			sort.Strings(keys)
 			tw := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 4, 2, ' ', 0)
 			for _, k := range keys {
+				if k == "auth_error" && info[k] == "" {
+					continue
+				}
 				fmt.Fprintf(tw, "%s:\t%v\n", strings.ReplaceAll(k, "_", " "), info[k])
 			}
-			return tw.Flush()
+			if err := tw.Flush(); err != nil {
+				return err
+			}
+			if info["connectivity"] == "auth" {
+				fmt.Fprintf(cmd.OutOrStdout(), "\nThe remote refused the saved sign-in. Sign in again with: cloudfs remote reconnect %s\n",
+					remotecfg.NameOf(fmt.Sprint(info["remote"])))
+			}
+			return nil
 		},
 	}
 }
