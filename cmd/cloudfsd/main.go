@@ -15,6 +15,7 @@ import (
 
 	"github.com/PaulTrampert/cloud-fs/internal/config"
 	"github.com/PaulTrampert/cloud-fs/internal/daemon"
+	"github.com/PaulTrampert/cloud-fs/internal/remote"
 	"github.com/PaulTrampert/cloud-fs/internal/remotecfg"
 )
 
@@ -23,6 +24,7 @@ func main() {
 }
 
 func run() int {
+	remote.KeepSignals()
 	defCfg, _ := config.DefaultPath()
 	cfgPath := flag.String("config", defCfg, "cloud-fs config file")
 	rcloneCfg := flag.String("rclone-config", "", "rclone config file with the remotes (default: $"+remotecfg.EnvPath+" or ~/.config/cloudfs/remotes.conf)")
