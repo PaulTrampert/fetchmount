@@ -10,7 +10,9 @@
 # Everything happens in <remote:folder>/cloudfs-check, which `run` empties
 # first; nothing else in the remote is touched. The profile is named after
 # the remote (cloud-<name>) and mounted at ~/Cloud-<name>.
-set -uo pipefail
+# No pipefail: checks pipe into `grep -q`, which exits at the first match,
+# and the writer's SIGPIPE would turn a match into a failure.
+set -u
 
 SPEC=${1:?remote:folder}
 STEP=${2:?run|later|stop}
