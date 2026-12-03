@@ -6,9 +6,15 @@
 # runs its own cloudfsd on the same data, over SFTP to localhost (peer.sh).
 set -euxo pipefail
 
-# The internal network's profile has a gateway nobody answers on; with a
-# lower metric than NAT's, it would cut the VM off from the mirrors.
-ip route del default via 192.168.77.1 2> /dev/null || true
+# The internal network's profile has a gateway nobody answers on, at a
+# lower metric than NAT's: as the default route it cuts the VM off from the
+# mirrors. Deleting the route doesn't last (NetworkManager puts it back when
+# the interface comes up again, as the nonet phase makes it), so the profile
+# is told never to provide one. Vagrant writes that profile with a /tmp
+# SELinux label, which stops NetworkManager saving it until relabelled.
+restorecon /etc/NetworkManager/system-connections/*.nmconnection
+nmcli con mod enp0s8 ipv4.never-default yes
+nmcli con up enp0s8 > /dev/null
 rpm -q nftables python3 fuse3 attr > /dev/null || dnf -y install --setopt=install_weak_deps=False nftables python3 fuse3 attr
 
 id remote &>/dev/null || useradd -m remote

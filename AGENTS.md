@@ -32,7 +32,7 @@ The VM suites take tens of minutes, so run them in the background. **While one r
 - If it's stuck, find the cause, tell the user, fix it, then re-run. Don't let a hung run use up its timeouts.
 
 Known hangs:
-- **No network access in a fresh VM:** `dnf` sits at 0% CPU. The internal network adds a default route via `192.168.77.1` (nothing answers there), and it outranks NAT. Both provision scripts delete it. If VirtualBox NAT itself stalls, `vagrant reload <vm> --no-provision`.
+- **No network access in a VM:** `dnf` sits at 0% CPU, or nothing outside answers. The internal network's profile has a default route via `192.168.77.1` (nothing answers there) that outranks NAT. Deleting the route doesn't last: NetworkManager restores it when the interface comes back up. So both provision scripts relabel the profile (Vagrant writes it with a `/tmp` SELinux label, so NetworkManager can't save it) and set `ipv4.never-default`. Check with `ip route | grep default`: only `10.0.2.2` should be there. If VirtualBox NAT itself stalls, `vagrant reload <vm> --no-provision`.
 - **Failed provisioning still counts as done:** run `vagrant provision <vm>` again, or every phase fails.
 - **`vagrant rsync`** only syncs the folders a VM was brought up with. New `synced_folder` entries need `vagrant reload`.
 - **Go process hung in a FUSE test:** send SIGQUIT (`timeout -s QUIT …`) and read the goroutine dump. Never touch mmapped pages of a mount from the process serving it (GC stop-the-world deadlock); mmap from a child process.
