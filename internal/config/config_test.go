@@ -195,3 +195,61 @@ remote = "y:"
 		}
 	}
 }
+
+func TestRemoveProfile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.toml")
+	orig := `# my profiles
+[profiles.a]
+local = "/a"
+remote = "r:a"
+# a comment about b
+[profiles.b]
+local = "/b"
+remote = "r:b"
+upload_delay = "1s"
+
+[ profiles."c" ]
+local = "/c"
+remote = "r:c"
+`
+	if err := os.WriteFile(path, []byte(orig), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := RemoveProfile(path, "b"); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := os.ReadFile(path)
+	want := `# my profiles
+[profiles.a]
+local = "/a"
+remote = "r:a"
+[ profiles."c" ]
+local = "/c"
+remote = "r:c"
+`
+	if string(got) != want {
+		t.Errorf("after removing b:\n%s\nwant:\n%s", got, want)
+	}
+	if err := RemoveProfile(path, "c"); err != nil {
+		t.Fatal(err)
+	}
+	if err := RemoveProfile(path, "nope"); err == nil {
+		t.Error("removed a missing profile")
+	}
+	c, err := Load(path)
+	if err != nil || len(c.Profiles) != 1 || c.Profiles["a"] == nil {
+		t.Errorf("left: %v %v", c, err)
+	}
+}
+
+func TestRemoveProfileOtherForms(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.toml")
+	orig := "[profiles]\na = { local = \"/a\", remote = \"r:a\" }\n"
+	os.WriteFile(path, []byte(orig), 0o600)
+	if err := RemoveProfile(path, "a"); err == nil {
+		t.Error("removed an inline profile by guessing")
+	}
+	if got, _ := os.ReadFile(path); string(got) != orig {
+		t.Errorf("file changed:\n%s", got)
+	}
+}

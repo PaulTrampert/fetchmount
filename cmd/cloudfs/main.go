@@ -5,22 +5,30 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"syscall"
 	"text/tabwriter"
 	"time"
 
+	rlog "github.com/rclone/rclone/fs/log"
 	"github.com/spf13/cobra"
+	"golang.org/x/term"
 
 	"github.com/PaulTrampert/cloud-fs/internal/config"
 	"github.com/PaulTrampert/cloud-fs/internal/daemon"
 	"github.com/PaulTrampert/cloud-fs/internal/dbusapi"
 	"github.com/PaulTrampert/cloud-fs/internal/frontend/fuse"
 	"github.com/PaulTrampert/cloud-fs/internal/remote"
+	"github.com/PaulTrampert/cloud-fs/internal/remotecfg"
 )
 
 func main() {
+	// rclone's messages (the sign-in address, for one) are for whoever is
+	// at the terminal: no timestamps.
+	rlog.Opt.Format = 0
+	rlog.InitLogging()
 	if err := rootCmd().Execute(); err != nil {
 		if errors.Is(err, dbusapi.ErrNotRunning) {
 			fmt.Fprintln(os.Stderr, "Start it with: systemctl --user start cloudfsd@<profile>")
@@ -38,14 +46,17 @@ func rootCmd() *cobra.Command {
 		SilenceUsage: true,
 	}
 	root.PersistentFlags().StringVar(&cfgPath, "config", defCfg, "cloud-fs config file")
-	root.PersistentFlags().StringVar(&rcloneCfg, "rclone-config", "", "rclone config file (default: rclone's own default)")
-	root.AddCommand(initCmd(&cfgPath, &rcloneCfg), statusCmd(), conflictsCmd(&cfgPath), resolveCmd(&cfgPath),
+	root.PersistentFlags().StringVar(&rcloneCfg, "rclone-config", "",
+		"rclone config file with the remotes (default: $"+remotecfg.EnvPath+" or ~/.config/cloudfs/remotes.conf)")
+	rf := remoteFlags{cfgPath: &cfgPath, rcloneCfg: &rcloneCfg}
+	root.AddCommand(initCmd(rf), remoteCmd(rf), profileCmd(&cfgPath), statusCmd(), conflictsCmd(&cfgPath), resolveCmd(&cfgPath),
 		refreshCmd(&cfgPath), hydrateCmd(&cfgPath), infoCmd(&cfgPath), pauseCmd(&cfgPath, true), pauseCmd(&cfgPath, false),
 		logCmd(&cfgPath))
 	return root
 }
 
-func initCmd(cfgPath, rcloneCfg *string) *cobra.Command {
+func initCmd(rf remoteFlags) *cobra.Command {
+	cfgPath := rf.cfgPath
 	var local, rem string
 	var noCheck bool
 	cmd := &cobra.Command{
@@ -59,7 +70,10 @@ func initCmd(cfgPath, rcloneCfg *string) *cobra.Command {
 				return err
 			}
 			if !noCheck {
-				if err := remote.LoadConfig(*rcloneCfg); err != nil {
+				if _, err := rf.use(false); err != nil {
+					return err
+				}
+				if err := offerRemote(cmd, rf, rem); err != nil {
 					return err
 				}
 				ctx, cancel := context.WithTimeout(cmd.Context(), time.Minute)
@@ -97,11 +111,75 @@ func initCmd(cfgPath, rcloneCfg *string) *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVar(&local, "local", "", "local directory to mount (e.g. ~/Cloud/Work)")
-	cmd.Flags().StringVar(&rem, "remote", "", "rclone remote and path (e.g. work-sftp:projects)")
+	cmd.Flags().StringVar(&rem, "remote", "", "remote and path (e.g. work-sftp:projects); see 'cloudfs remote'")
 	cmd.Flags().BoolVar(&noCheck, "no-check", false, "don't check that the remote is reachable")
 	cmd.MarkFlagRequired("local")
 	cmd.MarkFlagRequired("remote")
 	return cmd
+}
+
+// offerRemote makes sure the remote a new profile names is set up. If it
+// isn't, and there is someone to ask, it offers to copy it from rclone's
+// own config file, if that has one of that name, or to set it up now.
+func offerRemote(cmd *cobra.Command, rf remoteFlags, spec string) error {
+	name := remotecfg.NameOf(spec)
+	if name == "" || remotecfg.Defined(name) {
+		return nil
+	}
+	path := remotecfg.Path()
+	notSetUp := fmt.Errorf("remote %q is not set up in %s: add it with 'cloudfs remote add %s', "+
+		"or copy it from rclone with 'cloudfs remote import %s'", name, path, name, name)
+	if !isTerminal(cmd.InOrStdin()) {
+		return notSetUp
+	}
+	p := newPrompter(cmd.InOrStdin(), cmd.OutOrStdout())
+	if from, err := remotecfg.RcloneDefaultPath(); err == nil {
+		if rs, err := remotecfg.ListFile(from); err == nil {
+			for _, r := range rs {
+				if r.Name != name {
+					continue
+				}
+				ok, err := p.confirm(fmt.Sprintf("Remote %q isn't set up in cloud-fs, but rclone has one (%s, in %s). Copy it?",
+					name, r.Type, from), true)
+				if err != nil {
+					return err
+				}
+				if !ok {
+					break
+				}
+				if _, err := rf.use(true); err != nil {
+					return err
+				}
+				_, _, err = remotecfg.Import(from, []string{name}, false)
+				return err
+			}
+		}
+	}
+	ok, err := p.confirm(fmt.Sprintf("Remote %q isn't set up. Set it up now?", name), true)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return notSetUp
+	}
+	if _, err := rf.use(true); err != nil {
+		return err
+	}
+	typ, err := askType(cmd, p)
+	if err != nil {
+		return err
+	}
+	if err := addRemote(cmd, p, name, typ, nil, true); err != nil {
+		return err
+	}
+	fmt.Fprintf(cmd.OutOrStdout(), "\nRemote %q added.\n", name)
+	return nil
+}
+
+// isTerminal reports whether r is a terminal (a variable for tests).
+var isTerminal = func(r io.Reader) bool {
+	f, ok := r.(*os.File)
+	return ok && term.IsTerminal(int(f.Fd()))
 }
 
 func statusCmd() *cobra.Command {

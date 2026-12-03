@@ -298,3 +298,64 @@ func (c *Config) ProfileFor(p string) (*Profile, error) {
 	}
 	return nil, fmt.Errorf("%s is not in any cloud-fs profile's directory", p)
 }
+
+// RemoveProfile removes a profile's table from the config file at path.
+// Everything else (other profiles, comments) is left as it is. A profile
+// written in some other form than its own [profiles.NAME] table (as
+// AddProfile writes it) is refused: the file has to be edited by hand.
+func RemoveProfile(path, name string) error {
+	old, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	before, err := Parse(old)
+	if err != nil {
+		return err
+	}
+	if _, err := before.Profile(name); err != nil {
+		return err
+	}
+	var out []string
+	in := false
+	for _, line := range strings.SplitAfter(string(old), "\n") {
+		if key, ok := tableKey(line); ok {
+			was := in
+			in = key == "profiles."+name || strings.HasPrefix(key, "profiles."+name+".")
+			// Comments right above the table are about it.
+			for in && !was && len(out) > 0 && strings.HasPrefix(strings.TrimSpace(out[len(out)-1]), "#") {
+				out = out[:len(out)-1]
+			}
+		}
+		if !in {
+			out = append(out, line)
+		}
+	}
+	data := []byte(strings.Join(out, ""))
+	after, err := Parse(data)
+	if err != nil {
+		return fmt.Errorf("config: removing profile %q would break %s (%v): edit it by hand", name, path, err)
+	}
+	if _, ok := after.Profiles[name]; ok || len(after.Profiles) != len(before.Profiles)-1 {
+		return fmt.Errorf("config: profile %q isn't a [profiles.%s] table of its own in %s: edit it by hand", name, name, path)
+	}
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
+}
+
+// tableKey returns the key of a [table] header line, without spaces or
+// quotes ([ profiles."a" ] gives profiles.a).
+func tableKey(line string) (string, bool) {
+	l := strings.TrimSpace(line)
+	if !strings.HasPrefix(l, "[") || strings.HasPrefix(l, "[[") {
+		return "", false
+	}
+	end := strings.Index(l, "]")
+	if end < 0 {
+		return "", false
+	}
+	k := strings.NewReplacer(" ", "", "\t", "", `"`, "", "'", "").Replace(l[1:end])
+	return k, true
+}
