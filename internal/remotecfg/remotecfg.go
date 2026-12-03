@@ -374,7 +374,13 @@ func Set(name string, settings map[string]string) error {
 			return fmt.Errorf("%s: values can't contain line breaks", k)
 		}
 	}
-	for k, v := range settings {
+	keys := make([]string, 0, len(settings))
+	for k := range settings {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		v := settings[k]
 		if v == "" {
 			config.LoadedData().DeleteKey(name, k)
 			continue
