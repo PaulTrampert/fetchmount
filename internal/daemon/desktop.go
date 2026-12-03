@@ -17,6 +17,7 @@ import (
 	"github.com/PaulTrampert/cloud-fs/internal/node"
 	"github.com/PaulTrampert/cloud-fs/internal/notify"
 	"github.com/PaulTrampert/cloud-fs/internal/pause"
+	"github.com/PaulTrampert/cloud-fs/internal/space"
 	"github.com/PaulTrampert/cloud-fs/internal/status"
 	"github.com/PaulTrampert/cloud-fs/internal/store"
 	"github.com/PaulTrampert/cloud-fs/internal/watch"
@@ -35,6 +36,7 @@ type desktop struct {
 	mon     *conn.Monitor
 	act     *activity.Tracker
 	gate    *pause.Gate
+	keeper  *space.Keeper
 	// resumed is called after syncing is resumed (wakes the outbox).
 	resumed func()
 
@@ -48,9 +50,9 @@ var SessionBus = func() (*dbus.Conn, error) { return dbus.ConnectSessionBus() }
 
 func newDesktop(ctx context.Context, p *config.Profile, log *slog.Logger, db *store.DB, nodes *node.Manager,
 	h *hydrate.Hydrator, watcher *watch.Watcher, mon *conn.Monitor, act *activity.Tracker, gate *pause.Gate,
-	resumed func()) *desktop {
+	keeper *space.Keeper, resumed func()) *desktop {
 	d := &desktop{p: p, log: log, db: db, nodes: nodes, h: h, watcher: watcher, mon: mon, act: act, gate: gate,
-		resumed: resumed}
+		keeper: keeper, resumed: resumed}
 	act.OnChange = d.activityChanged
 	act.OnEvent = func(activity.Event) {
 		if d.svc != nil {
@@ -150,12 +152,31 @@ func (d *desktop) activityChanged(id int64) {
 }
 
 // Status implements dbusapi.Backend.
-func (d *desktop) Status(ctx context.Context, rel string) (string, bool, error) {
+func (d *desktop) Status(ctx context.Context, rel string) (string, status.Flags, error) {
 	n, err := d.db.LookupPath(ctx, rel)
 	if err != nil {
-		return "", false, err
+		return "", status.Flags{}, err
 	}
 	return status.Lookup(ctx, d.db, d.act, n)
+}
+
+// Pin implements dbusapi.Backend. Pinned files are downloaded in the
+// background (the space keeper); this returns at once.
+func (d *desktop) Pin(ctx context.Context, rel string, pinned bool) error {
+	n, err := d.db.LookupPath(ctx, rel)
+	if err != nil {
+		return err
+	}
+	return d.nodes.Pin(ctx, n.ID, pinned)
+}
+
+// Free implements dbusapi.Backend.
+func (d *desktop) Free(ctx context.Context, rel string, unpin bool) (node.FreeResult, error) {
+	n, err := d.db.LookupPath(ctx, rel)
+	if err != nil {
+		return node.FreeResult{}, err
+	}
+	return d.nodes.Free(ctx, n.ID, unpin)
 }
 
 // Hydrate implements dbusapi.Backend.
@@ -234,6 +255,10 @@ func (d *desktop) Info(ctx context.Context) (map[string]any, error) {
 	if d.watcher.Notifying() {
 		watching = "notify"
 	}
+	u, err := d.db.Usage(ctx)
+	if err != nil {
+		return nil, err
+	}
 	return map[string]any{
 		"name":          d.p.Name,
 		"local":         d.p.Local,
@@ -253,6 +278,12 @@ func (d *desktop) Info(ctx context.Context) (map[string]any, error) {
 		"syncing":       int64(syncing),
 		"errors":        int64(errs),
 		"paused":        d.gate.Paused(),
+		// Space (PLAN.md §8.8); limits of 0 are off.
+		"pinned_size":    u.Pinned,
+		"pinned_missing": u.PinnedMissing,
+		"max_size":       int64(d.p.Cache.MaxSize),
+		"min_free":       int64(d.p.Cache.MinFree),
+		"space_warning":  d.keeper.Warning(),
 	}, nil
 }
 

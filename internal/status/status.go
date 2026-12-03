@@ -9,11 +9,13 @@ import (
 	"github.com/PaulTrampert/cloud-fs/internal/store"
 )
 
-// Status values.
+// Status values. A pinned file shows Pinned once downloaded; until then
+// it is CloudOnly (or Syncing), as in other sync clients.
 const (
 	CloudOnly = "cloud-only"     // stub
 	Local     = "local"          // downloaded, in sync
 	Pending   = "pending-upload" // changed locally, upload queued
+	Pinned    = "pinned"         // downloaded and always kept on this device
 	LocalOnly = "local-only"     // matches the ignore list; never synced
 	Conflict  = "conflict"       // part of an unresolved conflict (§9)
 	Syncing   = "syncing"        // being downloaded or uploaded right now
@@ -22,13 +24,14 @@ const (
 )
 
 // All lists every file status (not Dir), for icon sets and tests.
-var All = []string{CloudOnly, Local, Pending, LocalOnly, Conflict, Syncing, Error}
+var All = []string{CloudOnly, Local, Pinned, Pending, LocalOnly, Conflict, Syncing, Error}
 
 // Flags are the facts about a node that aren't in its DB row.
 type Flags struct {
 	Conflict bool // part of an unresolved conflict
 	Syncing  bool // a transfer is in progress
 	Error    bool // its last transfer failed
+	Pinned   bool // always kept on this device (explicitly or inherited)
 }
 
 // Of returns n's status. A conflict hides everything else; a transfer in
@@ -49,23 +52,28 @@ func Of(n *store.Node, f Flags) string {
 		return LocalOnly
 	case n.State == store.StateDirty:
 		return Pending
+	case f.Pinned:
+		return Pinned
 	default:
 		return Local
 	}
 }
 
-// Lookup returns n's status, finding its flags in db and act (which may
-// be nil), and whether it is in conflict.
-func Lookup(ctx context.Context, db *store.DB, act *activity.Tracker, n *store.Node) (string, bool, error) {
-	if n.IsDir() {
-		return Dir, false, nil
-	}
+// Lookup returns n's status and flags, finding them in db and act (which
+// may be nil). Only Pinned is looked up for a directory.
+func Lookup(ctx context.Context, db *store.DB, act *activity.Tracker, n *store.Node) (string, Flags, error) {
 	var f Flags
 	var err error
+	if f.Pinned, err = db.Pinned(ctx, n.ID); err != nil {
+		return "", f, err
+	}
+	if n.IsDir() {
+		return Dir, f, nil
+	}
 	if f.Conflict, err = db.InConflict(ctx, n.ID); err != nil {
-		return "", false, err
+		return "", f, err
 	}
 	f.Syncing = act.Syncing(n.ID)
 	_, f.Error = act.Failed(n.ID)
-	return Of(n, f), f.Conflict, nil
+	return Of(n, f), f, nil
 }

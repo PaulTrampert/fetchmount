@@ -8,6 +8,10 @@
 //
 //	GetStatus(as paths) → a{s(su)}   path → (status, flags)
 //	Hydrate(as paths)                download now (directories: everything below)
+//	Pin(as paths, b pinned)          always keep on this device, or stop to
+//	Free(as paths, b unpin) → (ta(ss))
+//	                                 make cloud-only: bytes freed, and the
+//	                                 files kept, with why (node.Kept*)
 //	ListConflicts() → a(xsssx)       id, kind, path, copy path, created (unix s)
 //	Resolve(s path, s keep)          keep: local | remote | both
 //	Refresh()                        list the remote now; returns when applied
@@ -23,7 +27,6 @@
 //	signal ActivityChanged()         batched like StatusChanged
 //
 // Paths are absolute paths inside the mount, or relative to it.
-// Methods for pinning and freeing space come with M7.
 package dbusapi
 
 import (
@@ -40,6 +43,8 @@ import (
 	"github.com/godbus/dbus/v5/introspect"
 
 	"github.com/PaulTrampert/cloud-fs/internal/activity"
+	"github.com/PaulTrampert/cloud-fs/internal/node"
+	"github.com/PaulTrampert/cloud-fs/internal/status"
 	"github.com/PaulTrampert/cloud-fs/internal/store"
 )
 
@@ -53,6 +58,7 @@ const (
 // Flags in GetStatus results.
 const (
 	FlagConflict uint32 = 1 << iota // part of an unresolved conflict
+	FlagPinned                      // always kept on this device
 )
 
 // BusName returns the bus name of profile's daemon. Characters a bus name
@@ -74,11 +80,15 @@ func BusName(profile string) string {
 // Backend is what the service needs from the daemon. Paths are relative
 // to the mount ("" is its root).
 type Backend interface {
-	// Status returns a node's status (package status) and whether it is
-	// in conflict. store.ErrNotFound if there's no such node.
-	Status(ctx context.Context, rel string) (string, bool, error)
+	// Status returns a node's status and flags (package status).
+	// store.ErrNotFound if there's no such node.
+	Status(ctx context.Context, rel string) (string, status.Flags, error)
 	// Hydrate downloads a file, or every file below a directory.
 	Hydrate(ctx context.Context, rel string) error
+	// Pin sets whether a file or directory is always kept on this device.
+	Pin(ctx context.Context, rel string, pinned bool) error
+	// Free makes a file, or every file below a directory, cloud-only.
+	Free(ctx context.Context, rel string, unpin bool) (node.FreeResult, error)
 	// Conflicts returns the unresolved conflicts.
 	Conflicts(ctx context.Context) ([]*store.Conflict, error)
 	// Resolve settles a conflict by ID (node.Manager.Resolve).
@@ -275,7 +285,7 @@ func (a api) GetStatus(paths []string) (map[string]StatusEntry, *dbus.Error) {
 		if err != nil {
 			continue
 		}
-		st, conflict, err := a.s.b.Status(ctx, rel)
+		st, flags, err := a.s.b.Status(ctx, rel)
 		if errors.Is(err, store.ErrNotFound) {
 			continue
 		}
@@ -283,8 +293,11 @@ func (a api) GetStatus(paths []string) (map[string]StatusEntry, *dbus.Error) {
 			return nil, dbusErr(err)
 		}
 		var f uint32
-		if conflict {
+		if flags.Conflict {
 			f |= FlagConflict
+		}
+		if flags.Pinned {
+			f |= FlagPinned
 		}
 		out[p] = StatusEntry{st, f}
 	}
@@ -302,6 +315,46 @@ func (a api) Hydrate(paths []string) *dbus.Error {
 		}
 	}
 	return nil
+}
+
+func (a api) Pin(paths []string, pinned bool) *dbus.Error {
+	for _, p := range paths {
+		rel, err := a.s.rel(p)
+		if err != nil {
+			return dbusErr(err)
+		}
+		if err := a.s.b.Pin(context.Background(), rel, pinned); err != nil {
+			return dbusErr(fmt.Errorf("%s: %w", p, err))
+		}
+	}
+	return nil
+}
+
+// KeptEntry is a file Free left downloaded: its path, and why
+// (node.KeptChanged, KeptOpen, KeptPinned or KeptLocalOnly).
+type KeptEntry struct {
+	Path   string
+	Reason string
+}
+
+func (a api) Free(paths []string, unpin bool) (uint64, []KeptEntry, *dbus.Error) {
+	var bytes uint64
+	kept := []KeptEntry{}
+	for _, p := range paths {
+		rel, err := a.s.rel(p)
+		if err != nil {
+			return 0, nil, dbusErr(err)
+		}
+		res, err := a.s.b.Free(context.Background(), rel, unpin)
+		if err != nil {
+			return 0, nil, dbusErr(fmt.Errorf("%s: %w", p, err))
+		}
+		bytes += uint64(res.Bytes)
+		for _, k := range res.Kept {
+			kept = append(kept, KeptEntry{a.s.abs(k.Path), k.Reason})
+		}
+	}
+	return bytes, kept, nil
 }
 
 // ConflictEntry is one ListConflicts result.

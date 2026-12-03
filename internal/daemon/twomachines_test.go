@@ -158,7 +158,7 @@ func newMachine(t *testing.T, name string, r remote.Remote, busAddr string) *mac
 	ob.Relist = m.watch.Relist
 
 	SessionBus = func() (*dbus.Conn, error) { return dbus.Connect(busAddr) }
-	desk := newDesktop(ctx, p, log, db, m.nodes, m.h, m.watch, m.mon, act, gate, ob.Wake)
+	desk := newDesktop(ctx, p, log, db, m.nodes, m.h, m.watch, m.mon, act, gate, nil, ob.Wake)
 	m.nodes.OnStale = m.h.Refresh
 	m.nodes.OnChange = desk.changed
 	m.nodes.OnConflict = desk.conflict

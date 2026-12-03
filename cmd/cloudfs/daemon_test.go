@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -15,6 +16,8 @@ import (
 	"github.com/PaulTrampert/cloud-fs/internal/activity"
 	"github.com/PaulTrampert/cloud-fs/internal/dbusapi"
 	"github.com/PaulTrampert/cloud-fs/internal/dbustest"
+	"github.com/PaulTrampert/cloud-fs/internal/node"
+	fstatus "github.com/PaulTrampert/cloud-fs/internal/status"
 	"github.com/PaulTrampert/cloud-fs/internal/store"
 )
 
@@ -26,11 +29,27 @@ type fakeDaemon struct {
 	paused    *bool
 	hydrated  []string
 	refreshed bool
+	pins      []string
 	info      map[string]any // GetProfileInfo's answer, if set
 }
 
-func (f *fakeDaemon) Status(ctx context.Context, rel string) (string, bool, error) {
-	return "", false, store.ErrNotFound
+func (f *fakeDaemon) Status(ctx context.Context, rel string) (string, fstatus.Flags, error) {
+	return "", fstatus.Flags{}, store.ErrNotFound
+}
+func (f *fakeDaemon) Pin(ctx context.Context, rel string, pinned bool) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.pins = append(f.pins, fmt.Sprintf("%s=%v", rel, pinned))
+	return nil
+}
+func (f *fakeDaemon) Free(ctx context.Context, rel string, unpin bool) (node.FreeResult, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.pins = append(f.pins, fmt.Sprintf("free %s unpin=%v", rel, unpin))
+	if rel == "docs" && !unpin {
+		return node.FreeResult{Files: 1, Bytes: 3 << 20, Kept: []node.Kept{{Path: "docs/p.txt", Reason: node.KeptPinned}}}, nil
+	}
+	return node.FreeResult{Files: 2, Bytes: 3<<20 + 2<<19}, nil
 }
 func (f *fakeDaemon) Hydrate(ctx context.Context, rel string) error {
 	f.mu.Lock()
@@ -246,5 +265,30 @@ func TestNeedsSignIn(t *testing.T) {
 	}
 	if strings.Contains(out, "secret") {
 		t.Errorf("a password in the listing: %s", out)
+	}
+}
+
+func TestPinUnpinFree(t *testing.T) {
+	d := &fakeDaemon{}
+	run, _ := cli(t, d)
+	out, err := run("pin", "docs")
+	if err != nil || !strings.Contains(out, "Pinned.") {
+		t.Fatalf("pin: %q %v", out, err)
+	}
+	if out, err = run("unpin", "docs"); err != nil || !strings.Contains(out, "Unpinned.") {
+		t.Fatalf("unpin: %q %v", out, err)
+	}
+	out, err = run("free", "docs")
+	if err == nil || !strings.Contains(out, "Freed 3 MiB.") || !strings.Contains(out, "p.txt: it is pinned") ||
+		!strings.Contains(out, "--unpin") {
+		t.Errorf("free with a pinned file: %q %v", out, err)
+	}
+	if out, err = run("free", "--unpin", "docs"); err != nil || !strings.Contains(out, "Freed 4 MiB.") {
+		t.Errorf("free --unpin: %q %v", out, err)
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if got := strings.Join(d.pins, ","); got != "docs=true,docs=false,free docs unpin=false,free docs unpin=true" {
+		t.Errorf("calls %s", got)
 	}
 }

@@ -55,7 +55,8 @@ func rootCmd() *cobra.Command {
 		"rclone config file with the remotes (default: $"+remotecfg.EnvPath+" or ~/.config/cloudfs/remotes.conf)")
 	rf := remoteFlags{cfgPath: &cfgPath, rcloneCfg: &rcloneCfg}
 	root.AddCommand(initCmd(rf), remoteCmd(rf), profileCmd(rf), statusCmd(), conflictsCmd(&cfgPath), resolveCmd(&cfgPath),
-		refreshCmd(&cfgPath), hydrateCmd(&cfgPath), infoCmd(&cfgPath), pauseCmd(&cfgPath, true), pauseCmd(&cfgPath, false),
+		refreshCmd(&cfgPath), hydrateCmd(&cfgPath), pinCmd(&cfgPath, true), pinCmd(&cfgPath, false), freeCmd(&cfgPath),
+		infoCmd(&cfgPath), pauseCmd(&cfgPath, true), pauseCmd(&cfgPath, false),
 		unitCmd(&cfgPath, "start"), unitCmd(&cfgPath, "stop"), unitCmd(&cfgPath, "restart"),
 		loginCmd(&cfgPath, true), loginCmd(&cfgPath, false),
 		logCmd(&cfgPath))

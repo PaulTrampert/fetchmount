@@ -56,6 +56,20 @@ func (c *Client) Hydrate(ctx context.Context, paths []string) error {
 	return c.call(ctx, "Hydrate", paths).Err
 }
 
+// Pin sets whether paths are always kept on this device.
+func (c *Client) Pin(ctx context.Context, paths []string, pinned bool) error {
+	return c.call(ctx, "Pin", paths, pinned).Err
+}
+
+// Free makes paths cloud-only, returning the bytes freed and the files
+// kept.
+func (c *Client) Free(ctx context.Context, paths []string, unpin bool) (uint64, []KeptEntry, error) {
+	var bytes uint64
+	var kept []KeptEntry
+	err := c.call(ctx, "Free", paths, unpin).Store(&bytes, &kept)
+	return bytes, kept, err
+}
+
 // Conflicts lists the unresolved conflicts.
 func (c *Client) Conflicts(ctx context.Context) ([]ConflictEntry, error) {
 	var out []ConflictEntry

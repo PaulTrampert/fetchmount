@@ -12,6 +12,8 @@
 //	errors <n>                      n files in error
 //	event <kind> <path> [error…]    add an activity event
 //	status <path> <status>          a file's status (signals StatusChanged)
+//	pinned <path> <0|1>             whether a path is pinned (GetStatus flags)
+//	kept <path> <reason>            Free leaves path downloaded, saying why
 //
 // Calls it received are printed as "call <method> <args>".
 package main
@@ -32,6 +34,8 @@ import (
 
 	"github.com/PaulTrampert/cloud-fs/internal/activity"
 	"github.com/PaulTrampert/cloud-fs/internal/dbusapi"
+	"github.com/PaulTrampert/cloud-fs/internal/node"
+	"github.com/PaulTrampert/cloud-fs/internal/status"
 	"github.com/PaulTrampert/cloud-fs/internal/store"
 )
 
@@ -42,6 +46,8 @@ type fake struct {
 	conflicts []*store.Conflict
 	events    []activity.Event
 	status    map[string]string
+	pinned    map[string]bool
+	kept      []node.Kept
 	info      map[string]any
 	svc       *dbusapi.Service
 }
@@ -50,14 +56,30 @@ func (f *fake) logCall(method string, args ...any) {
 	fmt.Printf("call %s %v\n", method, args)
 }
 
-func (f *fake) Status(ctx context.Context, rel string) (string, bool, error) {
+func (f *fake) Status(ctx context.Context, rel string) (string, status.Flags, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	st, ok := f.status[rel]
 	if !ok {
-		return "", false, store.ErrNotFound
+		return "", status.Flags{}, store.ErrNotFound
 	}
-	return st, st == "conflict", nil
+	return st, status.Flags{Conflict: st == "conflict", Pinned: f.pinned[rel]}, nil
+}
+
+func (f *fake) Pin(ctx context.Context, rel string, pinned bool) error {
+	f.logCall("Pin", rel, pinned)
+	f.mu.Lock()
+	f.pinned[rel] = pinned
+	f.mu.Unlock()
+	f.svc.StatusChanged(rel)
+	return nil
+}
+
+func (f *fake) Free(ctx context.Context, rel string, unpin bool) (node.FreeResult, error) {
+	f.logCall("Free", rel, unpin)
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return node.FreeResult{Files: 1, Bytes: 1 << 10, Kept: f.kept}, nil
 }
 
 func (f *fake) Hydrate(ctx context.Context, rel string) error {
@@ -175,6 +197,17 @@ func (f *fake) command(line string) error {
 		}
 		f.status[w[1]] = w[2]
 		f.svc.StatusChanged(w[1])
+	case "pinned":
+		if len(w) < 3 {
+			return fmt.Errorf("pinned <path> <0|1>")
+		}
+		f.pinned[w[1]] = w[2] == "1"
+		f.svc.StatusChanged(w[1])
+	case "kept":
+		if len(w) < 3 {
+			return fmt.Errorf("kept <path> <reason>")
+		}
+		f.kept = append(f.kept, node.Kept{Path: w[1], Reason: w[2]})
 	default:
 		return fmt.Errorf("unknown command %q", w[0])
 	}
@@ -189,7 +222,7 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	f := &fake{profile: *profile, root: *root, status: map[string]string{}, info: map[string]any{
+	f := &fake{profile: *profile, root: *root, status: map[string]string{}, pinned: map[string]bool{}, info: map[string]any{
 		"name": *profile, "local": *root, "remote": "fake:", "connectivity": "online", "watching": "poll",
 		"files": int64(10), "dirs": int64(2), "cloud_only": int64(8), "downloaded": int64(2),
 		"total_size": int64(1 << 20), "local_size": int64(1 << 10), "pending_ops": int64(0),

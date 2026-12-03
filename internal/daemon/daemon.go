@@ -27,6 +27,7 @@ import (
 	"github.com/PaulTrampert/cloud-fs/internal/outbox"
 	"github.com/PaulTrampert/cloud-fs/internal/pause"
 	"github.com/PaulTrampert/cloud-fs/internal/remote"
+	"github.com/PaulTrampert/cloud-fs/internal/space"
 	"github.com/PaulTrampert/cloud-fs/internal/store"
 	"github.com/PaulTrampert/cloud-fs/internal/walker"
 	"github.com/PaulTrampert/cloud-fs/internal/watch"
@@ -160,9 +161,25 @@ func Run(ctx context.Context, o Options) error {
 	})
 	ob.Relist = watcher.Relist
 
+	keeper := space.New(space.Options{
+		DB: db, Nodes: nodes, Hydrator: h, Conn: mon, Pause: gate, Log: log,
+		MaxSize: int64(p.Cache.MaxSize), MinFree: int64(p.Cache.MinFree), KeepRecent: p.Cache.KeepRecent.Duration,
+		DiskFree: func() (int64, error) {
+			var st syscall.Statfs_t
+			if err := back.Statfs(&st); err != nil {
+				return 0, err
+			}
+			return int64(st.Bavail) * st.Bsize, nil
+		},
+	})
+	nodes.OnSpace = keeper.Wake
+
 	// The desktop side is optional: without a session bus (a server, a
 	// system without D-Bus) the daemon works the same, just silently.
-	desk := newDesktop(ctx, p, log, db, nodes, h, watcher, mon, act, gate, ob.Wake)
+	desk := newDesktop(ctx, p, log, db, nodes, h, watcher, mon, act, gate, keeper, func() {
+		ob.Wake()
+		keeper.Wake()
+	})
 	defer desk.close()
 
 	f, err := fuse.Mount(p.Local, fuse.Options{
@@ -191,6 +208,7 @@ func Run(ctx context.Context, o Options) error {
 	mon.Subscribe(func(s conn.State) {
 		if s == conn.Online {
 			go w.Retry()
+			keeper.Wake() // pinned files that couldn't be downloaded
 		}
 		desk.connectivity(s)
 	})
@@ -198,6 +216,9 @@ func Run(ctx context.Context, o Options) error {
 	go watcher.Run(wctx, w.Done())
 	obDone := make(chan struct{})
 	go func() { ob.Run(wctx); close(obDone) }()
+	keeperDone := make(chan struct{})
+	go func() { keeper.Run(wctx); close(keeperDone) }()
+	keeper.Wake()
 	go func() {
 		if err := conn.WatchNetwork(wctx, mon.NetworkChanged); err != nil {
 			log.Warn("not watching network changes", "err", err)
@@ -212,12 +233,14 @@ func Run(ctx context.Context, o Options) error {
 		log.Warn("filesystem unmounted externally")
 		stopWalk()
 		<-obDone
+		<-keeperDone
 		return nil
 	}
 
 	notifySystemd("STOPPING=1")
 	stopWalk()
 	<-obDone
+	<-keeperDone
 	for i := 0; ; i++ {
 		err := f.Unmount()
 		if err == nil {

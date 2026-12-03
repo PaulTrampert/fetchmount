@@ -27,6 +27,9 @@ const (
 	DefaultProbeTimeout   = 10 * time.Second
 	DefaultUploadDelay    = 3 * time.Second
 	DefaultWalkWorkers    = 8
+	// DefaultKeepRecent: files opened more recently are never freed to
+	// make room (PLAN.md §8.8).
+	DefaultKeepRecent = 10 * time.Minute
 )
 
 // Duration is a time.Duration that decodes from TOML strings such as "5m".
@@ -47,6 +50,78 @@ func (d *Duration) UnmarshalText(b []byte) error {
 
 // MarshalText implements encoding.TextMarshaler.
 func (d Duration) MarshalText() ([]byte, error) { return []byte(d.String()), nil }
+
+// Size is a number of bytes that decodes from TOML strings such as
+// "10G" or "500 MiB", or from a plain integer. Units are binary (K = KiB
+// = 1024 bytes), with or without "iB" or "B", as du and rclone use them.
+type Size int64
+
+var sizeRE = regexp.MustCompile(`^\s*([0-9]+(?:\.[0-9]+)?)\s*([kKmMgGtT]?)(?:i?[bB])?\s*$`)
+
+// ParseSize parses a size such as "10G", "1.5 GiB" or "4096".
+func ParseSize(s string) (Size, error) {
+	m := sizeRE.FindStringSubmatch(s)
+	if m == nil {
+		return 0, fmt.Errorf("invalid size %q (use e.g. \"500M\" or \"10G\")", s)
+	}
+	var v float64
+	fmt.Sscan(m[1], &v)
+	shift := strings.Index("KMGT", strings.ToUpper(m[2])) + 1
+	if m[2] == "" {
+		shift = 0
+	}
+	return Size(v * float64(int64(1)<<(10*shift))), nil
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (z *Size) UnmarshalText(b []byte) error {
+	v, err := ParseSize(string(b))
+	if err == nil {
+		*z = v
+	}
+	return err
+}
+
+// UnmarshalTOML accepts a plain integer as well as a string.
+func (z *Size) UnmarshalTOML(v any) error {
+	switch x := v.(type) {
+	case int64:
+		if x < 0 {
+			return fmt.Errorf("negative size %d", x)
+		}
+		*z = Size(x)
+		return nil
+	case string:
+		return z.UnmarshalText([]byte(x))
+	}
+	return fmt.Errorf("invalid size %v", v)
+}
+
+// String formats z briefly in binary units ("1.5G").
+func (z Size) String() string {
+	v, units := float64(z), "BKMGT"
+	i := 0
+	for v >= 1024 && i < len(units)-1 {
+		v /= 1024
+		i++
+	}
+	if i == 0 {
+		return fmt.Sprintf("%dB", int64(z))
+	}
+	return strings.TrimSuffix(strings.TrimSuffix(fmt.Sprintf("%.1f", v), "0"), ".") + units[i:i+1]
+}
+
+// Cache limits how much downloaded content a profile keeps (PLAN.md
+// §8.8). Zero values mean no limit.
+type Cache struct {
+	// MaxSize is the most downloaded content to keep.
+	MaxSize Size `toml:"max_size"`
+	// MinFree is the free space to keep on the local disk.
+	MinFree Size `toml:"min_free"`
+	// KeepRecent: files opened more recently than this are never freed
+	// to make room.
+	KeepRecent Duration `toml:"keep_recent"`
+}
 
 // Profile is one local↔remote pair.
 type Profile struct {
@@ -78,6 +153,9 @@ type Profile struct {
 	// cloud-only files, on top of the built-in indexers and thumbnailers
 	// (package nohydrate describes the syntax).
 	NoHydrate []string `toml:"no_hydrate"`
+	// Cache limits the space downloaded files take (cache.max_size,
+	// cache.min_free).
+	Cache Cache `toml:"cache"`
 }
 
 // Config is the whole config file.
@@ -198,6 +276,9 @@ func (p *Profile) normalize() error {
 	}
 	if p.WalkWorkers <= 0 {
 		p.WalkWorkers = DefaultWalkWorkers
+	}
+	if p.Cache.KeepRecent.Duration == 0 {
+		p.Cache.KeepRecent.Duration = DefaultKeepRecent
 	}
 	return nil
 }

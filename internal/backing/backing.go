@@ -139,6 +139,38 @@ func (d *Dir) MakeStub(rel string) error {
 	return d.pathErr("chmod stub", rel, unix.Fchmod(fd, 0))
 }
 
+// ReplaceWithStub puts a stub in place of the file at rel, atomically:
+// a program that has the file open keeps reading the old content. It
+// does nothing if rel is a stub already, and creates one if nothing is
+// there.
+func (d *Dir) ReplaceWithStub(rel string) error {
+	st, err := d.Stat(rel)
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		return d.MakeStub(rel)
+	case err != nil:
+		return err
+	case IsStub(st):
+		return nil
+	case !IsRegular(st):
+		return d.pathErr("replace with stub", rel, unix.EISDIR)
+	}
+	f, tmp, err := d.createIn(TmpDir, "stub")
+	if err != nil {
+		return err
+	}
+	_ = unix.Fsetxattr(int(f.Fd()), StubXattr, []byte("1"), 0)
+	err = f.Chmod(0)
+	f.Close()
+	if err == nil {
+		err = d.Rename(tmp, rel)
+	}
+	if err != nil {
+		unix.Unlinkat(d.fd, tmp, 0)
+	}
+	return err
+}
+
 // IsStub reports whether st describes a stub: an empty regular file with
 // no permissions.
 func IsStub(st *unix.Stat_t) bool {
