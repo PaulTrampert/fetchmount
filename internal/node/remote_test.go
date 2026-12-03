@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/PaulTrampert/cloud-fs/internal/backing"
+	"github.com/PaulTrampert/cloud-fs/internal/remote"
 	"github.com/PaulTrampert/cloud-fs/internal/store"
 )
 
@@ -310,5 +311,22 @@ func TestStatusChanges(t *testing.T) {
 	e.m.UploadDone(ctx, op, e.node(t, "a.txt").LocalSeq, store.Version{Size: 5, MTime: mt})
 	if got := paths(*changes); got != "a.txt a.txt a.txt" {
 		t.Errorf("changes %q", got)
+	}
+}
+
+// On a remote that can't hold empty directories (S3 and the like), a
+// directory with no files below it is never listed; that doesn't mean it
+// was deleted. One with files on the remote was.
+func TestApplyRemoteNoEmptyDirs(t *testing.T) {
+	e, _, _ := rsetup(t)
+	e.m.Traits = func() remote.Traits { return remote.Traits{NoEmptyDirs: true} }
+	e.m.Materialize(context.Background(), e.id(t, "d"))
+	e.apply(t, "d", file("b.txt", 3, mt)) // d/e isn't listed
+	if !e.exists(t, "d/e") {
+		t.Error("the empty directory d/e was removed")
+	}
+	e.apply(t, "", file("a.txt", 5, mt)) // d, with d/b.txt, is gone
+	if e.exists(t, "d") {
+		t.Error("d, whose files are gone from the remote, is still there")
 	}
 }

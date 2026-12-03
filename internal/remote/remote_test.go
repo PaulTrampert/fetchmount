@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"github.com/rclone/rclone/fs/hash"
+	"golang.org/x/net/webdav"
 
 	"github.com/PaulTrampert/cloud-fs/internal/store"
 )
@@ -167,5 +169,135 @@ func TestRcloneStatAndCapabilities(t *testing.T) {
 	ok, err := r.ChangeNotify(ctx, func(string, bool) {}, time.Minute)
 	if ok || err != nil {
 		t.Errorf("ChangeNotify = %v, %v", ok, err)
+	}
+}
+
+func put(t *testing.T, r *Rclone, p, content string) {
+	t.Helper()
+	if _, err := r.Put(context.Background(), p, strings.NewReader(content), int64(len(content)), time.Unix(1700000000, 0)); err != nil {
+		t.Fatalf("put %s: %v", p, err)
+	}
+}
+
+func read(t *testing.T, r *Rclone, p string) string {
+	t.Helper()
+	rc, _, err := r.Open(context.Background(), p)
+	if err != nil {
+		return "<" + err.Error() + ">"
+	}
+	defer rc.Close()
+	b, _ := io.ReadAll(rc)
+	return string(b)
+}
+
+// The memory backend is bucket-based like S3: no empty directories, no
+// server-side Move or DirMove (only Copy).
+func TestRcloneBucketBased(t *testing.T) {
+	ctx := context.Background()
+	r, err := New(ctx, ":memory:bucket-"+strings.ToLower(t.Name()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tr := r.Traits(); !tr.NoEmptyDirs || tr.CaseInsensitive {
+		t.Errorf("Traits = %+v", tr)
+	}
+	put(t, r, "d/a.txt", "aaa")
+	put(t, r, "d/sub/b.txt", "bee")
+	if err := r.Move(ctx, "d", "e", true); err != nil {
+		t.Fatalf("Move dir: %v", err)
+	}
+	if got := read(t, r, "e/a.txt") + read(t, r, "e/sub/b.txt"); got != "aaabee" {
+		t.Errorf("after move: %q", got)
+	}
+	// Bucket-based remotes list a directory that is gone as empty.
+	if es, err := r.List(ctx, "d"); len(es) != 0 || (err != nil && !errors.Is(err, ErrNotFound)) {
+		t.Errorf("List(d) after move: %v, %v", es, err)
+	}
+
+	// An earlier attempt moved part of the tree, then stopped.
+	put(t, r, "f/x.txt", "x")
+	put(t, r, "g/y.txt", "y")
+	if err := r.Move(ctx, "f", "g", true); err != nil {
+		t.Fatalf("finishing a move: %v", err)
+	}
+	if got := read(t, r, "g/x.txt") + read(t, r, "g/y.txt"); got != "xy" {
+		t.Errorf("after finishing: %q", got)
+	}
+
+	// File move by copy + delete, replacing the destination.
+	put(t, r, "h.txt", "new")
+	put(t, r, "i.txt", "old")
+	if err := r.Move(ctx, "h.txt", "i.txt", false); err != nil {
+		t.Fatal(err)
+	}
+	if got := read(t, r, "i.txt"); got != "new" {
+		t.Errorf("i.txt = %q", got)
+	}
+	if _, err := r.Stat(ctx, "h.txt"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("h.txt still there: %v", err)
+	}
+}
+
+// A change of case on a case-insensitive remote mustn't delete the file
+// as "the destination being replaced".
+func TestRcloneCaseOnlyRename(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	r, err := New(ctx, ":local,case_insensitive=true:"+dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !r.Traits().CaseInsensitive {
+		t.Fatal("not case-insensitive")
+	}
+	put(t, r, "a.txt", "keep me")
+	put(t, r, "d/b.txt", "me too")
+	if err := r.Move(ctx, "a.txt", "A.txt", false); err != nil {
+		t.Fatal(err)
+	}
+	if got := read(t, r, "A.txt"); got != "keep me" {
+		t.Errorf("A.txt = %q", got)
+	}
+	if err := r.Move(ctx, "d", "D", true); err != nil {
+		t.Fatal(err)
+	}
+	if got := read(t, r, "D/b.txt"); got != "me too" {
+		t.Errorf("D/b.txt = %q", got)
+	}
+}
+
+// A plain WebDAV server: no hashes, and modification times are the
+// server's own (set when a file is written).
+func TestRcloneWebDAV(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	srv := httptest.NewServer(&webdav.Handler{FileSystem: webdav.Dir(dir), LockSystem: webdav.NewMemLS()})
+	defer srv.Close()
+	r, err := New(ctx, ":webdav,vendor=other,url='"+srv.URL+"':")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.HashType() != hash.None || r.Traits() != (Traits{}) {
+		t.Errorf("hash %v, traits %+v", r.HashType(), r.Traits())
+	}
+	e, err := r.Put(ctx, "d/a.txt", strings.NewReader("aaa"), 3, time.Unix(1700000000, 0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(1100 * time.Millisecond) // a later listing, in a later second
+	es, err := r.List(ctx, "d")
+	if err != nil || len(es) != 1 {
+		t.Fatalf("List(d) = %+v, %v", es, err)
+	}
+	// What an upload returns is what later listings show, or every upload
+	// would look like a change made by someone else.
+	if !es[0].Version().Same(e.Version(), r.Precision()) {
+		t.Errorf("listing %+v differs from the upload's result %+v", es[0], e)
+	}
+	if err := r.Move(ctx, "d", "e", true); err != nil {
+		t.Fatal(err)
+	}
+	if got := read(t, r, "e/a.txt"); got != "aaa" {
+		t.Errorf("e/a.txt = %q", got)
 	}
 }

@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/PaulTrampert/cloud-fs/internal/remote"
 	"github.com/PaulTrampert/cloud-fs/internal/store"
 )
 
@@ -482,4 +483,34 @@ func TestRecoverQueuesLostUploads(t *testing.T) {
 	if got := e.ops(t); got != "upload a.txt" {
 		t.Errorf("ops = %s", got)
 	}
+}
+
+// On a case-insensitive remote, names that differ only in case would be
+// one file there: the second is refused. A change of case is a rename.
+func TestCaseInsensitiveRemote(t *testing.T) {
+	e := wsetup(t)
+	ctx := context.Background()
+	e.m.Traits = func() remote.Traits { return remote.Traits{CaseInsensitive: true} }
+	d := e.id(t, "d")
+	if _, _, err := e.m.Create(ctx, store.RootID, "A.TXT", 0o644, 0); !errors.Is(err, syscall.EEXIST) {
+		t.Errorf("create A.TXT next to a.txt: %v", err)
+	}
+	if _, err := e.m.Mkdir(ctx, store.RootID, "D", 0o755); !errors.Is(err, syscall.EEXIST) {
+		t.Errorf("mkdir D next to d: %v", err)
+	}
+	if err := e.m.Rename(ctx, d, "b.txt", store.RootID, "A.txt", false); !errors.Is(err, syscall.EEXIST) {
+		t.Errorf("rename d/b.txt to A.txt next to a.txt: %v", err)
+	}
+	if got := e.ops(t); got != "" {
+		t.Errorf("refused changes queued ops: %s", got)
+	}
+	if err := e.m.Rename(ctx, store.RootID, "a.txt", store.RootID, "A.txt", false); err != nil {
+		t.Errorf("change of case: %v", err)
+	}
+	// Editor temporaries never reach the remote, so they don't clash.
+	e.create(t, store.RootID, "a.txt~", "backup")
+	e.create(t, store.RootID, "A.TXT~", "backup")
+
+	e.m.Traits = nil // case-sensitive: both names are fine
+	e.create(t, store.RootID, "a.txt", "lower")
 }

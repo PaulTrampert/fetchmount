@@ -3,6 +3,7 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -10,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sync"
 	"syscall"
 	"time"
 
@@ -32,6 +34,10 @@ import (
 
 // MetaRemote records which remote a DB was built from.
 const MetaRemote = "remote"
+
+// MetaTraits keeps the remote's traits (remote.Traits, as JSON) from the
+// last connection.
+const MetaTraits = "remote_traits"
 
 // TrashKeep is how long local files deleted on the remote stay in
 // .cloudfs/trash (PLAN.md §8.7).
@@ -119,8 +125,11 @@ func Run(ctx context.Context, o Options) error {
 	}
 	r := o.Remote
 	if r == nil {
-		r = remote.NewLazy(p.Remote)
+		lazy := remote.NewLazy(p.Remote)
+		lazy.Known, lazy.OnConnect = loadTraits(ctx, db, log)
+		r = lazy
 	}
+	nodes.Traits = r.Traits
 	mon := newMonitor(r, p, log)
 	act := activity.New()
 	paused, err := db.GetMeta(ctx, MetaPaused)
@@ -274,4 +283,33 @@ func notifySystemd(state string) {
 	}
 	defer c.Close()
 	c.Write([]byte(state))
+}
+
+// loadTraits returns the remote's traits stored by an earlier connection
+// (the zero value if there was none), and a function that stores new ones.
+// They are stored so that case-insensitivity is known while offline.
+func loadTraits(ctx context.Context, db *store.DB, log *slog.Logger) (remote.Traits, func(remote.Traits)) {
+	var known remote.Traits
+	if v, err := db.GetMeta(ctx, MetaTraits); err != nil {
+		log.Warn("reading the remote's traits", "err", err)
+	} else if v != "" {
+		if err := json.Unmarshal([]byte(v), &known); err != nil {
+			log.Warn("reading the remote's traits", "err", err)
+		}
+	}
+	var mu sync.Mutex
+	stored := known
+	return known, func(t remote.Traits) {
+		mu.Lock()
+		defer mu.Unlock()
+		if t == stored {
+			return
+		}
+		stored = t
+		log.Info("remote traits", "case_insensitive", t.CaseInsensitive, "no_empty_dirs", t.NoEmptyDirs)
+		b, _ := json.Marshal(t)
+		if err := db.SetMeta(context.Background(), MetaTraits, string(b)); err != nil {
+			log.Warn("storing the remote's traits", "err", err)
+		}
+	}
 }

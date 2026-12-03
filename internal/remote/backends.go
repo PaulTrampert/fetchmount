@@ -1,8 +1,7 @@
 package remote
 
-// Backends compiled in. M0 ships local and sftp (PLAN.md §14); M4
-// replaces these with backend/all.
+// Every rclone backend is compiled in (PLAN.md §14, M4): any remote with
+// a section in the rclone config file can be used by a profile.
 import (
-	_ "github.com/rclone/rclone/backend/local"
-	_ "github.com/rclone/rclone/backend/sftp"
+	_ "github.com/rclone/rclone/backend/all"
 )

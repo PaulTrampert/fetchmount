@@ -1,12 +1,21 @@
 #!/bin/bash
-# M0 + M1 + M2 end-to-end test (PLAN.md §14 exit criteria) in VirtualBox VMs.
-# Usage (from the repo root): make e2e    — or, after `make build test-fuse`:
-#   test/e2e/run.sh
-# Results: test/e2e/artifacts/{e2e.log,daemon.log}
+# M0 + M1 + M2 end-to-end test (PLAN.md §14 exit criteria) in VirtualBox VMs,
+# over one protocol (M4: the same checks on more than one backend).
+# Usage (from the repo root): make e2e    — or, after `make build test-fuse e2e-tools`:
+#   test/e2e/run.sh [sftp|webdav]     (default sftp)
+# Results: test/e2e/artifacts/<protocol>/{e2e.log,daemon.log,peer-daemon.log}
 set -uo pipefail
 cd "$(dirname "$0")"
-mkdir -p artifacts
-: > artifacts/e2e.log
+
+PROTO=${1:-sftp}
+case $PROTO in
+sftp) REMOTE=srv:data PORT=22 ;;
+webdav) REMOTE=dav: PORT=8080 ;; # davserver serves ~remote/data at its root
+*) echo "usage: $0 [sftp|webdav]" >&2; exit 2 ;;
+esac
+OUT=artifacts/$PROTO
+mkdir -p "$OUT"
+: > "$OUT/e2e.log"
 
 CLIENT_VM=cloudfs-e2e-client
 CLIENT_IP=192.168.77.11
@@ -22,7 +31,7 @@ vagrant ssh server -c 'sudo bash -s' < provision/fixture.sh 2> /dev/null || exit
 pub=$(vagrant ssh client -c 'cat ~/.ssh/e2e_key.pub' 2> /dev/null | tr -d '\r')
 vagrant ssh server -c "echo '$pub' | sudo tee /home/remote/.ssh/authorized_keys > /dev/null" 2> /dev/null
 
-log() { echo "== $*" | tee -a artifacts/e2e.log; }
+log() { echo "== $*" | tee -a "$OUT/e2e.log"; }
 
 link() {
   log "network cable: $1"
@@ -33,17 +42,17 @@ link() {
 # Server-side faults (PLAN.md §8.9), see provision/fault.sh.
 fault() {
   log "server fault: $1"
-  vagrant ssh server -c "sudo bash -s $1 $CLIENT_IP" < provision/fault.sh 2> /dev/null
+  vagrant ssh server -c "sudo bash -s $1 $CLIENT_IP $PORT" < provision/fault.sh 2> /dev/null
 }
 
 failed=()
 phase() {
-  vagrant ssh client -c "/e2e/scenario.sh $1" 2> /dev/null | tee -a artifacts/e2e.log
+  vagrant ssh client -c "E2E_REMOTE=$REMOTE E2E_PORT=$PORT /e2e/scenario.sh $1" 2> /dev/null | tee -a "$OUT/e2e.log"
   [ "${PIPESTATUS[0]}" = 0 ] || failed+=("$1")
 }
 # The second machine (M2), on the server VM: peer.sh.
 peer() {
-  vagrant ssh server -c "/e2e/peer.sh $1" 2> /dev/null | tee -a artifacts/e2e.log
+  vagrant ssh server -c "/e2e/peer.sh $1" 2> /dev/null | tee -a "$OUT/e2e.log"
   [ "${PIPESTATUS[0]}" = 0 ] || failed+=("peer-$1")
 }
 
@@ -84,15 +93,15 @@ peer stop
 phase stop
 
 vagrant ssh client -c 'journalctl --user -u cloudfsd@e2e --no-pager -o short-precise' \
-  > artifacts/daemon.log 2> /dev/null
+  > "$OUT/daemon.log" 2> /dev/null
 vagrant ssh server -c 'journalctl --user -u cloudfsd@peer --no-pager -o short-precise' \
-  > artifacts/peer-daemon.log 2> /dev/null
+  > "$OUT/peer-daemon.log" 2> /dev/null
 
 echo
-grep -c '^PASS' artifacts/e2e.log | xargs printf '%s checks passed\n'
+grep -c '^PASS' "$OUT/e2e.log" | xargs printf "%s checks passed ($PROTO)\\n"
 if [ ${#failed[@]} -gt 0 ]; then
   echo "FAILED phases: ${failed[*]}"
-  grep '^FAIL' artifacts/e2e.log
+  grep '^FAIL' "$OUT/e2e.log"
   exit 1
 fi
-echo "All phases passed."
+echo "All phases passed ($PROTO)."

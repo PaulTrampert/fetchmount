@@ -1,25 +1,28 @@
 # End-to-end tests
 
-The M0, M1 and M2 exit criteria (PLAN.md §14) are checked here against a real SFTP server, with a real network cable to pull. Everything runs in two headless VirtualBox VMs (`bento/fedora-43`), never on the developer's machine:
+The M0, M1 and M2 exit criteria (PLAN.md §14) are checked here against a real server, with a real network cable to pull. Since M4 the whole suite runs once per protocol: **SFTP** (rclone `sftp`: MD5 hashes, modification times kept to the second) and **WebDAV** (rclone `webdav`, vendor `other`: no hashes, and the modification times are the server's own, set when a file is written, so cloud-fs goes by size and the server's times). Everything runs in two headless VirtualBox VMs (`bento/fedora-43`), never on the developer's machine:
 
 | VM | Role |
 |---|---|
-| `server` (`192.168.77.10`) | `sshd`. User `remote` owns `~/data`. Before every run, `run.sh` recreates it with `provision/fixture.sh`: ~1,000 files, including 64 MiB and 32 MiB random files, a deep tree of small files, an empty directory, names with spaces and Unicode, a `Work/` directory for the write tests and a `Shared/` one for the remote-change and conflict tests. It also writes the manifests `manifest.sha256` and `manifest.tree` (everything except `Work/` and `Shared/`). For M2 it is also **the second machine**: user `vagrant` runs its own `cloudfsd@peer` on the same data, over SFTP to localhost, mounted at `~/Cloud` (`peer.sh`). |
-| `client` (`192.168.77.11`) | Runs `cloudfsd@e2e` as a systemd user service, mounting `srv:data` (rclone `sftp`) at `~/Cloud`, with `poll_interval` 5 s. It uses the binaries from the host's `bin/`. The VM is headless, so `fakenotifyd` (a stand-in notification server, built from `fakenotifyd/`) owns `org.freedesktop.Notifications` on the session bus and records every notification; `busctl` "clicks" their buttons. |
+| `server` (`192.168.77.10`) | `sshd`, and `davserver` (built from `davserver/`, a plain `golang.org/x/net/webdav` server) on port 8080 serving the same `~remote/data`, as the `cloudfs-dav` system service running as `remote`. User `remote` owns `~/data`. Before every run, `run.sh` recreates it with `provision/fixture.sh`: ~1,000 files, including 64 MiB and 32 MiB random files, a deep tree of small files, an empty directory, names with spaces and Unicode, a `Work/` directory for the write tests and a `Shared/` one for the remote-change and conflict tests. It also writes the manifests `manifest.sha256` and `manifest.tree` (everything except `Work/` and `Shared/`). For M2 it is also **the second machine**: user `vagrant` runs its own `cloudfsd@peer` on the same data, over SFTP to localhost, mounted at `~/Cloud` (`peer.sh`). |
+| `client` (`192.168.77.11`) | Runs `cloudfsd@e2e` as a systemd user service, mounting `srv:data` (rclone `sftp`) or `dav:` (rclone `webdav`, the same data) at `~/Cloud`, with `poll_interval` 5 s. It uses the binaries from the host's `bin/`. The VM is headless, so `fakenotifyd` (a stand-in notification server, built from `fakenotifyd/`) owns `org.freedesktop.Notifications` on the session bus and records every notification; `busctl` "clicks" their buttons. |
 
 The VMs share a VirtualBox internal network on adapter 2. `vagrant ssh` uses the NAT adapter, which no fault touches.
 
 ## Running
 
 ```sh
-make e2e                 # build, compile the FUSE tests, bring the VMs up, run everything
-test/e2e/run.sh          # re-run against the current bin/ (VMs are reused)
+make e2e                 # build, compile the FUSE tests, bring the VMs up, run everything on every protocol
+make e2e E2E_PROTOCOLS=webdav       # just one
+test/e2e/run.sh [sftp|webdav]       # re-run against the current bin/ (VMs are reused; default sftp)
 cd test/e2e && vagrant destroy -f   # clean up
 ```
 
 VMs made before M2 need `vagrant reload server` (the server now gets `/e2e` and the binaries too; `vagrant rsync` only knows the folders a VM was brought up with) and `vagrant provision server` (FUSE, linger). The internal network's profile has a gateway that nobody answers on, with a lower metric than the NAT route on the server; `provision/server.sh` drops that route so `dnf` can reach the mirrors.
 
-Output goes to `artifacts/e2e.log` (PASS/FAIL per check) and `artifacts/daemon.log` (the daemon's journal).
+VMs made before M4 need `vagrant provision` (the WebDAV server, and the client's `dav` remote).
+
+Output goes to `artifacts/<protocol>/e2e.log` (PASS/FAIL per check), `daemon.log` (the daemon's journal) and `peer-daemon.log` (the second machine's).
 
 ## Faults
 
@@ -30,8 +33,8 @@ Each failure mode in PLAN.md §8.9 is produced for real:
 | 1 | Remote silently unreachable | The client's adapter-2 link is set down (`VBoxManage controlvm … setlinkstate2 off`), then the daemon restarts, so its new connections go nowhere. |
 | 2 | Connection dies mid-session | The same link-down, while the daemon has an SFTP session open. |
 | 3 | No network at all | Inside the client: `nmcli device disconnect enp0s8` plus an `unreachable` route for the subnet, so connecting fails at once. |
-| 4 | Server up, nothing listening | On the server (`provision/fault.sh refuse`): an nftables rule resets connections from the client to port 22, and the client's SFTP sessions are killed. |
-| 5 | Server accepts but never answers | On the server (`provision/fault.sh tarpit`): connections from the client to port 22 are redirected to a listener that accepts and never writes, and the client's sessions are killed. |
+| 4 | Server up, nothing listening | On the server (`provision/fault.sh refuse`): an nftables rule resets connections from the client to the protocol's port (22 or 8080), and the client's sessions are killed (the SFTP sessions; for WebDAV, the server itself, which systemd restarts). |
+| 5 | Server accepts but never answers | On the server (`provision/fault.sh tarpit`): connections from the client to the protocol's port are redirected to a listener that accepts and never writes, and the client's sessions are killed. |
 
 For every fault, `fault_checks` in `scenario.sh` checks that the first stub read fails with `EIO` within `probe_timeout` + 3 s (well under `hydrate_timeout`), that the root's `user.cloudfs.connectivity` xattr says `offline`, that later stub reads fail in under a second, and that hydrated files, writes and listings still work. After the fault is cleared, `recovered_checks` checks that the monitor says `online` again, that the first stub read succeeds without a retry, and that the write made during the fault reaches the server.
 
@@ -53,7 +56,7 @@ For every fault, `fault_checks` in `scenario.sh` checks that the first stub read
 | `crash-upload` | up | `kill -9` with a change still in its debounce, during a 128 MiB upload, and during a download. Each time the daemon comes back, the change or upload completes with the right content, and the download works. |
 | `final-tree` | up | No loss or duplication: the server's `Work/` is exactly the local `Work/`, and nothing is left pending. |
 | `remote-changes` | up | Changes made on the server over SSH (another client): a downloaded file's new content shows through the mount within a poll (the kernel's page cache is dropped) and the file stays local; a new tree appears cloud-only; deletes of downloaded files and stubs, a rename, and a changed stub's new size all show. `cloudfs refresh` returns once a change is applied; `cloudfs info`, `cloudfs hydrate`. |
-| `peer setup` | up | The second machine starts on the same remote. |
+| `peer setup` | up | The second machine starts on the same remote. It always uses SFTP, so on the WebDAV run the two machines reach the same data over different protocols. |
 | `conflict-prep`, `conflict-offline` | **link down** | The client downloads `Shared/doc.txt` and `keep.txt`, then offline edits both and deletes `plan.txt`. Meanwhile (`peer edit`) the second machine edits `doc.txt` and `plan.txt` and deletes `keep.txt`, through its mount. |
 | `conflict` | up | **The M2 exit criterion.** `doc.txt` (both changed): the client's version becomes `doc (conflict e2e-client <date> <time>).txt`, the other machine's stays at `doc.txt`, both on the server; both report `conflict`. `keep.txt` (changed here, deleted there) is uploaded again; `plan.txt` (deleted here, changed there) comes back. A notification with Keep mine / Keep theirs / Keep both was raised; `cloudfs conflicts` lists all three. `peer after-conflict`: the second machine sees both versions too. |
 | `resolve` | up | Clicking *Keep mine* in the notification puts the client's version in place, here and on the server, and removes the copy (`peer after-resolve`: on the second machine too); `cloudfs resolve --keep remote|both` settle the others. |

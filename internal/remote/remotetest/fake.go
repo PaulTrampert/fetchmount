@@ -50,6 +50,9 @@ type Fake struct {
 	Notify bool
 	// Prec is the reported mtime precision (default 1ns: exact).
 	Prec time.Duration
+	// T is what Traits reports. The fake itself stays case-sensitive and
+	// keeps empty directories; tests set T to see how others react.
+	T remote.Traits
 
 	calls    map[string]int
 	watchers []func(p string, dir bool)
@@ -117,6 +120,9 @@ func (f *Fake) ChangeNotify(ctx context.Context, notify func(p string, dir bool)
 	f.mu.Unlock()
 	return true, nil
 }
+
+// Traits implements remote.Remote.
+func (f *Fake) Traits() remote.Traits { return f.T }
 
 // Precision implements remote.Remote.
 func (f *Fake) Precision() time.Duration {

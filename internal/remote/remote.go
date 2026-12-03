@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"path"
+	"strings"
 	"sync"
 	"time"
 
@@ -51,8 +52,24 @@ type Remote interface {
 	HashType() hash.Type
 	// Precision is how precisely the backend keeps modification times.
 	Precision() time.Duration
+	// Traits describes how the backend differs from a POSIX file system.
+	Traits() Traits
 	// String describes the remote, e.g. "sftp:host/path".
 	String() string
+}
+
+// Traits are the ways a backend can differ from a POSIX file system that
+// the rest of cloud-fs adapts to. The zero value is a POSIX-like remote
+// (sftp, local). They are stored in the profile's database, so they are
+// known before the daemon has connected (see Lazy).
+type Traits struct {
+	// CaseInsensitive: names that differ only in case are the same file
+	// (OneDrive, Box, SMB, …).
+	CaseInsensitive bool `json:"case_insensitive,omitempty"`
+	// NoEmptyDirs: the remote can't hold empty directories (S3, B2, GCS
+	// and other bucket-based remotes): a directory exists only while
+	// there are files below it.
+	NoEmptyDirs bool `json:"no_empty_dirs,omitempty"`
 }
 
 // Notifier is implemented by remotes that can report changes as they
@@ -122,6 +139,17 @@ func (r *Rclone) HashType() hash.Type { return r.hashType }
 // String implements Remote.
 func (r *Rclone) String() string { return fs.ConfigString(r.f) }
 
+// Traits implements Remote.
+func (r *Rclone) Traits() Traits {
+	feat := r.f.Features()
+	return Traits{CaseInsensitive: feat.CaseInsensitive, NoEmptyDirs: !feat.CanHaveEmptyDirectories}
+}
+
+// sameName reports whether a and b name the same file on the remote.
+func (r *Rclone) sameName(a, b string) bool {
+	return a == b || (r.f.Features().CaseInsensitive && strings.EqualFold(a, b))
+}
+
 // List implements Remote.
 func (r *Rclone) List(ctx context.Context, dir string) ([]store.Entry, error) {
 	entries, err := r.f.List(ctx, dir)
@@ -133,6 +161,13 @@ func (r *Rclone) List(ctx context.Context, dir string) ([]store.Entry, error) {
 	}
 	out := make([]store.Entry, 0, len(entries))
 	for _, e := range entries {
+		// Objects of unknown size (Google Docs, some HTTP listings) have
+		// no bytes cloud-fs can download and check; they are left out
+		// until the native-document work (PLAN.md §11.1).
+		if _, ok := e.(fs.Object); ok && e.Size() < 0 {
+			fs.Debugf(e, "cloudfs: skipped, size unknown")
+			continue
+		}
 		out = append(out, r.entry(ctx, e))
 	}
 	return out, nil
@@ -159,7 +194,7 @@ func (r *Rclone) entry(ctx context.Context, e fs.DirEntry) store.Entry {
 			}
 		}
 	}
-	if se.Size < 0 { // unknown size (e.g. Google Docs); M7 handles these properly
+	if se.Size < 0 { // unknown size: List leaves these out (Stat doesn't)
 		se.Size = 0
 	}
 	return se
@@ -246,21 +281,7 @@ func (r *Rclone) Mkdir(ctx context.Context, p string) error { return r.f.Mkdir(c
 // Move implements Remote.
 func (r *Rclone) Move(ctx context.Context, from, to string, dir bool) error {
 	if dir {
-		mv := r.f.Features().DirMove
-		if mv == nil {
-			return fmt.Errorf("remote %s can't move directories", r)
-		}
-		if _, err := r.f.List(ctx, from); errors.Is(err, fs.ErrorDirNotFound) {
-			return fmt.Errorf("%w: %s", ErrNotFound, from)
-		}
-		// DirMove refuses an existing destination; rename(2) replaces an
-		// empty one.
-		if _, err := r.f.List(ctx, to); err == nil {
-			if err := r.f.Rmdir(ctx, to); err != nil {
-				return err
-			}
-		}
-		return mv(ctx, r.f, from, to)
+		return r.moveDir(ctx, from, to)
 	}
 	src, err := r.f.NewObject(ctx, from)
 	if errors.Is(err, fs.ErrorObjectNotFound) || errors.Is(err, fs.ErrorIsDir) {
@@ -269,20 +290,33 @@ func (r *Rclone) Move(ctx context.Context, from, to string, dir bool) error {
 	if err != nil {
 		return err
 	}
+	same := r.sameName(from, to)
 	// Server-side moves (sftp rename, Drive/OneDrive PATCH) don't all
-	// replace an existing file, so remove it first.
-	if dst, err := r.f.NewObject(ctx, to); err == nil {
-		if err := dst.Remove(ctx); err != nil {
+	// replace an existing file, so remove it first. On a case-insensitive
+	// remote, a change of case finds the source itself there.
+	if !same {
+		if dst, err := r.f.NewObject(ctx, to); err == nil {
+			if err := dst.Remove(ctx); err != nil {
+				return err
+			}
+		} else if !errors.Is(err, fs.ErrorObjectNotFound) {
 			return err
 		}
-	} else if !errors.Is(err, fs.ErrorObjectNotFound) {
-		return err
 	}
 	if mv := r.f.Features().Move; mv != nil {
 		_, err := mv(ctx, src, to)
 		if !errors.Is(err, fs.ErrorCantMove) {
 			return err
 		}
+	}
+	if same {
+		// A copy onto the same file followed by deleting the source would
+		// lose it: go through another name.
+		tmp := to + ".cloudfs-rename"
+		if err := r.Move(ctx, from, tmp, false); err != nil {
+			return err
+		}
+		return r.Move(ctx, tmp, to, false)
 	}
 	// No server-side move: copy the content, then delete the source.
 	err = fs.ErrorCantCopy
@@ -300,6 +334,69 @@ func (r *Rclone) Move(ctx context.Context, from, to string, dir bool) error {
 		return err
 	}
 	return src.Remove(ctx)
+}
+
+// moveDir moves directory from to to: server-side where the backend can,
+// otherwise one file at a time (bucket-based remotes, which have no real
+// directories). A move that was interrupted half way is finished.
+func (r *Rclone) moveDir(ctx context.Context, from, to string) error {
+	if _, err := r.f.List(ctx, from); errors.Is(err, fs.ErrorDirNotFound) {
+		return fmt.Errorf("%w: %s", ErrNotFound, from)
+	}
+	if !r.sameName(from, to) {
+		if es, err := r.f.List(ctx, to); err == nil {
+			if len(es) > 0 {
+				// rename(2) refuses a non-empty destination, so the
+				// outbox never asks for this: it is an earlier attempt at
+				// this move, stopped half way.
+				return r.moveTree(ctx, from, to)
+			}
+			// DirMove refuses an existing destination; rename(2)
+			// replaces an empty one.
+			if err := r.Rmdir(ctx, to); err != nil && !errors.Is(err, ErrNotFound) {
+				return err
+			}
+		}
+	}
+	if mv := r.f.Features().DirMove; mv != nil {
+		err := mv(ctx, r.f, from, to)
+		if !errors.Is(err, fs.ErrorCantDirMove) && !errors.Is(err, fs.ErrorDirExists) {
+			return err
+		}
+	}
+	return r.moveTree(ctx, from, to)
+}
+
+// moveTree moves the contents of from into to, entry by entry, then
+// removes from.
+func (r *Rclone) moveTree(ctx context.Context, from, to string) error {
+	if r.sameName(from, to) && from != to {
+		// Going through another name keeps the two apart.
+		tmp := to + ".cloudfs-rename"
+		if err := r.moveTree(ctx, from, tmp); err != nil {
+			return err
+		}
+		return r.moveTree(ctx, tmp, to)
+	}
+	if err := r.f.Mkdir(ctx, to); err != nil {
+		return err
+	}
+	entries, err := r.f.List(ctx, from)
+	if err != nil && !errors.Is(err, fs.ErrorDirNotFound) {
+		return err
+	}
+	for _, e := range entries {
+		name := path.Base(e.Remote())
+		_, isDir := e.(fs.Directory)
+		err := r.Move(ctx, path.Join(from, name), path.Join(to, name), isDir)
+		if err != nil && !errors.Is(err, ErrNotFound) {
+			return err
+		}
+	}
+	if err := r.Rmdir(ctx, from); err != nil && !errors.Is(err, ErrNotFound) {
+		return err
+	}
+	return nil
 }
 
 // Delete implements Remote.
