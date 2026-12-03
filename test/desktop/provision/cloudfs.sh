@@ -47,7 +47,16 @@ sudo -u vagrant bash -euo pipefail <<'SH'
 mkdir -p ~/.ssh ~/.config/rclone ~/.config/cloudfs
 [ -f ~/.ssh/cloudfs_key ] || ssh-keygen -q -t ed25519 -N '' -f ~/.ssh/cloudfs_key
 ssh-keyscan -H 127.0.0.1 2>/dev/null > ~/.ssh/known_hosts
-cat > ~/.config/rclone/rclone.conf <<INI
+# Our remote replaces any earlier copy of it; every other remote (set up by
+# hand, possibly with OAuth tokens in it) is kept, and no copy of the file is
+# ever readable by anyone else.
+umask 077
+conf=~/.config/rclone/rclone.conf
+touch "$conf"
+chmod 600 "$conf"
+awk '/^\[/ { skip = ($0 == "[srv]") } !skip' "$conf" > "$conf.new"
+cat >> "$conf.new" <<INI
+
 [srv]
 type = sftp
 host = 127.0.0.1
@@ -57,6 +66,7 @@ shell_type = unix
 md5sum_command = md5sum
 sha1sum_command = sha1sum
 INI
+mv "$conf.new" "$conf"
 SH
 install -m600 -o remote -g remote /home/vagrant/.ssh/cloudfs_key.pub /home/remote/.ssh/authorized_keys
 

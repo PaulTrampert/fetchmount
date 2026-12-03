@@ -39,6 +39,12 @@ Known hangs:
 - **Hung mount:** `echo 1 > /sys/fs/fuse/connections/<minor>/abort`, then `umount -l`. Inside `vagrant ssh -c`, use `pkill -x`, never `pkill -f` (it matches the ssh command itself).
 - **In `scenario.sh`:** `eventually N test "$(cmd)" = x` expands `$(cmd)` once, before the first try. Use the helper functions (`file_is`, `status_is`, …), which re-read on every try.
 
+## Credentials
+
+- **Real cloud remotes** (e.g. `od`, `gd` for `test/e2e/cloud.sh`) exist only in the e2e client VM's `~/.config/rclone/rclone.conf`, and they hold OAuth access and refresh tokens. **Never read, print, copy out of the VM or commit that file or any token.** That includes `cat`, `grep` without redaction, logs, PR text and memory notes.
+- To check a remote's settings, list only the section names (`grep '^\['`), or redact (`sed -E 's/(token|client_secret|pass|key) = .*/\1 = <redacted>/'`).
+- Provisioning replaces only the remotes it creates (`srv`, `dav`) and keeps every other section as it is, with the file and its temporary copy owner-only (`umask 077`). Keep it that way. `cloud.sh` works with a token's expiry time and a digest of it, never the token itself.
+
 ## Conventions
 
 - **Work on a branch and open a PR per milestone or fix.** Don't push to `main` unless asked.

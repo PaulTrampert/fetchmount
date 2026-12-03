@@ -26,7 +26,16 @@ loginctl enable-linger vagrant
 sudo -u vagrant bash -euo pipefail <<SH
 mkdir -p ~/.ssh ~/.config/rclone ~/.local/share/applications
 [ -f ~/.ssh/e2e_key ] || ssh-keygen -q -t ed25519 -N '' -f ~/.ssh/e2e_key
-cat > ~/.config/rclone/rclone.conf <<INI
+# Our two remotes replace any earlier copies of them; every other remote
+# (real clouds set up by hand for cloud.sh, with OAuth tokens in them) is
+# kept as it is, and no copy of the file is ever readable by anyone else.
+umask 077
+conf=~/.config/rclone/rclone.conf
+touch "\$conf"
+chmod 600 "\$conf"
+awk '/^\[/ { skip = (\$0 == "[srv]" || \$0 == "[dav]") } !skip' "\$conf" > "\$conf.new"
+cat >> "\$conf.new" <<INI
+
 [srv]
 type = sftp
 host = ${SERVER_IP}
@@ -41,6 +50,8 @@ type = webdav
 url = http://${SERVER_IP}:8080
 vendor = other
 INI
+mv "\$conf.new" "\$conf"
+umask 022
 # A stand-in "application" for xdg-open: records what it was asked to open.
 cat > ~/.local/share/applications/e2e-viewer.desktop <<INI
 [Desktop Entry]
