@@ -8,6 +8,7 @@ import (
 
 	"github.com/rclone/rclone/fs/hash"
 
+	"github.com/PaulTrampert/cloud-fs/internal/service"
 	"github.com/PaulTrampert/cloud-fs/internal/store"
 )
 
@@ -27,6 +28,9 @@ type Lazy struct {
 	// successful connection (to store them for the next start). It is
 	// called without the lock held, and must not block for long.
 	OnConnect func(Traits)
+	// Env is passed to the service extension (package service) when the
+	// default Connect opens the remote.
+	Env service.Env
 
 	mu         sync.Mutex
 	r          Remote
@@ -42,6 +46,7 @@ var ConnectTimeout = time.Minute
 var (
 	_ Remote   = (*Lazy)(nil)
 	_ Notifier = (*Lazy)(nil)
+	_ Feeder   = (*Lazy)(nil)
 )
 
 // NewLazy returns a lazily connecting rclone remote.
@@ -83,7 +88,7 @@ func (l *Lazy) get(ctx context.Context) (Remote, error) {
 func (l *Lazy) connect(gen int) {
 	connect := l.Connect
 	if connect == nil {
-		connect = func(ctx context.Context, spec string) (Remote, error) { return New(ctx, spec) }
+		connect = func(ctx context.Context, spec string) (Remote, error) { return Open(ctx, spec, l.Env) }
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), ConnectTimeout)
 	defer cancel()
@@ -214,6 +219,21 @@ func (l *Lazy) ChangeNotify(ctx context.Context, notify func(p string, dir bool)
 		return false, nil
 	}
 	return n.ChangeNotify(ctx, notify, interval)
+}
+
+// ChangeFeed implements Feeder, connecting first. Like ChangeNotify, the
+// feed keeps using the connection made now: it is HTTP, and reads it
+// through a client of its own.
+func (l *Lazy) ChangeFeed(ctx context.Context) (service.ChangeFeed, error) {
+	r, err := l.get(ctx)
+	if err != nil {
+		return nil, err
+	}
+	f, ok := r.(Feeder)
+	if !ok {
+		return nil, nil
+	}
+	return f.ChangeFeed(ctx)
 }
 
 // Open implements Remote.

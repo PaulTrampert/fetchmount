@@ -29,7 +29,7 @@ type env struct {
 	polls atomic.Int32
 }
 
-func setup(t *testing.T, o Options) *env {
+func setup(t *testing.T, o Options, mods ...func(*remotetest.Fake)) *env {
 	t.Helper()
 	ctx := context.Background()
 	dir := t.TempDir()
@@ -47,6 +47,9 @@ func setup(t *testing.T, o Options) *env {
 	}
 	t.Cleanup(func() { back.Close() })
 	e := &env{db: db, r: remotetest.New(), root: root}
+	for _, m := range mods {
+		m(e.r)
+	}
 	e.r.AddFile("a.txt", "a")
 	e.r.AddFile("d/b.txt", "b")
 	e.nodes = node.New(db, back, quietLog())
@@ -66,17 +69,29 @@ func setup(t *testing.T, o Options) *env {
 
 func (e *env) run(t *testing.T) {
 	t.Helper()
+	stop := e.start()
+	t.Cleanup(stop)
+}
+
+// start runs the watcher until the returned function is called.
+func (e *env) start() (stop func()) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	ready := make(chan struct{})
 	close(ready)
 	go func() { e.w.Run(ctx, ready); close(done) }()
-	t.Cleanup(func() { cancel(); <-done })
+	return func() { cancel(); <-done }
 }
 
 func (e *env) has(p string) bool {
 	_, err := e.db.LookupPath(context.Background(), p)
 	return err == nil
+}
+
+// firstListing waits for the first full listing to be complete.
+func (e *env) firstListing(t *testing.T) {
+	t.Helper()
+	eventually(t, "first listing", func() bool { return e.polls.Load() > 0 && e.has("d/b.txt") })
 }
 
 func (e *env) isStub(p string) bool {
@@ -100,7 +115,7 @@ func TestPollAppliesChanges(t *testing.T) {
 	ctx := context.Background()
 	e.run(t)
 	// The first full listing runs at start.
-	eventually(t, "first listing", func() bool { return e.has("d/b.txt") })
+	e.firstListing(t)
 	if !e.isStub("d/b.txt") || e.w.Notifying() {
 		t.Error("not a stub, or not polling")
 	}
@@ -133,7 +148,7 @@ func TestChangeNotifications(t *testing.T) {
 	e := setup(t, Options{})
 	e.r.Notify = true
 	e.run(t)
-	eventually(t, "first listing", func() bool { return e.has("d/b.txt") })
+	e.firstListing(t)
 	if !e.w.Notifying() {
 		t.Fatal("not using notifications")
 	}

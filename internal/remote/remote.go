@@ -15,6 +15,7 @@ import (
 	"github.com/rclone/rclone/fs/hash"
 	"github.com/rclone/rclone/fs/object"
 
+	"github.com/PaulTrampert/cloud-fs/internal/service"
 	"github.com/PaulTrampert/cloud-fs/internal/store"
 )
 
@@ -78,20 +79,36 @@ type Notifier interface {
 	ChangeNotify(ctx context.Context, notify func(p string, dir bool), interval time.Duration) (bool, error)
 }
 
+// Feeder is implemented by remotes that may have a change feed by item ID
+// (package service): the watcher prefers one to Notifier.
+type Feeder interface {
+	// ChangeFeed returns the remote's change feed, or nil if it has none.
+	ChangeFeed(ctx context.Context) (service.ChangeFeed, error)
+}
+
 // Rclone is a Remote backed by an rclone fs.Fs.
 type Rclone struct {
 	f        fs.Fs
 	hashType hash.Type
-	fastHash bool // hashes come with listings at no extra cost
+	fastHash bool            // hashes come with listings at no extra cost
+	svc      service.Service // the service's own extension, if any
 }
 
 var (
 	_ Remote   = (*Rclone)(nil)
 	_ Notifier = (*Rclone)(nil)
+	_ Feeder   = (*Rclone)(nil)
 )
 
-// New opens an rclone remote spec such as "onedrive:Documents".
+// New opens an rclone remote spec such as "onedrive:Documents", with the
+// extension of its service (package service), if there is one.
 func New(ctx context.Context, spec string) (*Rclone, error) {
+	return Open(ctx, spec, service.Env{})
+}
+
+// Open is New with the profile's settings and logger for the service
+// extension (env.Fs is filled in).
+func Open(ctx context.Context, spec string, env service.Env) (*Rclone, error) {
 	f, err := fs.NewFs(ctx, spec)
 	if errors.Is(err, fs.ErrorIsFile) {
 		return nil, fmt.Errorf("remote %q is a file, not a directory", spec)
@@ -99,7 +116,12 @@ func New(ctx context.Context, spec string) (*Rclone, error) {
 	if err != nil {
 		return nil, fmt.Errorf("remote %q: %w", spec, err)
 	}
-	return Wrap(f), nil
+	r := Wrap(f)
+	env.Fs = f
+	if r.svc, err = service.Open(ctx, env); err != nil {
+		return nil, fmt.Errorf("remote %q: %w", spec, err)
+	}
+	return r, nil
 }
 
 // Wrap adapts an already-open fs.Fs.
@@ -114,6 +136,17 @@ func Wrap(f fs.Fs) *Rclone {
 
 // Fs returns the underlying rclone filesystem.
 func (r *Rclone) Fs() fs.Fs { return r.f }
+
+// Service returns the service's extension, or nil.
+func (r *Rclone) Service() service.Service { return r.svc }
+
+// ChangeFeed implements Feeder.
+func (r *Rclone) ChangeFeed(context.Context) (service.ChangeFeed, error) {
+	if cf, ok := r.svc.(service.ChangeFeed); ok {
+		return cf, nil
+	}
+	return nil, nil
+}
 
 // HashType implements Remote.
 func (r *Rclone) HashType() hash.Type { return r.hashType }

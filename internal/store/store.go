@@ -245,6 +245,8 @@ var migrations = []string{
 	// there from the start; pinned now also takes -1 (see PinUnpinned).
 	`CREATE INDEX nodes_pinned ON nodes(pinned) WHERE pinned != 0;
 	 CREATE INDEX nodes_lru ON nodes(last_access) WHERE kind = 'file' AND state = 'clean';`,
+	// 5: change feeds by item ID (M7b): nodes are found by remote_id.
+	`CREATE INDEX nodes_remote_id ON nodes(remote_id) WHERE remote_id IS NOT NULL AND remote_id != '';`,
 }
 
 func (d *DB) migrate(ctx context.Context) error {
@@ -323,6 +325,39 @@ func (d *DB) Get(ctx context.Context, id int64) (*Node, error) { return get(ctx,
 
 func get(ctx context.Context, q querier, id int64) (*Node, error) {
 	return scanNode(q.QueryRowContext(ctx, `SELECT `+nodeCols+` FROM nodes WHERE id = ?`, id))
+}
+
+// ByRemoteID returns the nodes whose remote item ID is id (usually one;
+// Drive can list an item in more than one place, through shortcuts).
+func (d *DB) ByRemoteID(ctx context.Context, id string) ([]*Node, error) {
+	return byRemoteID(ctx, d.db, id)
+}
+
+func byRemoteID(ctx context.Context, q querier, id string) ([]*Node, error) {
+	if id == "" {
+		return nil, nil
+	}
+	rows, err := q.QueryContext(ctx, `SELECT `+nodeCols+` FROM nodes WHERE remote_id = ? ORDER BY id`, id)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []*Node
+	for rows.Next() {
+		n, err := scanNode(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, n)
+	}
+	return out, rows.Err()
+}
+
+// SetRemoteID records the remote item ID of node id (the root's, which no
+// listing gives).
+func (d *DB) SetRemoteID(ctx context.Context, id int64, remoteID string) error {
+	_, err := d.db.ExecContext(ctx, `UPDATE nodes SET remote_id = nullif(?, '') WHERE id = ?`, remoteID, id)
+	return err
 }
 
 // Lookup returns the child of parent called name.

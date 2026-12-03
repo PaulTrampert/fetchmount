@@ -310,3 +310,107 @@ func (m *Manager) precious(tx *store.Tx, k *store.Node) (bool, error) {
 	}
 	return false, nil
 }
+
+// MoveRemote follows a move or rename made on the remote, found by item ID
+// (a change feed, PLAN.md §8.7): node id goes into directory parent as
+// name, keeping its downloaded content and everything below it. gen is as
+// for ApplyRemote.
+//
+// It returns false and changes nothing when the move can't be followed
+// this way: the node or the new parent is gone, the node or anything
+// below it holds local work (§8.7's rules for listings), the outbox still
+// has to change either path on the remote, or the new name is taken
+// locally. The listings of both directories, which follow, then handle
+// it as a delete and a create, as for a backend without item IDs.
+func (m *Manager) MoveRemote(ctx context.Context, id, parent int64, name string, gen uint64) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.gen != gen {
+		return false, ErrStale
+	}
+	if id == store.RootID || (parent == store.RootID && name == store.ReservedName) {
+		return false, nil
+	}
+	var gone, added Change
+	moved := false
+	err := m.apply(ctx, func(tx *store.Tx) (journal, error) {
+		n, err := tx.Get(id)
+		if errors.Is(err, store.ErrNotFound) {
+			return journal{}, nil
+		}
+		if err != nil {
+			return journal{}, err
+		}
+		if n.ParentID == parent && remoteName(n) == name {
+			return journal{}, nil // already there
+		}
+		p, err := tx.Get(parent)
+		if errors.Is(err, store.ErrNotFound) {
+			return journal{}, nil
+		}
+		if err != nil {
+			return journal{}, err
+		}
+		if !p.IsDir() || n.LocalOnly || !n.OnRemote {
+			return journal{}, nil
+		}
+		// A directory can't go below itself (the feed and the tree
+		// disagree for a moment; the listings sort it out).
+		for a := p; a.ID != store.RootID; {
+			if a.ID == n.ID {
+				return journal{}, nil
+			}
+			if a, err = tx.Get(a.ParentID); err != nil {
+				return journal{}, err
+			}
+		}
+		if keep, err := m.precious(tx, n); err != nil || keep {
+			return journal{}, err
+		}
+		from, err := tx.RemotePath(id)
+		if err != nil {
+			return journal{}, err
+		}
+		npRemote, err := tx.RemotePath(parent)
+		if err != nil {
+			return journal{}, err
+		}
+		for _, p := range []string{from, path.Join(npRemote, name)} {
+			if busy, err := tx.Touching(p); err != nil || busy {
+				return journal{}, err
+			}
+		}
+		if _, err := tx.Lookup(parent, name); err == nil {
+			return journal{}, nil
+		} else if !errors.Is(err, store.ErrNotFound) {
+			return journal{}, err
+		}
+		if err := m.caseClash(tx, parent, name, id); err != nil {
+			return journal{}, nil
+		}
+		fromRel, err := tx.LocalPath(id)
+		if err != nil {
+			return journal{}, err
+		}
+		npRel, err := tx.LocalPath(parent)
+		if err != nil {
+			return journal{}, err
+		}
+		if err := tx.Move(id, parent, name); err != nil {
+			return journal{}, err
+		}
+		toRel := path.Join(npRel, name)
+		gone = Change{ID: id, Path: fromRel, Gone: true, Dir: n.IsDir(), Parent: n.ParentID, Name: n.Name}
+		added = Change{ID: id, Path: toRel, Added: true, Dir: n.IsDir(), Parent: parent, Name: name}
+		moved = true
+		return journal{Op: "rename", From: fromRel, To: toRel}, nil
+	})
+	if err != nil || !moved {
+		return false, err
+	}
+	m.log.Info("moved on the remote", "from", gone.Path, "to", added.Path)
+	m.changed(gone)
+	m.changed(added)
+	m.spaceChanged() // the pin it inherits may have changed
+	return true, nil
+}

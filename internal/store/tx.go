@@ -31,6 +31,9 @@ func (d *DB) Update(ctx context.Context, fn func(*Tx) error) error {
 // Get returns the node with the given ID.
 func (t *Tx) Get(id int64) (*Node, error) { return get(t.ctx, t.tx, id) }
 
+// ByRemoteID returns the nodes whose remote item ID is id.
+func (t *Tx) ByRemoteID(id string) ([]*Node, error) { return byRemoteID(t.ctx, t.tx, id) }
+
 // Lookup returns the child of parent called name.
 func (t *Tx) Lookup(parent int64, name string) (*Node, error) {
 	return lookup(t.ctx, t.tx, parent, name)
