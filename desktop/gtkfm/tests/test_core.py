@@ -43,8 +43,16 @@ class Pure(unittest.TestCase):
 
     def test_emblem(self):
         self.assertEqual(cloudfs_fm.emblem("cloud-only"), "emblem-cloudfs-cloud-only")
+        self.assertEqual(cloudfs_fm.emblem("pinned"), "emblem-cloudfs-pinned")
         self.assertEqual(cloudfs_fm.emblem("dir"), "")
+        self.assertEqual(cloudfs_fm.emblem("dir", True), "emblem-cloudfs-pinned")
         self.assertEqual(cloudfs_fm.emblem(""), "")
+
+    def test_kept_text(self):
+        kept = [("/m/a.txt", "open"), ("/m/d/b.txt", "changed")]
+        self.assertEqual(cloudfs_fm.kept_text(kept),
+                         "a.txt is open in a program\nb.txt has changes not uploaded yet")
+        self.assertTrue(cloudfs_fm.kept_text(kept * 4).endswith("and 3 more"))
 
     def test_choices(self):
         self.assertEqual([k for k, _ in cloudfs_fm.choices_for("both-changed")], ["local", "remote", "both"])
@@ -142,8 +150,10 @@ class WithDaemon(unittest.TestCase):
         self.fake = Fake()
         self.addCleanup(self.fake.stop)
         self.statuses = {}
+        self.pins = set()
         self.core = cloudfs_fm.Core(FM, "Test")
         self.core.status = lambda p: self.statuses.get(p, "")
+        self.core.pinned = lambda p: p in self.pins
         self.core.mounts.read_at = time.monotonic() + 3600
         self.core.mounts.mounts = [(ROOT, "work")]
 
@@ -184,15 +194,52 @@ class WithDaemon(unittest.TestCase):
         self.set("a.txt", "cloud-only")
         self.set("b.txt", "local")
         self.set("d", "dir")
-        self.assertEqual(self.labels(self.core.menu_items([FileInfo(ROOT + "/b.txt")])), [])
+        self.assertEqual(self.labels(self.core.menu_items([FileInfo(ROOT + "/b.txt")])),
+                         ["Always Keep on This Device", "Free Up Space"])
         self.assertEqual(self.core.menu_items([FileInfo("/tmp/x")]), [])
         self.assertEqual(self.core.menu_items([FileInfo(ROOT + "/a.txt"), FileInfo("/tmp/x")]), [])
         items = self.core.menu_items([FileInfo(ROOT + "/a.txt"), FileInfo(ROOT + "/b.txt"), FileInfo(ROOT + "/d")])
-        self.assertEqual(self.labels(items), ["Download Now"])
+        self.assertEqual(self.labels(items), ["Download Now", "Always Keep on This Device", "Free Up Space"])
         self.assertEqual(items[0].props.name, "Test::download")
         items[0].activate()
         spin(lambda: len(self.calls("call Hydrate")) == 3)
         self.assertEqual(sorted(self.calls("call Hydrate")), ["call Hydrate [a.txt]", "call Hydrate [b.txt]", "call Hydrate [d]"])
+
+    def test_pin_and_free(self):
+        self.set("a.txt", "cloud-only")
+        self.set("b.txt", "pinned")
+        self.set("d", "dir")
+        self.set("tmp~", "local-only")
+        self.pins = {ROOT + "/b.txt", ROOT + "/d"}
+        # A pinned folder has the pinned emblem.
+        d = FileInfo(ROOT + "/d")
+        self.core.update_file_info(d)
+        self.assertEqual(d.emblems, ["emblem-cloudfs-pinned"])
+        # Cloud-only: nothing to free yet.
+        items = self.core.menu_items([FileInfo(ROOT + "/a.txt")])
+        self.assertEqual(self.labels(items), ["Download Now", "Always Keep on This Device"])
+        self.assertEqual(items[1].props.name, "Test::pin")
+        items[1].activate()
+        spin(lambda: self.calls("call Pin"))
+        self.assertEqual(self.calls("call Pin"), ["call Pin [a.txt true]"])
+        # All pinned: checked, and choosing it unpins.
+        items = self.core.menu_items([FileInfo(ROOT + "/b.txt"), FileInfo(ROOT + "/d")])
+        self.assertEqual(self.labels(items), ["Download Now", "✓ Always Keep on This Device", "Free Up Space"])
+        items[1].activate()
+        spin(lambda: len(self.calls("call Pin")) == 3)
+        self.assertEqual(sorted(self.calls("call Pin"))[1:], ["call Pin [b.txt false]", "call Pin [d false]"])
+        # Local-only files are never synced: no pin item.
+        self.assertEqual(self.labels(self.core.menu_items([FileInfo(ROOT + "/tmp~")])), [])
+        # Free Up Space unpins (as in other sync clients) and reports what
+        # was kept.
+        notes = []
+        self.core._failed = lambda what, why: notes.append((what, why))
+        self.fake.do("kept d/open.txt open")
+        items = self.core.menu_items([FileInfo(ROOT + "/d")])
+        items[-1].activate()
+        spin(lambda: notes)
+        self.assertEqual(self.calls("call Free"), ["call Free [d true]"])
+        self.assertEqual(notes, [("Some files were kept on this device", "open.txt is open in a program")])
 
     def test_resolve(self):
         self.set("plan.txt", "conflict")

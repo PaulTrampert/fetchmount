@@ -33,6 +33,10 @@ logged() { grep -q -- "$1" "$log"; }
 menu_has() { $T labels | sed 's/^ *//' | grep -qx -- "$1"; }
 key() { ydotool key "$@" > /dev/null; }
 escape() { key 1:1 1:0; }
+# up <n>, then Enter: in a context menu, Up wraps to the last entry,
+# Properties; our actions sit just above it, in order.
+choose_up() { for _ in $(seq "$1"); do key 103:1 103:0; sleep 0.2; done; key 28:1 28:0; }
+pinned_is() { [ "$(getfattr --only-values -n user.cloudfs.pinned "$1" 2> /dev/null)" = "$2" ]; }
 daemon_log() { journalctl --user -u cloudfsd@work --no-pager -o cat --since "$1"; }
 
 echo "== setup"
@@ -69,13 +73,23 @@ eventually 15 "a remote deletion disappears" bash -c "! $A has dolphin 'list ite
 echo "== context menu"
 before=$(wc -l < "$log")
 $S/context_menu.sh photo-4.jpg > /tmp/menu.txt 2>&1
-grep -q '"Download Now"' /tmp/menu.txt && pass "Download Now offered on a cloud-only file" || fail "Download Now offered on a cloud-only file"
+grep -q '"Download Now", "Always Keep on This Device")' /tmp/menu.txt && pass "Download Now and Always Keep on This Device offered on a cloud-only file" || fail "menu of a cloud-only file: $(cat /tmp/menu.txt)"
 status_is $C/Photos/photo-4.jpg cloud-only && pass "opening the menu downloads nothing" || fail "opening the menu downloads nothing"
-# Up wraps to the last entry, Properties; our actions sit just above it.
-key 103:1 103:0; sleep 0.2; key 103:1 103:0; sleep 0.2; key 28:1 28:0
+choose_up 3   # Download Now
 eventually 10 "Download Now downloads it" status_is $C/Photos/photo-4.jpg local
-$S/context_menu.sh photo-1.jpg > /tmp/menu.txt 2>&1; escape
-grep -q 'QList()' /tmp/menu.txt && pass "nothing offered on a local file" || fail "nothing offered on a local file: $(cat /tmp/menu.txt)"
+
+echo "== pin and free (M7a)"
+$S/context_menu.sh photo-1.jpg > /tmp/menu.txt 2>&1
+grep -q '"Always Keep on This Device", "Free Up Space")' /tmp/menu.txt && pass "a local file offers Always Keep on This Device and Free Up Space" || fail "menu of a local file: $(cat /tmp/menu.txt)"
+choose_up 3   # Always Keep on This Device
+eventually 10 "Always Keep on This Device pins it" status_is $C/Photos/photo-1.jpg pinned
+eventually 5 "Dolphin badges it as pinned" logged 'repaint ".*/photo-1.jpg" "emblem-cloudfs-pinned"'
+$S/context_menu.sh photo-1.jpg > /tmp/menu.txt 2>&1
+grep -q '"Always Keep on This Device (checked)"' /tmp/menu.txt && pass "the item is checked on a pinned file" || fail "checked on a pinned file: $(cat /tmp/menu.txt)"
+choose_up 2   # Free Up Space
+eventually 10 "Free Up Space makes it cloud-only" status_is $C/Photos/photo-1.jpg cloud-only
+pinned_is $C/Photos/photo-1.jpg 0 && pass "and unpins it" || fail "and unpins it"
+eventually 5 "Dolphin badges it cloud-only again" bash -c "grep 'repaint \".*/photo-1.jpg\"' $log | tail -1 | grep -q emblem-cloudfs-cloud-only"
 
 echo "== tray: pause"
 eventually 5 "tray idle" icon_is idle

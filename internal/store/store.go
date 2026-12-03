@@ -99,7 +99,10 @@ type Node struct {
 	RemoteID   string
 	Kind       Kind
 	State      State
-	Pinned     bool
+	// Pin is the node's own pin mark (PinInherit, PinPinned or
+	// PinUnpinned); whether it is pinned depends on its ancestors too
+	// (DB.Pinned).
+	Pin        int
 	Size       int64
 	MTime      time.Time
 	Mode       uint32 // permission bits only
@@ -238,6 +241,10 @@ var migrations = []string{
 	 );
 	 CREATE INDEX conflicts_node ON conflicts(node_id) WHERE resolved_at = 0;
 	 CREATE INDEX conflicts_copy ON conflicts(copy_id) WHERE resolved_at = 0;`,
+	// 4: space management (M7a). The pinned and last_access columns were
+	// there from the start; pinned now also takes -1 (see PinUnpinned).
+	`CREATE INDEX nodes_pinned ON nodes(pinned) WHERE pinned != 0;
+	 CREATE INDEX nodes_lru ON nodes(last_access) WHERE kind = 'file' AND state = 'clean';`,
 }
 
 func (d *DB) migrate(ctx context.Context) error {
@@ -289,7 +296,7 @@ func scanNode(s scanner) (*Node, error) {
 	var n Node
 	var mtime, bmtime, rmtime, access int64
 	err := s.Scan(&n.ID, &n.ParentID, &n.Name, &n.RemoteName, &n.RemoteID,
-		&n.Kind, &n.State, &n.Pinned, &n.Size, &mtime, &n.Mode,
+		&n.Kind, &n.State, &n.Pin, &n.Size, &mtime, &n.Mode,
 		&n.Base.Hash, &n.Base.ETag, &n.Base.Size, &bmtime,
 		&n.Remote.Hash, &n.Remote.ETag, &n.Remote.Size, &rmtime,
 		&n.LocalSeq, &access, &n.Listed, &n.OnRemote, &n.LocalOnly, &n.LocalSig)

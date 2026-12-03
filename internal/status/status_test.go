@@ -28,6 +28,10 @@ func TestOf(t *testing.T) {
 		{dirty, Flags{Syncing: true, Error: true}, Syncing},
 		{dirty, Flags{Error: true}, Error},
 		{clean, Flags{Error: true}, Error},
+		{clean, Flags{Pinned: true}, Pinned},
+		{stub, Flags{Pinned: true}, CloudOnly},
+		{dirty, Flags{Pinned: true}, Pending},
+		{stub, Flags{Pinned: true, Syncing: true}, Syncing},
 	} {
 		if got := Of(&tc.n, tc.f); got != tc.want {
 			t.Errorf("Of(%+v, %+v) = %s, want %s", tc.n, tc.f, got, tc.want)

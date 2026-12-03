@@ -270,6 +270,9 @@ func (m *Manager) ApplyRemote(ctx context.Context, dir int64, entries []store.En
 			m.OnStale(id)
 		}
 	}
+	if len(changes) > 0 {
+		m.spaceChanged() // new or changed stubs may be pinned
+	}
 	return nil
 }
 

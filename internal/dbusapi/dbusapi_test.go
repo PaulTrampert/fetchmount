@@ -3,6 +3,7 @@ package dbusapi
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"sort"
 	"strings"
@@ -14,6 +15,8 @@ import (
 
 	"github.com/PaulTrampert/cloud-fs/internal/activity"
 	"github.com/PaulTrampert/cloud-fs/internal/dbustest"
+	"github.com/PaulTrampert/cloud-fs/internal/node"
+	"github.com/PaulTrampert/cloud-fs/internal/status"
 	"github.com/PaulTrampert/cloud-fs/internal/store"
 )
 
@@ -22,6 +25,25 @@ type fake struct {
 	hydrated []string
 	resolved []string
 	paused   []bool
+	pins     []string
+	freed    []string
+}
+
+func (f *fake) Pin(ctx context.Context, rel string, pinned bool) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.pins = append(f.pins, fmt.Sprintf("%s=%v", rel, pinned))
+	return nil
+}
+
+func (f *fake) Free(ctx context.Context, rel string, unpin bool) (node.FreeResult, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.freed = append(f.freed, fmt.Sprintf("%s/%v", rel, unpin))
+	if rel == "d" {
+		return node.FreeResult{Files: 2, Bytes: 300, Kept: []node.Kept{{Path: "d/open.txt", Reason: node.KeptOpen}}}, nil
+	}
+	return node.FreeResult{Files: 1, Bytes: 5}, nil
 }
 
 func (f *fake) Pause(ctx context.Context, paused bool) error {
@@ -38,16 +60,18 @@ func (f *fake) Activity(ctx context.Context) ([]activity.Event, error) {
 	}, nil
 }
 
-func (f *fake) Status(ctx context.Context, rel string) (string, bool, error) {
+func (f *fake) Status(ctx context.Context, rel string) (string, status.Flags, error) {
 	switch rel {
 	case "a.txt":
-		return "local", false, nil
+		return "local", status.Flags{}, nil
 	case "d/c.txt":
-		return "conflict", true, nil
+		return "conflict", status.Flags{Conflict: true}, nil
+	case "p.txt":
+		return "pinned", status.Flags{Pinned: true}, nil
 	case "":
-		return "dir", false, nil
+		return "dir", status.Flags{}, nil
 	}
-	return "", false, store.ErrNotFound
+	return "", status.Flags{}, store.ErrNotFound
 }
 
 func (f *fake) Hydrate(ctx context.Context, rel string) error {
@@ -106,14 +130,32 @@ func TestBusName(t *testing.T) {
 func TestMethods(t *testing.T) {
 	_, c, f, _ := setup(t)
 	ctx := context.Background()
-	st, err := c.Status(ctx, []string{"/home/u/Cloud/a.txt", "d/c.txt", "/home/u/Cloud", "/elsewhere/x", "missing"})
+	st, err := c.Status(ctx, []string{"/home/u/Cloud/a.txt", "d/c.txt", "/home/u/Cloud", "/elsewhere/x", "missing", "p.txt"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(st) != 3 || st["/home/u/Cloud/a.txt"].Status != "local" || st["d/c.txt"].Flags != FlagConflict ||
-		st["/home/u/Cloud"].Status != "dir" {
+	if len(st) != 4 || st["/home/u/Cloud/a.txt"].Status != "local" || st["d/c.txt"].Flags != FlagConflict ||
+		st["/home/u/Cloud"].Status != "dir" || st["p.txt"].Flags != FlagPinned {
 		t.Errorf("status %+v", st)
 	}
+	if err := c.Pin(ctx, []string{"/home/u/Cloud/d", "a.txt"}, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Pin(ctx, []string{"/elsewhere"}, false); err == nil {
+		t.Error("pin outside the mount accepted")
+	}
+	n, kept, err := c.Free(ctx, []string{"/home/u/Cloud/d", "a.txt"}, true)
+	if err != nil || n != 305 || len(kept) != 1 || kept[0] != (KeptEntry{"/home/u/Cloud/d/open.txt", "open"}) {
+		t.Errorf("free: %d %+v %v", n, kept, err)
+	}
+	f.mu.Lock()
+	if got := strings.Join(f.pins, ","); got != "d=true,a.txt=true" {
+		t.Errorf("pins %s", got)
+	}
+	if got := strings.Join(f.freed, ","); got != "d/true,a.txt/true" {
+		t.Errorf("freed %s", got)
+	}
+	f.mu.Unlock()
 	if err := c.Hydrate(ctx, []string{"/home/u/Cloud/d", "x.txt"}); err != nil {
 		t.Fatal(err)
 	}

@@ -253,3 +253,51 @@ func TestRemoveProfileOtherForms(t *testing.T) {
 		t.Errorf("file changed:\n%s", got)
 	}
 }
+
+func TestCacheSettings(t *testing.T) {
+	c, err := Parse([]byte(`
+[profiles.a]
+local = "/a"
+remote = "r:"
+cache.max_size = "10G"
+cache.min_free = 1048576
+
+[profiles.b]
+local = "/b"
+remote = "r:"
+[profiles.b.cache]
+max_size = "1.5 MiB"
+keep_recent = "5s"
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, b := c.Profiles["a"].Cache, c.Profiles["b"].Cache
+	if a.MaxSize != 10<<30 || a.MinFree != 1<<20 || a.KeepRecent.Duration != DefaultKeepRecent {
+		t.Errorf("a: %+v", a)
+	}
+	if b.MaxSize != 3<<19 || b.MinFree != 0 || b.KeepRecent.Duration != 5*time.Second {
+		t.Errorf("b: %+v", b)
+	}
+	if _, err := Parse([]byte("[profiles.a]\nlocal = \"/a\"\nremote = \"r:\"\ncache.max_size = \"lots\"\n")); err == nil {
+		t.Error("bad size accepted")
+	}
+}
+
+func TestParseSize(t *testing.T) {
+	for in, want := range map[string]Size{
+		"0": 0, "512": 512, "10K": 10 << 10, "10kb": 10 << 10, "3 MiB": 3 << 20, "2G": 2 << 30, "1T": 1 << 40, "0.5G": 1 << 29,
+	} {
+		if got, err := ParseSize(in); err != nil || got != want {
+			t.Errorf("ParseSize(%q) = %d, %v; want %d", in, got, err, want)
+		}
+	}
+	for _, in := range []string{"", "G", "-1", "10X", "1.2.3M"} {
+		if _, err := ParseSize(in); err == nil {
+			t.Errorf("ParseSize(%q) accepted", in)
+		}
+	}
+	if s := Size(3 << 29).String(); s != "1.5G" {
+		t.Errorf("String = %s", s)
+	}
+}

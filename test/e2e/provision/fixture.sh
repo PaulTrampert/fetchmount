@@ -3,8 +3,9 @@
 # the client checks against. run.sh pipes this to the server before every
 # run, since the tests change the data.
 #
-# Work/ is where the write tests make their changes, and Shared/ where the
-# remote-change and conflict tests do (M2); both are left out of the
+# Work/ is where the write tests make their changes, Shared/ where the
+# remote-change and conflict tests do (M2), and Space/ where pinning,
+# freeing and the size limit are tested (M7a); they are left out of the
 # manifests, so the checks of the rest of the tree are unaffected.
 set -euo pipefail
 
@@ -31,7 +32,13 @@ done
 for f in changed deleted stub-gone renamed stub-changed doc plan keep; do
   printf 'original %s\n' "$f" > "Shared/$f.txt"
 done
+mkdir -p Space/Pinned/sub Space/Free/sub Space/LRU
+for f in a b sub/c; do head -c 1M /dev/urandom > "Space/Pinned/$f.bin"; done
+for f in keep open sub/deep; do head -c 1M /dev/urandom > "Space/Free/$f.bin"; done
+printf 'original change\n' > Space/Free/change.txt
+for f in $(seq -w 1 15); do head -c 2M /dev/urandom > "Space/LRU/f$f.bin"; done
 cd /home/remote
-(cd data && find . \( -path ./Work -o -path ./Shared \) -prune -o -type f -printf '%P\0' | sort -z | xargs -0 sha256sum) > manifest.sha256
-(cd data && find . -mindepth 1 \( -path ./Work -o -path ./Shared \) -prune -o -printf '%y %s %P\n' | sort -k3) > manifest.tree
+(cd data && find . \( -path ./Work -o -path ./Shared -o -path ./Space \) -prune -o -type f -printf '%P\0' | sort -z | xargs -0 sha256sum) > manifest.sha256
+(cd data && find . -mindepth 1 \( -path ./Work -o -path ./Shared -o -path ./Space \) -prune -o -printf '%y %s %P\n' | sort -k3) > manifest.tree
+(cd data/Space && find . -type f -printf '%P\0' | sort -z | xargs -0 sha256sum) > space.sha256
 SH

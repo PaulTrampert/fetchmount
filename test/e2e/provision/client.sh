@@ -23,7 +23,7 @@ sed 's|/usr/bin/cloudfsd|/usr/local/bin/cloudfsd|' /opt/cloudfs/packaging/system
 # User services keep running without a login session.
 loginctl enable-linger vagrant
 
-sudo -u vagrant bash -euo pipefail <<SH
+sudo -u vagrant bash -euo pipefail <<'SH'
 mkdir -p ~/.ssh ~/.config/rclone ~/.local/share/applications
 [ -f ~/.ssh/e2e_key ] || ssh-keygen -q -t ed25519 -N '' -f ~/.ssh/e2e_key
 # The remotes under test (srv, dav) are set up by scenario.sh with

@@ -29,6 +29,23 @@ class StateTest(unittest.TestCase):
         for p, want in cases:
             self.assertEqual(state.profile_status(p), want)
 
+    def test_usage(self):
+        self.assertEqual(state.size_text(0), "0 bytes")
+        self.assertEqual(state.size_text(1), "1 byte")
+        self.assertEqual(state.size_text(3 << 29), "1.5 GiB")
+        self.assertEqual(state.size_text(10 << 20), "10 MiB")
+        self.assertEqual(state.size_text(300 << 20), "300 MiB")
+        self.assertEqual(state.usage_text(5 << 20), "5 MiB on this device")
+        self.assertEqual(state.usage_text(5 << 20, 1 << 20, 10 << 30),
+                         "5 MiB on this device (1 MiB always kept), limit 10 GiB")
+        p = prof()
+        p.update({"local_size": 2048, "space_warning": "downloaded files exceed cache.max_size (1 KiB) by 1 KiB"})
+        f = state.Folder({"name": "work"}, p)
+        self.assertEqual(f.usage(), "2 KiB on this device")
+        self.assertEqual([x.kind for x in f.problems()], ["space"])
+        self.assertEqual(state.Folder({"name": "w", "daemon": {"local_size": 1024}}).usage(), "1 KiB on this device")
+        self.assertEqual(state.Folder({"name": "w"}).usage(), "")
+
     def test_tray_icon(self):
         self.assertEqual(state.tray_icon([]), state.ICON_OFFLINE)
         self.assertEqual(state.tray_icon([prof()]), state.ICON_IDLE)

@@ -49,6 +49,10 @@ class Profile:
     conflicts: int = 0
     errors: int = 0
     paused: bool = False
+    local_size: int = 0  # bytes of downloaded content
+    pinned_size: int = 0  # of which always kept on this device
+    max_size: int = 0  # cache.max_size, 0 if none
+    space_warning: str = ""  # why the size limits can't be kept
     conflict_list: list[Conflict] = field(default_factory=list)
     events: list[Event] = field(default_factory=list)
 
@@ -61,6 +65,10 @@ class Profile:
         self.conflicts = int(info.get("conflicts", 0))
         self.errors = int(info.get("errors", 0))
         self.paused = bool(info.get("paused", False))
+        self.local_size = int(info.get("local_size", 0))
+        self.pinned_size = int(info.get("pinned_size", 0))
+        self.max_size = int(info.get("max_size", 0))
+        self.space_warning = str(info.get("space_warning", ""))
 
     @property
     def offline(self) -> bool:
@@ -104,6 +112,31 @@ def profile_status(p: Profile) -> str:
     if p.errors:
         extra.append(plural(p.errors, "error"))
     return " · ".join([main] + extra)
+
+
+def size_text(n: int) -> str:
+    """A byte count for people, in binary units as the daemon's settings
+    are ("1.5 GiB")."""
+    if n < 1024:
+        return plural(n, "byte")
+    v, units = float(n), "KMGTP"
+    i = -1
+    while v >= 1024 and i < len(units) - 1:
+        v /= 1024
+        i += 1
+    num = f"{v:.1f}".removesuffix(".0") if v < 100 else f"{v:.0f}"
+    return f"{num} {units[i]}iB"
+
+
+def usage_text(local_size: int, pinned_size: int = 0, max_size: int = 0) -> str:
+    """How much space a folder's downloaded files take, e.g. "1.2 GiB on
+    this device (300 MiB always kept), limit 10 GiB"."""
+    out = f"{size_text(local_size)} on this device"
+    if pinned_size:
+        out += f" ({size_text(pinned_size)} always kept)"
+    if max_size:
+        out += f", limit {size_text(max_size)}"
+    return out
 
 
 def tray_icon(profiles: list[Profile]) -> str:
@@ -262,6 +295,16 @@ class Folder:
         """Conflicts waiting for the user to choose a version."""
         return self.live.conflicts if self.live is not None else 0
 
+    def usage(self) -> str:
+        """The local space the folder takes ("" while it isn't running)."""
+        if self.live is not None:
+            return usage_text(self.live.local_size, self.live.pinned_size, self.live.max_size)
+        info = self.row.get("daemon")
+        if info:
+            return usage_text(int(info.get("local_size", 0)), int(info.get("pinned_size", 0)),
+                              int(info.get("max_size", 0)))
+        return ""
+
     def status(self) -> str:
         """A one-line summary of where the profile stands."""
         if self.live is not None:
@@ -305,6 +348,10 @@ class Folder:
             if live.errors:
                 out.append(Problem("errors", "warning",
                                    f"{plural(live.errors, 'file')} failed to sync.", ["activity"]))
+            if live.space_warning:
+                # Nothing to press: it clears once there is room (or the
+                # limit is raised in the settings).
+                out.append(Problem("space", "info", "Over the space limit: " + live.space_warning + ".", []))
         return out
 
 

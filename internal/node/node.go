@@ -33,7 +33,7 @@ const metaJournal = "journal"
 
 // journal is a backing operation whose DB side is already committed.
 type journal struct {
-	Op   string `json:"op"` // "rename" | "unlink" | "rmdir"
+	Op   string `json:"op"` // "rename" | "unlink" | "rmdir" | "stub"
 	From string `json:"from"`
 	To   string `json:"to,omitempty"`
 }
@@ -65,6 +65,10 @@ type Manager struct {
 	// Traits, if set, tells how the remote differs from a POSIX file
 	// system (see remote.Traits). It must not block.
 	Traits func() remote.Traits
+	// OnSpace, if set, is called when downloaded content may have grown
+	// or pinned files may need downloading (the space keeper). It must
+	// not block or call back into the manager.
+	OnSpace func()
 
 	mu sync.Mutex
 	// gen is the outbox generation (see Gen).
@@ -75,12 +79,22 @@ type Manager struct {
 	// queued is when an upload was last queued, per node (for MaxDirtyAge).
 	queued map[int64]time.Time
 	wo     WriteOptions
+
+	// amu guards opens and touched, which the FUSE frontend updates on
+	// every open and close (without waiting for mu).
+	amu sync.Mutex
+	// opens counts open handles of any mode, per node.
+	opens map[int64]int
+	// touched is when files were last opened or closed, not yet written
+	// to the DB (see FlushAccessTimes).
+	touched map[int64]time.Time
 }
 
 // New returns a manager.
 func New(db *store.DB, back *backing.Dir, log *slog.Logger) *Manager {
 	host, _ := os.Hostname()
 	return &Manager{db: db, back: back, log: log, writers: map[int64]int{}, queued: map[int64]time.Time{},
+		opens: map[int64]int{}, touched: map[int64]time.Time{},
 		wo: WriteOptions{Debounce: 3 * time.Second, MaxDirtyAge: time.Minute}, Host: host}
 }
 
@@ -142,6 +156,9 @@ func (m *Manager) do(j journal) error {
 		err = m.back.Unlink(j.From)
 	case "rmdir":
 		err = m.back.Rmdir(j.From)
+	case "stub":
+		// Freed content (space.go): a stub in its place.
+		err = m.back.ReplaceWithStub(j.From)
 	default:
 		return fmt.Errorf("node: unknown journal op %q", j.Op)
 	}
@@ -206,6 +223,7 @@ func (m *Manager) Materialize(ctx context.Context, dir int64) error {
 	_, err := m.reconcileDir(ctx, dir, false)
 	if err == nil {
 		m.notify()
+		m.spaceChanged() // new stubs may be pinned
 	}
 	return err
 }
@@ -434,6 +452,10 @@ func (m *Manager) CommitHydration(ctx context.Context, id int64, f *os.File, tmp
 		if err := tx.MarkHydrated(id, v, sig); err != nil {
 			return journal{}, err
 		}
+		// Just downloaded counts as just used, for the size limit.
+		if err := tx.Touch(id, time.Now()); err != nil {
+			return journal{}, err
+		}
 		keep = true
 		return journal{Op: "rename", From: tmp, To: rel}, nil
 	})
@@ -441,6 +463,7 @@ func (m *Manager) CommitHydration(ctx context.Context, id int64, f *os.File, tmp
 		m.back.Discard(f, tmp)
 	} else if err == nil {
 		m.changed(Change{ID: id, Path: rel})
+		m.spaceChanged()
 	}
 	return err
 }
@@ -489,6 +512,7 @@ func (m *Manager) CommitRefresh(ctx context.Context, id int64, f *os.File, tmp s
 	if err == nil {
 		m.log.Info("updated from the remote", "path", rel)
 		m.changed(Change{ID: id, Path: rel, Content: true})
+		m.spaceChanged()
 	}
 	return err
 }

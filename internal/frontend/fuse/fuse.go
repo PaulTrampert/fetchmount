@@ -39,6 +39,11 @@ import (
 // StatusXattr exposes a node's sync state (PLAN.md §10.1).
 const StatusXattr = "user.cloudfs.status"
 
+// PinnedXattr says whether a node is always kept on this device: "1" if
+// it is pinned, explicitly or through a folder above it, else "0"
+// (PLAN.md §8.8). File managers check their menu item with it.
+const PinnedXattr = "user.cloudfs.pinned"
+
 // ConnectivityXattr, on the mount root only, exposes the connectivity
 // monitor's state: online, degraded or offline.
 const ConnectivityXattr = "user.cloudfs.connectivity"
@@ -47,6 +52,7 @@ const ConnectivityXattr = "user.cloudfs.connectivity"
 const (
 	StatusCloudOnly = status.CloudOnly
 	StatusLocal     = status.Local
+	StatusPinned    = status.Pinned
 	StatusPending   = status.Pending
 	StatusLocalOnly = status.LocalOnly
 	StatusConflict  = status.Conflict
@@ -492,6 +498,9 @@ type handle struct {
 	// (GIO's content type sniffing, indexers, backup tools) open them so;
 	// opening a document doesn't. A probe never downloads a stub.
 	probe bool
+	// counted: the node manager counts this handle as open (Opened), so
+	// the file isn't freed while it is.
+	counted bool
 }
 
 // Open implements fs.NodeOpener. It never touches the network: a stub is
@@ -503,14 +512,23 @@ func (n *node) Open(ctx context.Context, flags uint32) (fs.FileHandle, uint32, s
 		append:   flags&syscall.O_APPEND != 0,
 	}
 	h.probe = !h.writable && flags&syscall.O_NOATIME != 0
+	nodes := n.fsys.opts.Nodes
+	if !h.probe {
+		// Probes aren't use: an indexer reading a file shouldn't keep it
+		// downloaded.
+		nodes.Opened(n.id)
+		h.counted = true
+	}
 	if !h.writable {
 		// Nothing changes content under a reader except writes through
 		// this mount, which keep the kernel's page cache up to date.
 		return h, fuse.FOPEN_KEEP_CACHE, 0
 	}
-	nodes := n.fsys.opts.Nodes
 	if flags&syscall.O_TRUNC != 0 {
 		if err := nodes.Truncate(ctx, n.id, 0); err != nil {
+			if h.counted {
+				nodes.Closed(n.id)
+			}
 			return nil, 0, errno(err)
 		}
 		h.wrote = true
@@ -703,6 +721,10 @@ func (n *node) Release(ctx context.Context, fh fs.FileHandle) syscall.Errno {
 			n.fsys.opts.Log.Error("queueing upload", "node", n.id, "err", err)
 		}
 	}
+	if h.counted {
+		n.fsys.opts.Nodes.Closed(n.id)
+		h.counted = false
+	}
 	return 0
 }
 
@@ -798,7 +820,8 @@ func (n *node) Create(ctx context.Context, name string, flags uint32, mode uint3
 	if err != nil {
 		return nil, nil, 0, errno(err)
 	}
-	h := &handle{f: f, writable: true, append: flags&syscall.O_APPEND != 0}
+	h := &handle{f: f, writable: true, append: flags&syscall.O_APPEND != 0, counted: true}
+	n.fsys.opts.Nodes.Opened(c.ID)
 	return n.newChild(ctx, c, out), h, 0, 0
 }
 
@@ -871,6 +894,15 @@ func (n *node) Getxattr(ctx context.Context, attr string, dest []byte) (uint32, 
 			return 0, e
 		}
 		v = n.fsys.status(ctx, sn)
+	case attr == PinnedXattr:
+		p, err := n.fsys.opts.DB.Pinned(ctx, n.id)
+		if err != nil {
+			return 0, errno(err)
+		}
+		v = "0"
+		if p {
+			v = "1"
+		}
 	case attr == ConnectivityXattr && n.id == store.RootID && n.fsys.opts.Conn != nil:
 		v = n.fsys.opts.Conn.State().String()
 	default:
@@ -891,7 +923,7 @@ func xattrValue(v string, dest []byte) (uint32, syscall.Errno) {
 
 // Listxattr implements fs.NodeListxattrer.
 func (n *node) Listxattr(ctx context.Context, dest []byte) (uint32, syscall.Errno) {
-	v := StatusXattr + "\x00"
+	v := StatusXattr + "\x00" + PinnedXattr + "\x00"
 	if n.id == store.RootID && n.fsys.opts.Conn != nil {
 		v += ConnectivityXattr + "\x00"
 	}
