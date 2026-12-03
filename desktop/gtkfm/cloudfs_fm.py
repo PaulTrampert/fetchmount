@@ -11,7 +11,7 @@ InfoProvider and MenuProvider and passes everything here.
   profile's daemon at once, repaints the files the file manager has asked
   about (invalidate_extension_info).
 - Context menu: only actions the daemon implements (Download Now, and on a
-  file in conflict the conflict's choices); pin and free come with M4.
+  file in conflict the conflict's choices); pin and free come with M7.
 
 Entries that come or go on the remote need nothing here: the daemon makes
 the kernel raise inotify events for them, which the file manager watches.

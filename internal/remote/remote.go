@@ -159,7 +159,7 @@ func (r *Rclone) entry(ctx context.Context, e fs.DirEntry) store.Entry {
 			}
 		}
 	}
-	if se.Size < 0 { // unknown size (e.g. Google Docs); M4 handles these properly
+	if se.Size < 0 { // unknown size (e.g. Google Docs); M7 handles these properly
 		se.Size = 0
 	}
 	return se

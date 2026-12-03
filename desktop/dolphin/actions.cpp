@@ -2,7 +2,7 @@
 //
 // Only actions the daemon implements are offered: Download now (Hydrate)
 // and, on a file in conflict, the conflict's choices (Resolve). Pin and
-// Free up space come with M4.
+// Free up space come with M7.
 #include "cloudfs.h"
 
 #include <KAbstractFileItemActionPlugin>

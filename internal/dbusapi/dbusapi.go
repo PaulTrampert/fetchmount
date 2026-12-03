@@ -23,7 +23,7 @@
 //	signal ActivityChanged()         batched like StatusChanged
 //
 // Paths are absolute paths inside the mount, or relative to it.
-// Methods for pinning and freeing space come with M4.
+// Methods for pinning and freeing space come with M7.
 package dbusapi
 
 import (
