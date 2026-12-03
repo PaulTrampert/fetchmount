@@ -225,3 +225,17 @@ func TestMinFree(t *testing.T) {
 		t.Errorf("warning %q", k.Warning())
 	}
 }
+
+func TestWarningText(t *testing.T) {
+	for b, want := range map[int64]string{512: "512 B", 500 << 10: "500 KiB", 3 << 29: "1.5 GiB", 289*1024 + 300: "289 KiB"} {
+		if got := human(b); got != want {
+			t.Errorf("human(%d) = %q, want %q", b, got, want)
+		}
+	}
+	for d, want := range map[time.Duration]string{10 * time.Minute: "10 minutes", 5 * time.Second: "5 seconds",
+		time.Hour: "1 hour", 1500 * time.Millisecond: "1.5s"} {
+		if got := span(d); got != want {
+			t.Errorf("span(%v) = %q, want %q", d, got, want)
+		}
+	}
+}

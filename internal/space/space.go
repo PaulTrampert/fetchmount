@@ -16,6 +16,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -73,7 +74,7 @@ type Keeper struct {
 
 	mu       sync.Mutex
 	warning  string
-	cause    string // what the warning is about, without its amounts
+	cause    string              // what the warning is about, without its amounts
 	retryAt  map[int64]time.Time // pinned downloads that failed: not before
 	retryGap map[int64]time.Duration
 	// sizeMu serialises freeing (the size loop, and making room for a
@@ -192,7 +193,7 @@ func (k *Keeper) Enforce(ctx context.Context) (bool, error) {
 		return true, nil
 	}
 	k.setWarning(why, fmt.Sprintf("%s by %s; the rest is pinned, changed, open or used in the last %s",
-		why, human(over-freed), k.o.KeepRecent))
+		why, human(over-freed), span(k.o.KeepRecent)))
 	return false, nil
 }
 
@@ -381,8 +382,8 @@ func (k *Keeper) room(ctx context.Context, need int64) (bool, error) {
 		return false, err
 	}
 	if freed < over {
-		k.setWarning("pinned", "not enough free disk space to download the remaining pinned files (cache.min_free is " +
-			human(k.o.MinFree) + ")")
+		k.setWarning("pinned", "not enough free disk space to download the remaining pinned files (cache.min_free is "+
+			human(k.o.MinFree)+")")
 		return false, nil
 	}
 	return true, nil
@@ -417,5 +418,30 @@ func human(b int64) string {
 		v /= unit
 		i++
 	}
-	return fmt.Sprintf("%.1f %ciB", v, "KMGTP"[i])
+	n := strings.TrimSuffix(fmt.Sprintf("%.1f", v), ".0")
+	if v >= 100 {
+		n = fmt.Sprintf("%.0f", v)
+	}
+	return fmt.Sprintf("%s %ciB", n, "KMGTP"[i])
+}
+
+// span says how long d is for people ("10 minutes", "5 seconds"), as the
+// warning is shown in the app window.
+func span(d time.Duration) string {
+	switch {
+	case d >= time.Hour && d%time.Hour == 0:
+		return plural(int(d/time.Hour), "hour")
+	case d >= time.Minute && d%time.Minute == 0:
+		return plural(int(d/time.Minute), "minute")
+	case d%time.Second == 0:
+		return plural(int(d/time.Second), "second")
+	}
+	return d.String()
+}
+
+func plural(n int, what string) string {
+	if n == 1 {
+		return "1 " + what
+	}
+	return fmt.Sprintf("%d %ss", n, what)
 }
