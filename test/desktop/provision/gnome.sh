@@ -1,5 +1,8 @@
 #!/bin/bash
 set -euxo pipefail
+# Vagrant passes on the vagrant user's session variables; as root, dconf and
+# GLib would then create root-owned files in /run/user/1000.
+unset XDG_RUNTIME_DIR DBUS_SESSION_BUS_ADDRESS
 
 dnf -y install @workstation-product-environment nautilus-python \
   gnome-shell-extension-appindicator python3-pyside6 gnome-extensions-app
@@ -37,6 +40,12 @@ download-updates=false
 download-updates-notify=false
 INI
 dconf update
+
+# A software cursor: VirtualBox screenshots (shot.sh, record.sh) don't
+# capture the hardware one. gnome-shell runs under the systemd user
+# manager, which reads environment.d (not /etc/environment).
+mkdir -p /etc/environment.d
+echo MUTTER_DEBUG_DISABLE_HW_CURSORS=1 > /etc/environment.d/90-cloudfs-test.conf
 
 systemctl enable gdm
 systemctl isolate graphical.target || true

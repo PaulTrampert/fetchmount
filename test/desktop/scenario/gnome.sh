@@ -1,0 +1,168 @@
+#!/bin/bash
+# M3b on GNOME (PLAN.md §14, exit criteria: badges update live in GNOME
+# Files; the tray works on GNOME with the AppIndicator extension). Run as
+# vagrant in the fedora-gnome VM:
+#   vagrant ssh fedora-gnome -c /vagrant/scenario/gnome.sh
+# Exits non-zero if any check fails. Screenshots are taken from the host
+# (shot.sh); this script only drives and checks.
+set -uo pipefail
+S=/vagrant/scenario
+A="insession python3 $S/atspi.py"
+T="insession python3 $S/traymenu.py"
+N=org.gnome.Nautilus
+export XDG_RUNTIME_DIR=/run/user/1000 YDOTOOL_SOCKET=/run/ydotoold.sock
+C=~/Cloud
+log=~/logs/nautilus-ext.log
+failed=0
+
+pass() { echo "PASS  $1"; }
+fail() { echo "FAIL  $1"; failed=1; }
+# eventually <seconds> <description> <command…>: re-runs the command (so
+# nothing in it is evaluated only once) until it succeeds.
+eventually() {
+  local secs=$1 what=$2; shift 2
+  local end=$((SECONDS + secs))
+  while ((SECONDS < end)); do
+    if "$@" > /dev/null 2>&1; then pass "$what"; return 0; fi
+    sleep 0.3
+  done
+  fail "$what"; return 1
+}
+status_is() { [ "$(getfattr --only-values -n user.cloudfs.status "$1" 2> /dev/null)" = "$2" ]; }
+info_is() { cloudfs info | grep -q "^$1: *$2\$"; }
+icon_is() { $T info | grep -q "^icon: cloudfs-tray-$1\$"; }
+logged() { grep -q -- "$1" "$log"; }
+menu_has() { $T labels | sed 's/^ *//' | grep -qx -- "$1"; }
+shown() { $A has $N "table cell" "$1"; }
+key() { ydotool key "$@" > /dev/null; }
+escape() { key 1:1 1:0; }
+daemon_logged() { journalctl --user -u cloudfsd@work --no-pager -o cat --since "$start" | grep -q -- "$1"; }
+# go <folder>: show a folder in Nautilus (Ctrl+L, the location bar).
+go() { key 29:1 38:1 38:0 29:0; sleep 0.4; ydotool type "$1" > /dev/null; key 28:1 28:0; }
+# menu <item>: select an item and open its context menu (Shift+F10); prints
+# the actions the extension offered (from its log: Nautilus doesn't name
+# popover menu items on the accessibility bus).
+menu() {
+  local before
+  before=$(wc -l < "$log")
+  $A select $N "table cell" "$1" || return 1
+  sleep 0.3
+  key 42:1 68:1 68:0 42:0
+  for _ in $(seq 20); do
+    tail -n +"$((before + 1))" "$log" | grep -m1 ' actions ' && return 0
+    sleep 0.2
+  done
+  return 1
+}
+
+echo "== setup"
+escape   # the overview GNOME opens at login
+insession gnome-extensions enable appindicatorsupport@rgcjonas.gmail.com
+$S/reset.sh || { echo "reset failed"; exit 1; }
+start=$(date '+%Y-%m-%d %H:%M:%S')
+$S/apps.sh $C/Photos > /dev/null
+eventually 15 "tray item registered (AppIndicator extension)" $T info
+eventually 15 "GNOME Files on the accessibility bus" shown photo-1.jpg
+gsettings get org.freedesktop.Tracker3.Miner.Files ignored-directories | grep -q "'$C'" &&
+  pass "the mount is excluded from LocalSearch" || fail "the mount is excluded from LocalSearch"
+
+echo "== badges"
+eventually 10 "cloud-only badges on every photo" bash -c "[ \$(grep -c 'overlay .*/photo-.* emblem-cloudfs-cloud-only' $log) -ge 6 ]"
+sleep 3   # give the thumbnailer its chance
+eventually 5 "thumbnailer refused (no_hydrate)" daemon_logged 'no_hydrate.*thumbnailer'
+for i in 1 2 3 4 5 6; do status_is $C/Photos/photo-$i.jpg cloud-only || fail "photo-$i.jpg was downloaded by browsing"; done
+pass "browsing Photos downloads nothing"
+go $C/Documents
+eventually 10 "GNOME Files in Documents" shown archive.bin
+sleep 3
+# archive.bin's name doesn't settle its type: GIO sniffs its content, as a
+# probe (O_NOATIME), which never downloads.
+eventually 5 "content sniffing refused (O_NOATIME)" daemon_logged "probes (opened with O_NOATIME"
+for f in archive.bin budget.csv notes.txt report.md; do status_is $C/Documents/$f cloud-only || fail "$f was downloaded by browsing"; done
+pass "browsing Documents downloads nothing"
+go $C/Photos
+eventually 10 "back in Photos" shown photo-1.jpg
+
+echo "== live badges"
+cat $C/Photos/photo-1.jpg > /dev/null
+eventually 5 "download repaints the badge as local" logged 'repaint .*/photo-1.jpg emblem-cloudfs-local'
+cat $C/Photos/photo-2.jpg > /dev/null
+echo "edit" >> $C/Photos/photo-2.jpg
+eventually 5 "local edit repaints as pending-upload" logged 'repaint .*/photo-2.jpg emblem-cloudfs-pending-upload'
+eventually 10 "upload repaints back to local" bash -c "grep 'repaint .*/photo-2.jpg' $log | tail -1 | grep -q emblem-cloudfs-local"
+
+echo "== remote changes reach GNOME Files (inotify events from the mount)"
+sudo -u remote cp /home/remote/data/Photos/photo-6.jpg /home/remote/data/Photos/photo-7.jpg
+cloudfs refresh > /dev/null
+eventually 15 "a remote addition appears" shown photo-7.jpg
+eventually 5 "with a cloud-only badge" logged 'overlay .*/photo-7.jpg emblem-cloudfs-cloud-only'
+sudo -u remote rm /home/remote/data/Photos/photo-7.jpg
+cloudfs refresh > /dev/null
+eventually 15 "a remote deletion disappears" bash -c "! $A has $N 'table cell' photo-7.jpg"
+
+echo "== context menu"
+menu photo-4.jpg > /tmp/menu.txt 2>&1
+grep -q "'Download Now'" /tmp/menu.txt && pass "Download Now offered on a cloud-only file" || fail "Download Now offered on a cloud-only file: $(cat /tmp/menu.txt)"
+status_is $C/Photos/photo-4.jpg cloud-only && pass "opening the menu downloads nothing" || fail "opening the menu downloads nothing"
+# Up wraps to the last entry, Properties; our action sits just above it.
+key 103:1 103:0; sleep 0.2; key 103:1 103:0; sleep 0.2; key 28:1 28:0
+eventually 10 "Download Now downloads it" status_is $C/Photos/photo-4.jpg local
+menu photo-1.jpg > /tmp/menu.txt 2>&1; escape
+grep -q '\] \[\]$' /tmp/menu.txt && pass "nothing offered on a local file" || fail "nothing offered on a local file: $(cat /tmp/menu.txt)"
+
+echo "== tray: pause"
+eventually 5 "tray idle" icon_is idle
+$T click "Pause Syncing"
+eventually 5 "Pause Syncing pauses the daemon" info_is paused true
+eventually 5 "tray shows paused" icon_is paused
+eventually 5 "menu offers Resume Syncing" menu_has "Resume Syncing"
+menu_has "Sync Now" && fail "Sync Now hidden while paused" || pass "Sync Now hidden while paused"
+echo "paused edit" >> $C/Photos/photo-1.jpg
+sleep 3
+info_is "pending ops" 1 && pass "nothing uploads while paused" || fail "nothing uploads while paused: $(cloudfs info | grep pending)"
+$T click "Resume Syncing"
+eventually 5 "Resume Syncing resumes" info_is paused false
+eventually 10 "the paused edit uploads" info_is "pending ops" 0
+eventually 5 "tray idle again" icon_is idle
+
+echo "== tray: offline"
+sudo $S/offline.sh
+cloudfs refresh > /dev/null 2>&1
+eventually 20 "tray shows offline" icon_is offline
+menu_has "Sync Now" && fail "Sync Now hidden while offline" || pass "Sync Now hidden while offline"
+
+echo "== conflict"
+go $C/Shared
+eventually 10 "GNOME Files in Shared" logged 'overlay .*/Shared/plan.txt'
+cat $C/Shared/plan.txt > /dev/null 2>&1 || true   # offline: fails, fine
+sudo $S/online.sh; cloudfs refresh > /dev/null 2>&1
+eventually 20 "back online" icon_is idle
+cat $C/Shared/plan.txt > /dev/null
+sudo $S/offline.sh; cloudfs refresh > /dev/null 2>&1
+eventually 20 "offline for the conflict" info_is connectivity offline
+echo "my change" >> $C/Shared/plan.txt
+sudo -u remote sh -c 'echo "their change" >> /home/remote/data/Shared/plan.txt'
+sudo $S/online.sh; cloudfs refresh > /dev/null 2>&1
+eventually 30 "the daemon finds the conflict" info_is conflicts 1
+eventually 10 "tray asks for attention" icon_is attention
+eventually 10 "menu offers Resolve Conflicts (1)…" menu_has "Resolve Conflicts (1)…"
+eventually 10 "GNOME Files badges it as a conflict" logged 'repaint .*/Shared/plan.txt emblem-cloudfs-conflict'
+eventually 15 "the conflict copy appears in GNOME Files" $A has $N "table cell" "plan (conflict…*"
+menu plan.txt > /tmp/menu.txt 2>&1; escape
+grep -q "'Resolve Conflict > Keep Both'" /tmp/menu.txt && pass "the menu offers the conflict's choices" || fail "the menu offers the conflict's choices: $(cat /tmp/menu.txt)"
+$T click "Resolve Conflicts (1)…"
+eventually 10 "the conflict window opens" $A has cloudfs-tray button "Keep Both"
+eventually 5 "it names the file relative to the folder" $A has cloudfs-tray label "Shared/plan.txt · work…*"
+$A do cloudfs-tray button "Keep Both"
+eventually 15 "Keep Both resolves it" info_is conflicts 0
+eventually 10 "tray idle after resolving" icon_is idle
+copy=$(ls $C/Shared/plan\ \(conflict*.txt 2> /dev/null | head -1)
+if grep -q "their change" $C/Shared/plan.txt && [ -n "$copy" ] && grep -q "my change" "$copy"; then
+  pass "both versions kept"
+else
+  fail "both versions kept: $(ls $C/Shared)"
+fi
+
+echo
+if ((failed)); then echo "SCENARIO FAILED"; exit 1; fi
+echo "SCENARIO PASSED"

@@ -124,7 +124,7 @@ func (m *Manager) BothChanged(ctx context.Context, op *store.Op, rv store.Versio
 	}
 	delete(m.queued, id)
 	m.changed(Change{ID: id, Path: c.Path, Content: true})
-	m.changed(Change{ID: c.CopyID, Path: c.CopyPath, Parent: parent, Name: copyName})
+	m.changed(Change{ID: c.CopyID, Path: c.CopyPath, Parent: parent, Name: copyName, Added: true})
 	m.reportConflict(&c)
 	if m.OnStale != nil {
 		m.OnStale(id)
@@ -276,7 +276,7 @@ func (m *Manager) keepCopy(ctx context.Context, c *store.Conflict) error {
 		return ErrBusy
 	}
 	var dst, src *store.Node
-	var to string
+	var from, to string
 	err := m.apply(ctx, func(tx *store.Tx) (journal, error) {
 		var err error
 		src, err = tx.Get(c.CopyID)
@@ -291,8 +291,7 @@ func (m *Manager) keepCopy(ctx context.Context, c *store.Conflict) error {
 		} else if err != nil {
 			return journal{}, err
 		}
-		from, err := tx.LocalPath(src.ID)
-		if err != nil {
+		if from, err = tx.LocalPath(src.ID); err != nil {
 			return journal{}, err
 		}
 		if to, err = tx.LocalPath(dst.ID); err != nil {
@@ -340,7 +339,8 @@ func (m *Manager) keepCopy(ctx context.Context, c *store.Conflict) error {
 		return err
 	}
 	m.changed(Change{ID: dst.ID, Path: to, Gone: true, Parent: dst.ParentID, Name: dst.Name})
-	m.changed(Change{ID: src.ID, Path: to, Parent: src.ParentID, Name: src.Name})
+	m.changed(Change{ID: src.ID, Path: from, Gone: true, Parent: src.ParentID, Name: src.Name})
+	m.changed(Change{ID: src.ID, Path: to, Added: true, Parent: dst.ParentID, Name: dst.Name})
 	m.notify()
 	return nil
 }

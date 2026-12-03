@@ -82,6 +82,10 @@ class ConflictWindow(QWidget):
         outer.addWidget(self.summary)
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
+        # Rows scroll vertically only: the window grows to fit their
+        # buttons, which are wider with some styles and fonts (GNOME).
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.scroll = scroll
         self.body = QWidget()
         self.rows = QVBoxLayout(self.body)
         self.rows.addStretch(1)
@@ -115,5 +119,9 @@ class ConflictWindow(QWidget):
                 w.deleteLater()
         for p, c in items:
             self.rows.insertWidget(self.rows.count() - 1, ConflictRow(self.daemons, p, c))
+        self.body.adjustSize()
+        need = self.body.minimumSizeHint().width() + self.scroll.verticalScrollBar().sizeHint().width() + \
+            2 * self.scroll.frameWidth() + self.layout().contentsMargins().left() + self.layout().contentsMargins().right()
+        self.setMinimumWidth(need)
         self.summary.setText(state.plural(len(items), "unresolved conflict") if items else
                              "No conflicts. Everything that changed in two places has been sorted out.")

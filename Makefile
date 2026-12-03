@@ -7,7 +7,7 @@ PREFIX ?= /usr/local
 SYSCONFDIR ?= /etc
 DESTDIR ?=
 
-.PHONY: build test test-fuse test-tray e2e-tools vet e2e clean install install-dolphin
+.PHONY: build test test-fuse test-tray test-fm e2e-tools vet e2e clean install install-dolphin
 
 build:
 	$(GO) build -trimpath -o $(BIN)/ ./cmd/...
@@ -34,6 +34,11 @@ e2e-tools:
 test-tray: e2e-tools
 	desktop/tray/run_tests.sh
 
+# The file manager extensions' core (Nautilus, Nemo, Caja), against the
+# stand-in daemon on a private session bus (needs PyGObject).
+test-fm: e2e-tools
+	desktop/gtkfm/run_tests.sh
+
 # End-to-end test in VMs (test/e2e/README.md).
 e2e: build test-fuse e2e-tools
 	test/e2e/run.sh
@@ -41,8 +46,8 @@ e2e: build test-fuse e2e-tools
 clean:
 	rm -rf $(BIN) desktop/dolphin/build
 
-# Installs what `make build` built, the systemd user unit, icons and the
-# tray (PLAN.md §12). The Dolphin plugins have their own target. Packagers:
+# Installs what `make build` built, the systemd user unit, icons, the
+# tray and the GTK file manager extensions (PLAN.md §12). The Dolphin plugins have their own target. Packagers:
 #   make build && make install PREFIX=/usr DESTDIR=$$pkgdir
 install:
 	install -Dm755 $(BIN)/cloudfsd $(DESTDIR)$(PREFIX)/bin/cloudfsd
@@ -60,6 +65,12 @@ install:
 	chmod 755 $(DESTDIR)$(PREFIX)/bin/cloudfs-tray
 	install -Dm644 desktop/tray/org.cloudfs.Tray.desktop $(DESTDIR)$(PREFIX)/share/applications/org.cloudfs.Tray.desktop
 	install -Dm644 desktop/tray/org.cloudfs.Tray.desktop $(DESTDIR)$(SYSCONFDIR)/xdg/autostart/org.cloudfs.Tray.desktop
+	install -Dm644 -t $(DESTDIR)$(PREFIX)/share/cloudfs/fm desktop/gtkfm/cloudfs_fm.py
+	for fm in nautilus nemo caja; do \
+		install -dm755 $(DESTDIR)$(PREFIX)/share/$$fm-python/extensions; \
+		sed 's|/usr/share/cloudfs/fm|$(PREFIX)/share/cloudfs/fm|' desktop/gtkfm/$$fm/cloudfs.py \
+			> $(DESTDIR)$(PREFIX)/share/$$fm-python/extensions/cloudfs.py; \
+	done
 	if [ -z "$(DESTDIR)" ]; then gtk-update-icon-cache -q -t $(PREFIX)/share/icons/hicolor 2>/dev/null || true; fi
 
 # The Dolphin plugins (KF6; needs extra-cmake-modules and the KIO headers).

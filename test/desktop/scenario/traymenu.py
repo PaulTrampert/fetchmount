@@ -29,11 +29,16 @@ def our_item():
                   dbus_interface=dbus.PROPERTIES_IFACE)
     for it in items:
         it = str(it)
-        name, _, path = it.partition("/")
-        path = "/" + path if path else "/StatusNotifierItem"
+        # Plasma lists "<name>/<path>"; GNOME's AppIndicator extension
+        # "<name>@/<path>".
+        if "@/" in it:
+            name, _, path = it.partition("@")
+        else:
+            name, _, path = it.partition("/")
+            path = "/" + path if path else "/StatusNotifierItem"
         try:
             props = bus.get_object(name, path).GetAll(SNI, dbus_interface=dbus.PROPERTIES_IFACE)
-        except dbus.DBusException:
+        except (dbus.DBusException, ValueError):
             continue
         pid = bus.get_object("org.freedesktop.DBus", "/org/freedesktop/DBus").GetConnectionUnixProcessID(
             name, dbus_interface="org.freedesktop.DBus")

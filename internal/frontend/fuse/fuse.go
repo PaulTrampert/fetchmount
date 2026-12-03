@@ -16,9 +16,14 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"path/filepath"
+	"runtime"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
+
+	"golang.org/x/sys/unix"
 
 	"github.com/hanwen/go-fuse/v2/fs"
 	"github.com/hanwen/go-fuse/v2/fuse"
@@ -103,6 +108,19 @@ type FS struct {
 
 	rmu         sync.Mutex
 	refusedSeen map[string]bool // logged no-hydrate refusals
+
+	dir string // the mount point
+	// The invalidator's OS thread, and the entries it is announcing (see
+	// announce).
+	announcer  atomic.Int32
+	gmu        sync.Mutex
+	announcing map[entry]announcement
+}
+
+// entry names a directory entry.
+type entry struct {
+	parent int64
+	name   string
 }
 
 // track remembers in as node id's live inode, and returns it.
@@ -162,7 +180,8 @@ func Mount(dir string, o Options) (*FS, error) {
 	if o.ListWait == 0 {
 		o.ListWait = 10 * time.Second
 	}
-	f := &FS{opts: o, uid: uint32(os.Getuid()), gid: uint32(os.Getgid()), inodes: map[int64]*fs.Inode{}, refusedSeen: map[string]bool{}}
+	f := &FS{opts: o, uid: uint32(os.Getuid()), gid: uint32(os.Getgid()), inodes: map[int64]*fs.Inode{}, refusedSeen: map[string]bool{},
+		dir: dir, announcing: map[entry]announcement{}}
 	root := &node{fsys: f, id: store.RootID}
 	timeout := time.Second
 	srv, err := fs.Mount(dir, root, &fs.Options{
@@ -193,9 +212,11 @@ func Mount(dir string, o Options) (*FS, error) {
 
 // Invalidate drops what the kernel caches about a node changed behind the
 // mount's back (a remote change, a conflict): its pages if its content was
-// replaced, and the directory entry if it came or went. It never blocks:
-// notifications are sent from another goroutine, since sending one from
-// inside a request for the same inode would deadlock.
+// replaced, and the directory entry if it came or went. Entries that came
+// or went are also announced to inotify watchers (file managers), which
+// see nothing otherwise. It never blocks: notifications are sent from
+// another goroutine, since sending one from inside a request for the same
+// inode would deadlock.
 func (f *FS) Invalidate(c nodemgr.Change) {
 	if !c.Content && c.Name == "" {
 		return
@@ -210,6 +231,9 @@ func (f *FS) Invalidate(c nodemgr.Change) {
 }
 
 func (f *FS) invalidator() {
+	// announce makes requests from this thread; FUSE reports the thread.
+	runtime.LockOSThread()
+	f.announcer.Store(int32(unix.Gettid()))
 	for {
 		var c nodemgr.Change
 		select {
@@ -224,12 +248,91 @@ func (f *FS) invalidator() {
 				in.NotifyContent(0, 0) // a size of 0: to the end
 			}
 		}
-		if c.Name != "" {
-			if in := f.lookupInode(c.Parent); in != nil {
-				in.NotifyEntry(c.Name)
-			}
+		if c.Name == "" {
+			continue
+		}
+		// A directory nobody has looked up has no entries cached, and no
+		// inotify watch: a watch holds its inode.
+		parent := f.lookupInode(c.Parent)
+		if parent == nil {
+			continue
+		}
+		if c.Gone || c.Added {
+			f.announce(c)
+		}
+		parent.NotifyEntry(c.Name)
+	}
+}
+
+// announcement is an entry the invalidator is announcing (see announce).
+type announcement struct {
+	gone bool
+	id   int64 // the gone node
+	dir  bool
+}
+
+// announce makes the kernel tell inotify watchers (file managers) about an
+// entry that came or went behind its back, IN_CREATE or IN_DELETE, as if
+// it had been created or deleted through the mount. FUSE has no
+// notification for that: FUSE_NOTIFY_DELETE drops the entry but raises no
+// event (Linux 6.17). So the invalidator's own thread creates or deletes
+// the entry through the mount, and its requests get answers that change
+// nothing: Lookup says a new entry isn't there yet and a gone one still
+// is, Create and Mkdir answer with the existing node, and Unlink and
+// Rmdir succeed. Requests from every other thread are served as usual.
+func (f *FS) announce(c nodemgr.Change) {
+	a := announcement{gone: c.Gone, id: c.ID, dir: c.Dir}
+	if !c.Gone {
+		n, err := f.opts.DB.Lookup(context.Background(), c.Parent, c.Name)
+		if err != nil {
+			return // gone again
+		}
+		a.dir = n.IsDir()
+	}
+	key := entry{c.Parent, c.Name}
+	f.gmu.Lock()
+	f.announcing[key] = a
+	f.gmu.Unlock()
+	defer func() {
+		f.gmu.Lock()
+		delete(f.announcing, key)
+		f.gmu.Unlock()
+	}()
+	p := filepath.Join(f.dir, c.Path)
+	var err error
+	switch {
+	case c.Gone && a.dir:
+		err = unix.Rmdir(p)
+	case c.Gone:
+		err = unix.Unlink(p)
+	case a.dir:
+		err = unix.Mkdir(p, 0o700)
+	default:
+		// Opened for writing so that closing it says the file is complete
+		// (IN_CLOSE_WRITE): GLib holds back a new file until then.
+		var fd int
+		if fd, err = unix.Open(p, unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL|unix.O_CLOEXEC, 0o600); err == nil {
+			unix.Close(fd)
 		}
 	}
+	if err != nil {
+		// EEXIST: another program looked the new entry up in between, so
+		// the kernel has it already. ENOENT: it changed again.
+		f.opts.Log.Debug("announcing an entry", "path", c.Path, "gone", c.Gone, "err", err)
+	}
+}
+
+// announced returns the announcement that request ctx is making for entry
+// (parent, name), if it is one.
+func (f *FS) announced(ctx context.Context, parent int64, name string) (announcement, bool) {
+	caller, ok := fuse.FromContext(ctx)
+	if !ok || int32(caller.Pid) != f.announcer.Load() {
+		return announcement{}, false
+	}
+	f.gmu.Lock()
+	defer f.gmu.Unlock()
+	a, ok := f.announcing[entry{parent, name}]
+	return a, ok
 }
 
 // Unmount unmounts the filesystem.
@@ -323,6 +426,12 @@ func (n *node) get(ctx context.Context) (*store.Node, syscall.Errno) {
 
 // Lookup implements fs.NodeLookuper.
 func (n *node) Lookup(ctx context.Context, name string, out *fuse.EntryOut) (*fs.Inode, syscall.Errno) {
+	if a, ok := n.fsys.announced(ctx, n.id, name); ok {
+		if !a.gone {
+			return nil, syscall.ENOENT
+		}
+		return n.goneChild(ctx, a, out), 0
+	}
 	db := n.fsys.opts.DB
 	child, err := db.Lookup(ctx, n.id, name)
 	if errors.Is(err, store.ErrNotFound) {
@@ -330,9 +439,8 @@ func (n *node) Lookup(ctx context.Context, name string, out *fuse.EntryOut) (*fs
 		if e != 0 {
 			return nil, e
 		}
-		if parent.Listed {
-			return nil, syscall.ENOENT
-		}
+		// Looked up again even if the parent is listed: its listing may
+		// have been committed since the first lookup.
 		n.fsys.waitListed(ctx, parent)
 		child, err = db.Lookup(ctx, n.id, name)
 	}
@@ -380,6 +488,10 @@ type handle struct {
 	writable bool
 	append   bool
 	wrote    bool // written since opened (or last fsync)
+	// probe: opened read-only with O_NOATIME. Programs scanning files
+	// (GIO's content type sniffing, indexers, backup tools) open them so;
+	// opening a document doesn't. A probe never downloads a stub.
+	probe bool
 }
 
 // Open implements fs.NodeOpener. It never touches the network: a stub is
@@ -390,6 +502,7 @@ func (n *node) Open(ctx context.Context, flags uint32) (fs.FileHandle, uint32, s
 		writable: flags&syscall.O_ACCMODE != syscall.O_RDONLY,
 		append:   flags&syscall.O_APPEND != 0,
 	}
+	h.probe = !h.writable && flags&syscall.O_NOATIME != 0
 	if !h.writable {
 		// Nothing changes content under a reader except writes through
 		// this mount, which keep the kernel's page cache up to date.
@@ -426,14 +539,14 @@ func (n *node) fileLocked(ctx context.Context, h *handle) (*os.File, syscall.Err
 		return nil, e
 	}
 	if before.State == store.StateStub {
-		if n.fsys.refused(ctx, n.id) {
+		if n.fsys.refused(ctx, n.id, h.probe) {
 			h.err = syscall.EIO
 			return nil, h.err
 		}
 		// Which program downloads what: the way to find unwanted downloads.
 		if caller, ok := fuse.FromContext(ctx); ok && n.fsys.opts.NoHydrate != nil {
 			p := n.fsys.opts.NoHydrate.Read(caller.Pid)
-			n.fsys.opts.Log.Info("download on first read", "node", n.id, "pid", caller.Pid, "program", p.String())
+			n.fsys.opts.Log.Info("download on first read", "node", n.id, "pid", caller.Pid, "thread", p.Comm, "main", p.Main, "program", p.String())
 		}
 	}
 	if err := n.fsys.opts.Hydrator.Ensure(ctx, n.id); err != nil {
@@ -469,16 +582,22 @@ func (n *node) fileLocked(ctx context.Context, h *handle) (*os.File, syscall.Err
 	return f, 0
 }
 
-// refused reports whether the process making request ctx may not download
-// node id. Each refused program is logged once.
-func (f *FS) refused(ctx context.Context, id int64) bool {
+// refused reports whether the request ctx may not download node id: the
+// program is on the no-hydrate list, or (probe) it opened the file as a
+// probe. Each refused program is logged once.
+func (f *FS) refused(ctx context.Context, id int64, probe bool) bool {
 	caller, ok := fuse.FromContext(ctx)
 	if !ok || f.opts.NoHydrate == nil {
-		return false
+		return probe
 	}
 	p, pat, refused := f.opts.NoHydrate.Refused(caller.Pid)
+	msg := "not downloading cloud-only files for this program (no_hydrate)"
 	if !refused {
-		return false
+		if !probe {
+			return false
+		}
+		p, pat = f.opts.NoHydrate.Read(caller.Pid), "O_NOATIME"
+		msg = "not downloading cloud-only files for this program's probes (opened with O_NOATIME: content sniffing, indexing, backups)"
 	}
 	key := pat + "\x00" + p.Argv0
 	f.rmu.Lock()
@@ -486,8 +605,7 @@ func (f *FS) refused(ctx context.Context, id int64) bool {
 	f.refusedSeen[key] = true
 	f.rmu.Unlock()
 	if first {
-		f.opts.Log.Info("not downloading cloud-only files for this program (no_hydrate)",
-			"program", p.String(), "pattern", pat, "node", id)
+		f.opts.Log.Info(msg, "program", p.String(), "pattern", pat, "node", id)
 	} else {
 		f.opts.Log.Debug("refused download", "pid", caller.Pid, "program", p.Argv0, "node", id)
 	}
@@ -640,8 +758,42 @@ func (n *node) newChild(ctx context.Context, c *store.Node, out *fuse.EntryOut) 
 	return n.fsys.track(c.ID, n.NewInode(ctx, &node{fsys: n.fsys, id: c.ID}, n.fsys.stable(c)))
 }
 
+// existing returns the node announce is creating.
+func (n *node) existing(ctx context.Context, name string, dir bool) (*store.Node, syscall.Errno) {
+	c, err := n.fsys.opts.DB.Lookup(ctx, n.id, name)
+	if err != nil {
+		return nil, errno(err)
+	}
+	if c.IsDir() != dir {
+		return nil, syscall.EEXIST // replaced in between
+	}
+	return c, 0
+}
+
+// goneChild returns an inode for the gone node announce is deleting: the
+// kernel's, if it still has one.
+func (n *node) goneChild(ctx context.Context, a announcement, out *fuse.EntryOut) *fs.Inode {
+	st := fs.StableAttr{Ino: uint64(a.id), Mode: fuse.S_IFREG}
+	out.Attr = fuse.Attr{Ino: st.Ino, Mode: fuse.S_IFREG | 0o600, Nlink: 1, Owner: fuse.Owner{Uid: n.fsys.uid, Gid: n.fsys.gid}}
+	if a.dir {
+		st.Mode = fuse.S_IFDIR
+		out.Attr.Mode, out.Attr.Nlink = fuse.S_IFDIR|0o700, 2
+	}
+	if in := n.fsys.lookupInode(a.id); in != nil {
+		return in
+	}
+	return n.NewInode(ctx, &node{fsys: n.fsys, id: a.id}, st)
+}
+
 // Create implements fs.NodeCreater.
 func (n *node) Create(ctx context.Context, name string, flags uint32, mode uint32, out *fuse.EntryOut) (*fs.Inode, fs.FileHandle, uint32, syscall.Errno) {
+	if _, ok := n.fsys.announced(ctx, n.id, name); ok {
+		c, e := n.existing(ctx, name, false)
+		if e != 0 {
+			return nil, nil, 0, e
+		}
+		return n.newChild(ctx, c, out), &handle{}, 0, 0 // opened for nothing
+	}
 	c, f, err := n.fsys.opts.Nodes.Create(ctx, n.id, name, mode&0o7777, int(flags))
 	if err != nil {
 		return nil, nil, 0, errno(err)
@@ -652,6 +804,13 @@ func (n *node) Create(ctx context.Context, name string, flags uint32, mode uint3
 
 // Mkdir implements fs.NodeMkdirer.
 func (n *node) Mkdir(ctx context.Context, name string, mode uint32, out *fuse.EntryOut) (*fs.Inode, syscall.Errno) {
+	if _, ok := n.fsys.announced(ctx, n.id, name); ok {
+		c, e := n.existing(ctx, name, true)
+		if e != 0 {
+			return nil, e
+		}
+		return n.newChild(ctx, c, out), 0
+	}
 	c, err := n.fsys.opts.Nodes.Mkdir(ctx, n.id, name, mode&0o7777)
 	if err != nil {
 		return nil, errno(err)
@@ -661,11 +820,17 @@ func (n *node) Mkdir(ctx context.Context, name string, mode uint32, out *fuse.En
 
 // Unlink implements fs.NodeUnlinker.
 func (n *node) Unlink(ctx context.Context, name string) syscall.Errno {
+	if _, ok := n.fsys.announced(ctx, n.id, name); ok {
+		return 0
+	}
 	return errno(n.fsys.opts.Nodes.Unlink(ctx, n.id, name))
 }
 
 // Rmdir implements fs.NodeRmdirer.
 func (n *node) Rmdir(ctx context.Context, name string) syscall.Errno {
+	if _, ok := n.fsys.announced(ctx, n.id, name); ok {
+		return 0
+	}
 	return errno(n.fsys.opts.Nodes.Rmdir(ctx, n.id, name))
 }
 

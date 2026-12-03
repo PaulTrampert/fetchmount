@@ -8,6 +8,9 @@
 # remote can be cut off without touching the desktop's own network:
 # /vagrant/scenario/offline.sh blocks it with nftables.
 set -euxo pipefail
+# Vagrant passes on the vagrant user's session variables; as root, dconf and
+# GLib would then create root-owned files in /run/user/1000.
+unset XDG_RUNTIME_DIR DBUS_SESSION_BUS_ADDRESS
 
 desktop=$(cat /etc/cloudfs-test-desktop 2>/dev/null || true)
 if [ -z "$desktop" ]; then
@@ -17,6 +20,11 @@ fi
 
 dnf -y -q install --setopt=install_weak_deps=False fuse3 attr make openssh-server nftables \
   python3-dbus python3-pyside6 python3-pyatspi
+if [ "$desktop" = gnome ]; then
+  # Nemo and Caja too: the extension's core is shared (PLAN.md §10.2).
+  dnf -y -q install --setopt=install_weak_deps=False nautilus-python nemo nemo-python caja python3-caja \
+    gnome-shell-extension-appindicator meld
+fi
 if [ "$desktop" = plasma ]; then
   dnf -y -q install --setopt=install_weak_deps=False extra-cmake-modules kf6-kio-devel kf6-ki18n-devel \
     kf6-kcoreaddons-devel qt6-qtbase-devel gcc-c++ cmake kompare gwenview
@@ -53,6 +61,8 @@ SH
 install -m600 -o remote -g remote /home/vagrant/.ssh/cloudfs_key.pub /home/remote/.ssh/authorized_keys
 
 /vagrant/provision/fixture.sh
+# Earlier provisioning runs may have left root-owned files there already.
+[ -d /run/user/1000 ] && chown -R vagrant:vagrant /run/user/1000/dconf 2>/dev/null || true
 
 # The profile: fast polling and short timeouts, so scenarios don't wait.
 sudo -u vagrant bash -euo pipefail <<'SH'

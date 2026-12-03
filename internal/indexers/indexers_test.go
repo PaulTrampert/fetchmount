@@ -21,8 +21,11 @@ func fake(t *testing.T, installed bool, listed string) *[]string {
 	}
 	Command = func(ctx context.Context, name string, args ...string) ([]byte, error) {
 		calls = append(calls, name+" "+strings.Join(args, " "))
-		if args[1] == "list" {
-			return []byte(listed), nil
+		if name == "gsettings" && args[0] == "get" {
+			if listed == "" {
+				return nil, errors.New("exit status 1: No such schema “org.freedesktop.Tracker3.Miner.Files”")
+			}
+			return []byte(listed + "\n"), nil
 		}
 		return nil, nil
 	}
@@ -41,7 +44,43 @@ func TestBaloo(t *testing.T) {
 
 	calls = fake(t, true, "")
 	Exclude(ctx, "/home/u/Cloud/", log)
-	if strings.Join(*calls, "|") != "balooctl6 config add excludeFolders /home/u/Cloud" {
+	if strings.Join(*calls, "|") != "balooctl6 config add excludeFolders /home/u/Cloud|gsettings get org.freedesktop.Tracker3.Miner.Files ignored-directories" {
 		t.Errorf("calls %v", *calls)
+	}
+}
+
+func TestLocalSearch(t *testing.T) {
+	ctx := context.Background()
+	const get = "gsettings get org.freedesktop.Tracker3.Miner.Files ignored-directories"
+	for _, tc := range []struct{ listed, set string }{
+		{"['po', 'CVS']", "['po', 'CVS', '/home/u/My Cloud']"},
+		{"@as []", "['/home/u/My Cloud']"},
+		{`['po', "it's"]`, `['po', 'it\'s', '/home/u/My Cloud']`},
+		{"['po', '/home/u/My Cloud']", ""}, // already there
+	} {
+		calls := fake(t, true, tc.listed)
+		excludeLocalSearch(ctx, "/home/u/My Cloud/")
+		want := []string{get}
+		if tc.set != "" {
+			want = append(want, "gsettings set org.freedesktop.Tracker3.Miner.Files ignored-directories "+tc.set)
+		}
+		if strings.Join(*calls, "|") != strings.Join(want, "|") {
+			t.Errorf("%s: calls\n%v\nwant\n%v", tc.listed, *calls, want)
+		}
+	}
+}
+
+func TestParseStrings(t *testing.T) {
+	for _, bad := range []string{"", "[", "['a'", "['a' 'b']", "[a]"} {
+		if _, err := parseStrings(bad); err == nil {
+			t.Errorf("parseStrings(%q) succeeded", bad)
+		}
+	}
+	got, err := parseStrings(`['a\\b', "c'd", 'e\'f']`)
+	if err != nil || strings.Join(got, "|") != `a\b|c'd|e'f` {
+		t.Errorf("got %q, %v", got, err)
+	}
+	if back, _ := parseStrings(formatStrings(got)); strings.Join(back, "|") != strings.Join(got, "|") {
+		t.Errorf("round trip: %q", back)
 	}
 }
