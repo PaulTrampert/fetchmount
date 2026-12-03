@@ -7,7 +7,6 @@
 package fuse
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -295,17 +294,41 @@ func TestReadHydrates(t *testing.T) {
 	if _, err := f.ReadAt(buf, 999990); err != nil || string(buf) != "0123456789" {
 		t.Errorf("ReadAt = %q, %v", buf, err)
 	}
+	// The mmap is read by another process: see TestMmapHelper.
+	cmd := exec.Command(os.Args[0], "-test.run=^TestMmapHelper$")
+	cmd.Env = append(os.Environ(), mmapHelperEnv+"="+e.p("docs/deep/er/file.bin"))
+	if out, err := cmd.Output(); err != nil || !strings.HasPrefix(string(out), "01234567890123456789") {
+		t.Errorf("mmap = %q, %v", out, err)
+	}
+	if n := e.r.Calls(remotetest.OpOpen, "docs/deep/er/file.bin"); n != 1 {
+		t.Errorf("file.bin downloaded %d times", n)
+	}
+}
+
+const mmapHelperEnv = "CLOUDFS_TEST_MMAP"
+
+// TestMmapHelper is run as a child process by TestReadHydrates: it maps the
+// file named by $CLOUDFS_TEST_MMAP and prints its first 20 bytes. A process
+// must never fault in pages of its own FUSE mount: the page fault isn't a
+// syscall, so the Go runtime can't stop the faulting thread, and if the
+// READ handler's allocation starts a GC, stop-the-world waits for the fault
+// while the fault waits for the READ (deadlock).
+func TestMmapHelper(t *testing.T) {
+	path := os.Getenv(mmapHelperEnv)
+	if path == "" {
+		t.Skip("run by TestReadHydrates")
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
 	m, err := syscall.Mmap(int(f.Fd()), 0, 1000000, syscall.PROT_READ, syscall.MAP_SHARED)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !bytes.Equal(m[:20], []byte("01234567890123456789")) {
-		t.Errorf("mmap = %q", m[:20])
-	}
+	os.Stdout.Write(m[:20])
 	syscall.Munmap(m)
-	if n := e.r.Calls(remotetest.OpOpen, "docs/deep/er/file.bin"); n != 1 {
-		t.Errorf("file.bin downloaded %d times", n)
-	}
 }
 
 // R8: with the remote unreachable, metadata and hydrated files still work
