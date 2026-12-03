@@ -79,6 +79,7 @@ new = sec.group(0).replace(line.group(0), "token = " + json.dumps(tok, separator
 open(path, "w").write(text.replace(sec.group(0), new))
 PY
 }
+has_feed() { journalctl --user -u "$UNIT" --since "$journal_since" --no-pager -o cat | grep "reading the remote's change feed" > /dev/null; }
 case_insensitive() { journalctl --user -u "$UNIT" --no-pager | grep -q 'remote traits.*case_insensitive=true'; }
 
 remove_profile() {
@@ -159,19 +160,43 @@ EOF
   took "file added on the cloud appears" 120 l_has remote-new.txt
   echo "changed in the cloud" | rclone rcat "$REMOTE/documents/readme.txt"
   took "downloaded file changed on the cloud is updated" 120 l_is documents/readme.txt "changed in the cloud"
-  rclone deletefile "$REMOTE/shared.txt"
-  if [ "$(rclone listremotes --long | awk -v r="$NAME:" '$1 == r {print $2}')" = onedrive ]; then
-    # Known limit until M7 (PLAN.md §14): OneDrive's change feed doesn't
-    # say where a deleted item was, so rclone drops the notification; the
-    # delete arrives with the next change in that folder, or the full
-    # listing.
-    if eventually 120 l_gone shared.txt; then pass "file deleted on the cloud goes"
-    else echo "KNOWN file deleted on the cloud: no notification from OneDrive (M7)"; fi
+  if has_feed; then
+    pass "reading the service's change feed"
   else
-    took "file deleted on the cloud goes" 120 l_gone shared.txt
+    echo "INFO  no change feed for this remote: path-based notifications or polling"
   fi
+  # A delete, a move and a rename made in the cloud (PLAN.md M7b: by item
+  # ID, within about a minute; the time each took is reported). With a
+  # change feed, moved files keep their downloads.
+  rclone deletefile "$REMOTE/shared.txt"
+  took "file deleted on the cloud goes" 120 l_gone shared.txt
+  check "remote-new.txt downloaded" l_is remote-new.txt "from the cloud"
   rclone moveto "$REMOTE/remote-new.txt" "$REMOTE/remote-moved.txt"
-  took "file moved on the cloud follows" 120 sh -c "test -e '$MNT/remote-moved.txt' && ! test -e '$MNT/remote-new.txt'"
+  took "file renamed on the cloud follows" 120 sh -c "test -e '$MNT/remote-moved.txt' && ! test -e '$MNT/remote-new.txt'"
+  rclone mkdir "$REMOTE/Archive"
+  rclone moveto "$REMOTE/remote-moved.txt" "$REMOTE/Archive/remote-moved.txt"
+  took "file moved on the cloud follows" 120 sh -c "test -e '$MNT/Archive/remote-moved.txt' && ! test -e '$MNT/remote-moved.txt'"
+  rclone moveto "$REMOTE/documents" "$REMOTE/Archive/docs"
+  took "folder moved and renamed on the cloud follows" 120 sh -c "test -e '$MNT/Archive/docs/readme.txt' && ! test -e '$MNT/documents'"
+  if has_feed; then
+    check "  ... the moved file is still downloaded" test "$(status_of Archive/remote-moved.txt)" = local
+    check "  ... and the file in the moved folder" test "$(status_of Archive/docs/readme.txt)" = local
+  fi
+  rclone purge "$REMOTE/Archive/docs"
+  took "folder deleted on the cloud goes" 120 l_gone Archive/docs
+
+  # Restart: with a feed, the daemon resumes from its stored position
+  # instead of listing everything; a change made while it was down arrives.
+  if has_feed; then
+    systemctl --user stop "$UNIT"
+    echo "while down" | rclone rcat "$REMOTE/while-down.txt"
+    rclone moveto "$REMOTE/Archive/remote-moved.txt" "$REMOTE/back.txt"
+    restarted=$(date '+%Y-%m-%d %H:%M:%S')
+    check "daemon restarts" systemctl --user start "$UNIT"
+    took "change made while stopped arrives" 120 sh -c "test -e '$MNT/while-down.txt' && test -e '$MNT/back.txt'"
+    check "  ... the file moved meanwhile is still downloaded" test "$(status_of back.txt)" = local
+    check "  ... without listing everything" sh -c "! journalctl --user -u '$UNIT' --since '$restarted' --no-pager -o cat | grep 'remote listed' > /dev/null"
+  fi
 
   # --- conflict: both sides change the same file while syncing is paused
   echo base > "$MNT/both.txt"

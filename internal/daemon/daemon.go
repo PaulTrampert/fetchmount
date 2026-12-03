@@ -27,6 +27,7 @@ import (
 	"github.com/PaulTrampert/cloud-fs/internal/outbox"
 	"github.com/PaulTrampert/cloud-fs/internal/pause"
 	"github.com/PaulTrampert/cloud-fs/internal/remote"
+	"github.com/PaulTrampert/cloud-fs/internal/service"
 	"github.com/PaulTrampert/cloud-fs/internal/space"
 	"github.com/PaulTrampert/cloud-fs/internal/store"
 	"github.com/PaulTrampert/cloud-fs/internal/walker"
@@ -128,6 +129,7 @@ func Run(ctx context.Context, o Options) error {
 	if r == nil {
 		lazy := remote.NewLazy(p.Remote)
 		lazy.Known, lazy.OnConnect = loadTraits(ctx, db, log)
+		lazy.Env = service.Env{Log: log}
 		r = lazy
 	}
 	nodes.Traits = r.Traits

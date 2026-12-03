@@ -48,7 +48,8 @@ type Env struct {
 }
 
 // Opener returns the extension for env.Fs, or nil (and no error) if env.Fs
-// isn't this service's backend. It checks the concrete type of env.Fs, so
+// isn't this service's backend, or is set up in a way the extension
+// doesn't support (it is then used as any other rclone backend). It checks the concrete type of env.Fs, so
 // a wrapping backend that changes names or content (crypt, chunker, …)
 // gets none, and is handled by the generic code.
 type Opener func(ctx context.Context, env Env) (Service, error)
@@ -92,7 +93,9 @@ func registrations() []Registration {
 }
 
 // Open returns the extension for env.Fs, or nil if no service claims it.
-// More than one claiming it is a programming error.
+// An extension is optional: one that fails to open is logged and left
+// out, and the remote works as any other rclone backend. Only more than
+// one claiming env.Fs (a programming error) is an error.
 func Open(ctx context.Context, env Env) (Service, error) {
 	if env.Setting == nil {
 		env.Setting = func(string) (string, bool) { return "", false }
@@ -104,7 +107,8 @@ func Open(ctx context.Context, env Env) (Service, error) {
 	for _, r := range registrations() {
 		s, err := r.Open(ctx, env)
 		if err != nil {
-			return nil, fmt.Errorf("%s: %w", r.Name, err)
+			env.Log.Warn("the service's own features are off", "service", r.Name, "err", err)
+			continue
 		}
 		if s == nil {
 			continue
@@ -205,4 +209,19 @@ type Reader interface {
 	Read(p []byte) (int, error)
 	// Seek, as io.Seeker; only io.SeekStart is used.
 	Seek(offset int64, whence int) (int64, error)
+}
+
+// ThrottledError is returned when a service asks its clients to slow down
+// (HTTP 429 or 503 with Retry-After). It isn't a connectivity problem:
+// callers wait and try again, and the remote stays online (PLAN.md M7b).
+type ThrottledError struct {
+	// RetryAfter is how long the service asked to wait (0 if it didn't say).
+	RetryAfter time.Duration
+}
+
+func (e *ThrottledError) Error() string {
+	if e.RetryAfter > 0 {
+		return fmt.Sprintf("the service is throttling requests; retry after %v", e.RetryAfter)
+	}
+	return "the service is throttling requests"
 }

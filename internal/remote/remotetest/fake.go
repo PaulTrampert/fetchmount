@@ -63,10 +63,10 @@ type Fake struct {
 	watchers []func(p string, dir bool)
 
 	// The change feed: every item's ID by path, and a log of changes.
-	ids     map[string]string
-	lastID  int
-	log     []service.Change
-	epoch   int // bumped to expire every cursor taken so far
+	ids    map[string]string
+	lastID int
+	log    []service.Change
+	epoch  int // bumped to expire every cursor taken so far
 }
 
 var (
