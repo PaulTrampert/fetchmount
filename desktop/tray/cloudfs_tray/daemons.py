@@ -27,6 +27,8 @@ class Daemons(QObject):
     """Tracks the running daemons. `changed` fires after any state change."""
 
     changed = Signal()
+    # A daemon started or stopped (its bus name came or went).
+    appeared = Signal()
     # A call failed: (profile name, what was being done, error message).
     failed = Signal(str, str, str)
 
@@ -60,6 +62,7 @@ class Daemons(QObject):
         self._owners[owner] = bus_name
         self.profiles[bus_name] = Profile(bus_name=bus_name, name=bus_name[len(PREFIX):])
         self.refresh(bus_name)
+        self.appeared.emit()
 
     def _name_owner_changed(self, name: str, old: str, new: str) -> None:
         name = str(name)
@@ -74,6 +77,7 @@ class Daemons(QObject):
             if timer:
                 timer.stop()
             self.changed.emit()
+            self.appeared.emit()
 
     def _daemon_signal(self, *args, sender: str = "", member: str = "") -> None:
         bus_name = self._owners.get(str(sender))

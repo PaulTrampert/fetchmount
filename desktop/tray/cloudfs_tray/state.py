@@ -189,3 +189,126 @@ def conflict_text(c: Conflict, profile: str) -> str:
     if c.kind == "local-deleted":
         return f"You deleted {name}, but it was changed on {profile}. The changed version was kept."
     return name
+
+
+# -- the app's window (PLAN.md §14, M6) -----------------------------------
+
+
+def bus_name(profile: str) -> str:
+    """The bus name of a profile's daemon (internal/dbusapi.BusName)."""
+    out = []
+    for i, c in enumerate(profile.encode()):
+        ch = chr(c)
+        if ch.isascii() and (ch.isalpha() or (ch.isdigit() and i > 0)):
+            out.append(ch)
+        else:
+            out.append(f"_{c:02x}")
+    return "org.cloudfs.Daemon." + "".join(out)
+
+
+def home_path(p: str) -> str:
+    """p with the home directory shown as ~."""
+    home = os.path.expanduser("~").rstrip("/")
+    if home and (p == home or p.startswith(home + "/")):
+        return "~" + p[len(home):]
+    return p
+
+
+@dataclass
+class Problem:
+    kind: str  # signin | failed | stopped | offline | conflicts | errors
+    severity: str  # error | warning | info
+    text: str
+    actions: list[str] = field(default_factory=list)  # see window.ACTIONS
+
+
+@dataclass
+class Folder:
+    """One profile, as `cloudfs profile list --json` describes it, with its
+    running daemon's live state (None while it isn't running)."""
+
+    row: dict
+    live: Profile | None = None
+
+    @property
+    def name(self) -> str:
+        return str(self.row.get("name", ""))
+
+    @property
+    def remote_name(self) -> str:
+        return str(self.row.get("remote_name", ""))
+
+    @property
+    def running(self) -> bool:
+        return self.live is not None
+
+    @property
+    def remote_path(self) -> str:
+        """The folder on the remote, "/" for its top."""
+        spec = str(self.row.get("remote", ""))
+        _, _, p = spec.partition(":")
+        return "/" + p.strip("/")
+
+    def account(self, label: str = "") -> str:
+        """The service and account, e.g. "Nextcloud · me@cloud.example.com"."""
+        user, server = str(self.row.get("user") or ""), str(self.row.get("server") or "")
+        if "://" in server:
+            server = server.split("://", 1)[1].split("/", 1)[0]
+        who = f"{user}@{server}" if user and server else (server or user)
+        return " · ".join(x for x in (label or self.row.get("remote_type") or self.remote_name, who) if x)
+
+    def status(self) -> str:
+        """A one-line summary of where the profile stands."""
+        if self.live is not None:
+            return profile_status(self.live)
+        st = str(self.row.get("state", "stopped"))
+        if self.row.get("failing"):
+            return "Stopped after an error" if st.startswith("failed") else "Restarting after an error"
+        if self.row.get("daemon") is not None:
+            # Running, but the tray hasn't read it yet.
+            return "Running"
+        return {"running": "Running", "starting": "Starting…", "stopping": "Stopping…"}.get(st, "Stopped")
+
+    def problems(self, label: str = "") -> list[Problem]:
+        """What needs the user's attention, most urgent first, each with the
+        actions that deal with it. label names the service (OneDrive)."""
+        out: list[Problem] = []
+        st = str(self.row.get("state", "stopped"))
+        info = self.row.get("daemon") or {}
+        live = self.live
+        connectivity = live.connectivity if live else str(info.get("connectivity", ""))
+        if self.row.get("failing"):
+            out.append(Problem("failed", "error",
+                               f"{self.name} stopped after an error, so the folder isn't synced or mounted.",
+                               ["start", "log"]))
+        elif live is None and self.row.get("daemon") is None and st in ("stopped", "inactive"):
+            out.append(Problem("stopped", "info", "Stopped: the folder isn't synced or mounted.", ["start"]))
+        if connectivity == "auth":
+            out.append(Problem("signin", "error",
+                               f"{self.account(label) or self.remote_name} no longer accepts the saved sign-in. "
+                               "Nothing syncs until you sign in again; downloaded files still open.",
+                               ["signin"]))
+        elif connectivity == "offline" and not (live and live.paused):
+            out.append(Problem("offline", "warning",
+                               "Can't reach the remote right now. Downloaded files still open, and changes "
+                               "upload once it's back.", []))
+        if live is not None:
+            if live.conflicts:
+                out.append(Problem("conflicts", "warning",
+                                   f"{plural(live.conflicts, 'conflict')} to resolve: both versions were kept.",
+                                   ["resolve"]))
+            if live.errors:
+                out.append(Problem("errors", "warning",
+                                   f"{plural(live.errors, 'file')} failed to sync.", ["activity"]))
+        return out
+
+
+def folders(rows: list[dict], live: dict[str, Profile]) -> list[Folder]:
+    """Combines `profile list --json` rows with the running daemons (by bus
+    name)."""
+    out = []
+    for r in rows:
+        name = str(r.get("name", ""))
+        p = live.get(bus_name(name))
+        out.append(Folder(r, p))
+    return out

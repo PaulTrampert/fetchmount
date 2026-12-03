@@ -18,8 +18,11 @@ import (
 
 // The JSON mode of the commands that ask questions (remote add and
 // reconnect, with --json) is how the app's window sets up remotes with
-// rclone's own flow (PLAN.md §14, M6). Each line on stdout is one JSON
-// object with a "type":
+// rclone's own flow (PLAN.md §14, M6). The first line on stdin gives the
+// settings, {"settings": {"key": "value", …}}, merged with those given as
+// arguments: passwords go there, never in the arguments, which other
+// processes can read. Then each line on stdout is one JSON object with a
+// "type":
 //
 //	question  rclone asks something: name, help, default, examples
 //	          ([{value, help}]), exclusive (only the examples), required,
@@ -93,6 +96,40 @@ func (j *jsonIO) send(m jsonMsg) {
 	defer j.mu.Unlock()
 	b, _ := json.Marshal(m)
 	j.out.Write(append(b, '\n'))
+}
+
+// settings reads the first line of input: the settings, {"settings": {…}}.
+func (j *jsonIO) settings() (map[string]string, error) {
+	line, err := j.in.ReadString('\n')
+	if err != nil && (line == "" || !errors.Is(err, io.EOF)) {
+		if errors.Is(err, io.EOF) {
+			return nil, errCancelled
+		}
+		return nil, err
+	}
+	var v struct {
+		Settings map[string]string `json:"settings"`
+	}
+	if err := json.Unmarshal([]byte(line), &v); err != nil {
+		return nil, fmt.Errorf(`the first line of input must be {"settings": {…}}: %w`, err)
+	}
+	if v.Settings == nil {
+		v.Settings = map[string]string{}
+	}
+	return v.Settings, nil
+}
+
+// withSettings reads the settings line and merges the settings given as
+// arguments into it.
+func (j *jsonIO) withSettings(args map[string]string) (map[string]string, error) {
+	m, err := j.settings()
+	if err != nil {
+		return nil, err
+	}
+	for k, v := range args {
+		m[k] = v
+	}
+	return m, nil
 }
 
 // errCancelled is returned when the other side closes its input.

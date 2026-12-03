@@ -76,7 +76,8 @@ func TestJSONAdd(t *testing.T) {
 	t.Cleanup(func() { oauthutil.OpenURL = old; jsonOut = nil })
 
 	// A refused answer is asked again, with the reason.
-	out, err := run(`{"answer":"c"}`+"\n"+`{"answer":"b"}`+"\n", "remote", "add", "od", "jsontest", "region=de", "--json")
+	out, err := run(`{"settings":{"region":"de"}}`+"\n"+`{"answer":"c"}`+"\n"+`{"answer":"b"}`+"\n",
+		"remote", "add", "od", "jsontest", "--json")
 	if err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}
@@ -109,12 +110,23 @@ func TestJSONAdd(t *testing.T) {
 	}
 
 	// Reconnect asks the same way.
-	out, err = run(`{"answer":"a"}`+"\n", "remote", "reconnect", "od", "--json")
+	out, err = run(`{"settings":{}}`+"\n"+`{"answer":"a"}`+"\n", "remote", "reconnect", "od", "--json")
 	if err != nil || types(lines(t, out)) != "browser,question,done" {
 		t.Errorf("reconnect: %v\n%s", err, out)
 	}
 	if _, err := run("", "remote", "reconnect", "od", "region=us"); err == nil {
 		t.Error("reconnect changed a setting")
+	}
+
+	// The settings line ends the input: nothing to answer the choice with.
+	if _, err := run(`{"settings":{}}`+"\n", "remote", "add", "od3", "jsontest", "--json"); err == nil {
+		t.Error("add without an answer succeeded")
+	}
+
+	// edit --json changes just the settings given, passwords included.
+	out, err = run(`{"settings":{"region":"cn"}}`+"\n", "remote", "edit", "od", "--json")
+	if err != nil || types(lines(t, out)) != "done" {
+		t.Errorf("edit: %v\n%s", err, out)
 	}
 
 	// show --json lists secrets by key only.
@@ -127,9 +139,22 @@ func TestJSONAdd(t *testing.T) {
 	if err != nil || json.Unmarshal([]byte(out), &shown) != nil {
 		t.Fatalf("show: %v %q", err, out)
 	}
-	if shown.Type != "jsontest" || shown.Settings["drive"] != "a" || strings.Join(shown.Secrets, ",") != "token" ||
+	if shown.Type != "jsontest" || shown.Settings["drive"] != "a" || shown.Settings["region"] != "cn" || strings.Join(shown.Secrets, ",") != "token" ||
 		strings.Contains(out, "access_token") {
 		t.Errorf("show: %s", out)
+	}
+}
+
+func TestRemoteListJSON(t *testing.T) {
+	run, dir := setupCLI(t)
+	if out, err := run("", "remote", "list", "--json"); err != nil || strings.TrimSpace(out) != "[]" {
+		t.Errorf("empty: %q %v", out, err)
+	}
+	run("", "remote", "add", "nas", "sftp", "host=nas.lan")
+	run("", "init", "p", "--local", filepath.Join(dir, "P"), "--remote", "nas:x", "--no-check", "--no-start")
+	out, _ := run("", "remote", "list", "--json")
+	if strings.TrimSpace(out) != `[{"name":"nas","type":"sftp","used_by":["p"]}]` {
+		t.Errorf("list: %s", out)
 	}
 }
 

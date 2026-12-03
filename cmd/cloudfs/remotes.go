@@ -66,7 +66,8 @@ func remoteCmd(f remoteFlags) *cobra.Command {
 }
 
 func remoteListCmd(f remoteFlags) *cobra.Command {
-	return &cobra.Command{
+	var asJSON bool
+	cmd := &cobra.Command{
 		Use:   "list",
 		Short: "List the remotes",
 		Args:  cobra.NoArgs,
@@ -77,6 +78,18 @@ func remoteListCmd(f remoteFlags) *cobra.Command {
 			}
 			rs := remotecfg.List()
 			out := cmd.OutOrStdout()
+			if asJSON {
+				type remote struct {
+					Name   string   `json:"name"`
+					Type   string   `json:"type"`
+					UsedBy []string `json:"used_by"`
+				}
+				list := []remote{}
+				for _, r := range rs {
+					list = append(list, remote{Name: r.Name, Type: r.Type, UsedBy: append([]string{}, f.usedBy(r.Name)...)})
+				}
+				return json.NewEncoder(out).Encode(list)
+			}
 			if len(rs) == 0 {
 				fmt.Fprintf(out, "No remotes in %s. Add one with 'cloudfs remote add'.\n", path)
 				return nil
@@ -89,6 +102,8 @@ func remoteListCmd(f remoteFlags) *cobra.Command {
 			return tw.Flush()
 		},
 	}
+	cmd.Flags().BoolVar(&asJSON, "json", false, "print the remotes as JSON")
+	return cmd
 }
 
 func remoteShowCmd(f remoteFlags) *cobra.Command {
@@ -179,6 +194,9 @@ func remoteAddCmd(f remoteFlags) *cobra.Command {
 					return err
 				}
 				j := startJSON(cmd.OutOrStdout(), cmd.InOrStdin())
+				if settings, err = j.withSettings(settings); err != nil {
+					return err
+				}
 				if err := addRemote(cmd, j, args[0], args[1], settings, all); err != nil {
 					return err
 				}
@@ -285,7 +303,8 @@ func shorten(s string, n int) string {
 }
 
 func remoteEditCmd(f remoteFlags) *cobra.Command {
-	return &cobra.Command{
+	var asJSON bool
+	cmd := &cobra.Command{
 		Use:   "edit <name> [key=value...]",
 		Short: "Change a remote's settings",
 		Long: "With settings, change just those (an empty value removes one; passwords in plain text).\n" +
@@ -295,6 +314,22 @@ func remoteEditCmd(f remoteFlags) *cobra.Command {
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if _, err := f.use(false); err != nil {
 				return err
+			}
+			if asJSON {
+				// Only the settings given change; nothing is asked.
+				settings, err := parseSettings(args[1:])
+				if err != nil {
+					return err
+				}
+				j := startJSON(cmd.OutOrStdout(), cmd.InOrStdin())
+				if settings, err = j.withSettings(settings); err != nil {
+					return err
+				}
+				if err := remotecfg.Set(args[0], settings); err != nil {
+					return err
+				}
+				j.done()
+				return nil
 			}
 			if len(args) > 1 {
 				settings, err := parseSettings(args[1:])
@@ -317,6 +352,8 @@ func remoteEditCmd(f remoteFlags) *cobra.Command {
 			return nil
 		},
 	}
+	cmd.Flags().BoolVar(&asJSON, "json", false, `read the settings to change as {"settings": {…}} on stdin; answer in JSON (for programs)`)
+	return cmd
 }
 
 func remoteReconnectCmd(f remoteFlags) *cobra.Command {
@@ -337,6 +374,9 @@ func remoteReconnectCmd(f remoteFlags) *cobra.Command {
 			}
 			if asJSON {
 				j := startJSON(cmd.OutOrStdout(), cmd.InOrStdin())
+				if answers, err = j.withSettings(answers); err != nil {
+					return err
+				}
 				if err := remotecfg.Reconnect(cmd.Context(), args[0], answers, j); err != nil {
 					return err
 				}
