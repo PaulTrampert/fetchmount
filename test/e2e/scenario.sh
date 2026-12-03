@@ -539,7 +539,8 @@ free)
   open_ok() { [ "$(sha256sum <&3 | cut -d' ' -f1)" = "$(awk '$2 == "Free/open.bin" {print $1}' "$WORK/space.sha256")" ]; }
   check "the open file still reads" open_ok
   exec 3<&-
-  check "once closed, it can be freed" cloudfs free "$F/open.bin"
+  # (eventually: the kernel tells the daemon of the close just after it)
+  check "once closed, it can be freed" eventually 5 cloudfs free "$F/open.bin"
   check "it is cloud-only" status_is Space/Free/open.bin cloud-only
   check "a freed file downloads again when read" space_ok Free/keep.bin
   check "resume" cloudfs resume "$PROFILE"

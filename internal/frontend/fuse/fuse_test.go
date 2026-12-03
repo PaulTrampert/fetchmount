@@ -934,10 +934,15 @@ func TestFreeAndPinThroughMount(t *testing.T) {
 	if err != nil || res.Files != 0 || len(res.Kept) != 1 || res.Kept[0].Reason != nodemgr.KeptOpen {
 		t.Errorf("free while open: %+v %v", res, err)
 	}
+	// The kernel sends the release after close returns.
 	f.Close()
-	if res, err = e.nodes.Free(ctx, n.ID, false); err != nil || res.Files != 1 {
-		t.Fatalf("free: %+v %v", res, err)
-	}
+	eventually(t, "free once closed", func() bool {
+		res, err = e.nodes.Free(ctx, n.ID, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res.Files == 1
+	})
 	if st := xattr(t, e.p("docs/report.md")); st != StatusCloudOnly {
 		t.Errorf("status after free %s", st)
 	}
