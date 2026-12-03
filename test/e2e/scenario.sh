@@ -552,7 +552,9 @@ lru)
   # M7a: cache.max_size. With a 10 MiB limit, 30 MiB read: the least
   # recently used files are freed until local usage settles under it,
   # but never pinned or open ones (nor those used within keep_recent).
-  t0=$(date '+%Y-%m-%d %H:%M:%S') # the VM's clock (it can lag the host's)
+  # (grep without -q below: -q stops at the first match, journalctl then
+  # dies of SIGPIPE, and pipefail fails the check.)
+  t0=$(date '+%Y-%m-%d %H:%M:%S')
   printf 'cache.max_size = "10M"\ncache.keep_recent = "5s"\n' >> ~/.config/cloudfs/config.toml
   check "restart with a 10 MiB limit" cloudfs restart "$PROFILE"
   echo "  local usage before: $(local_size) bytes"
@@ -568,7 +570,7 @@ lru)
   check "the open file was not freed" status_is Space/LRU/f01.bin local
   check "the last file read is still local" status_is Space/LRU/f15.bin local
   check "older files were freed" status_is Space/LRU/f02.bin cloud-only
-  check "the daemon logged it" eval "journalctl --user -u '$UNIT' --since '$t0' -o cat | grep -q 'freed least recently used file'"
+  check "the daemon logged it" eval "journalctl --user -u '$UNIT' --since '$t0' -o cat | grep 'freed least recently used file' > /dev/null"
   exec 4<&-
   # Back to no limit for the rest of the suite; the stop phase reads
   # Work/vim-me.txt from the plain directory, so it is downloaded again.
