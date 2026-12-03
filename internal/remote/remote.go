@@ -9,12 +9,9 @@ import (
 	"io"
 	"path"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/rclone/rclone/fs"
-	"github.com/rclone/rclone/fs/config"
-	"github.com/rclone/rclone/fs/config/configfile"
 	"github.com/rclone/rclone/fs/hash"
 	"github.com/rclone/rclone/fs/object"
 
@@ -79,21 +76,6 @@ type Notifier interface {
 	// on the remote, until ctx ends, checking for changes every interval.
 	// It returns false, and does nothing, if the backend can't.
 	ChangeNotify(ctx context.Context, notify func(p string, dir bool), interval time.Duration) (bool, error)
-}
-
-var installOnce sync.Once
-
-// LoadConfig makes rclone read its config file (RCLONE_CONFIG or the default
-// ~/.config/rclone/rclone.conf). path overrides the location when non-empty.
-func LoadConfig(path string) error {
-	var err error
-	installOnce.Do(func() {
-		if path != "" {
-			err = config.SetConfigPath(path)
-		}
-		configfile.Install()
-	})
-	return err
 }
 
 // Rclone is a Remote backed by an rclone fs.Fs.

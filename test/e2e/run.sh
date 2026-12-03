@@ -90,6 +90,7 @@ peer after-conflict
 phase resolve
 peer after-resolve
 peer stop
+phase profile-remove    # M5: removing a profile while it runs
 phase stop
 
 vagrant ssh client -c 'journalctl --user -u cloudfsd@e2e --no-pager -o short-precise' \

@@ -17,32 +17,39 @@ import (
 	"github.com/PaulTrampert/cloud-fs/internal/store"
 )
 
+// resolveProfile returns the named profile, or else the one that path
+// (the current directory if empty) is in; outside every profile with no
+// path given, the only profile if there is just one.
+func resolveProfile(cfgPath, profile, path string) (*config.Profile, error) {
+	cfg, err := config.Load(cfgPath)
+	if err != nil {
+		return nil, err
+	}
+	if profile != "" {
+		return cfg.Profile(profile)
+	}
+	if path == "" {
+		path = "."
+	}
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return nil, err
+	}
+	p, err := cfg.ProfileFor(abs)
+	// Outside every profile with no path given: with only one profile,
+	// there's no doubt which one is meant.
+	if err != nil && path == "." && len(cfg.Profiles) == 1 {
+		for _, only := range cfg.Profiles {
+			p, err = only, nil
+		}
+	}
+	return p, err
+}
+
 // daemonFor connects to the daemon of the profile that path is in (the
 // current directory if empty), or of the named profile.
 func daemonFor(cmd *cobra.Command, cfgPath, profile, path string) (*dbusapi.Client, *config.Profile, error) {
-	cfg, err := config.Load(cfgPath)
-	if err != nil {
-		return nil, nil, err
-	}
-	var p *config.Profile
-	if profile != "" {
-		p, err = cfg.Profile(profile)
-	} else {
-		if path == "" {
-			path = "."
-		}
-		var abs string
-		if abs, err = filepath.Abs(path); err == nil {
-			p, err = cfg.ProfileFor(abs)
-		}
-		// Outside every profile with no path given: with only one
-		// profile, there's no doubt which one is meant.
-		if err != nil && path == "." && len(cfg.Profiles) == 1 {
-			for _, only := range cfg.Profiles {
-				p, err = only, nil
-			}
-		}
-	}
+	p, err := resolveProfile(cfgPath, profile, path)
 	if err != nil {
 		return nil, nil, err
 	}

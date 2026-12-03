@@ -16,6 +16,7 @@ import (
 	"github.com/PaulTrampert/cloud-fs/internal/config"
 	"github.com/PaulTrampert/cloud-fs/internal/daemon"
 	"github.com/PaulTrampert/cloud-fs/internal/remote"
+	"github.com/PaulTrampert/cloud-fs/internal/remotecfg"
 )
 
 func main() {
@@ -23,9 +24,10 @@ func main() {
 }
 
 func run() int {
+	remote.KeepSignals()
 	defCfg, _ := config.DefaultPath()
 	cfgPath := flag.String("config", defCfg, "cloud-fs config file")
-	rcloneCfg := flag.String("rclone-config", "", "rclone config file (default: rclone's own default)")
+	rcloneCfg := flag.String("rclone-config", "", "rclone config file with the remotes (default: $"+remotecfg.EnvPath+" or ~/.config/cloudfs/remotes.conf)")
 	debug := flag.Bool("debug", false, "verbose logging")
 	fuseDebug := flag.Bool("fuse-debug", false, "log every FUSE request")
 	flag.Usage = func() {
@@ -61,8 +63,19 @@ func run() int {
 		log.Error("", "err", err)
 		return 1
 	}
-	if err := remote.LoadConfig(*rcloneCfg); err != nil {
+	remotes, err := remotecfg.DefaultPath(*rcloneCfg)
+	if err == nil {
+		err = remotecfg.Use(remotes, false)
+	}
+	if err != nil {
 		log.Error("loading rclone config", "err", err)
+		return 1
+	}
+	// A remote that isn't set up can't come back by itself, unlike one
+	// that is unreachable: say so now, rather than look offline forever.
+	if name := remotecfg.NameOf(p.Remote); name != "" && !remotecfg.Defined(name) {
+		log.Error(fmt.Sprintf("remote %q is not set up in %s: add it with 'cloudfs remote add %s', "+
+			"or copy it from rclone with 'cloudfs remote import %s'", name, remotes, name, name))
 		return 1
 	}
 
