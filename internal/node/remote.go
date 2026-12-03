@@ -92,6 +92,7 @@ func (m *Manager) ApplyRemote(ctx context.Context, dir int64, entries []store.En
 	var changes []Change
 	var stale []int64
 	now := time.Now()
+	noEmptyDirs := m.traits().NoEmptyDirs
 	err := m.db.Update(ctx, func(tx *store.Tx) error {
 		changes, stale = nil, nil
 		d, err := tx.Get(dir)
@@ -208,6 +209,18 @@ func (m *Manager) ApplyRemote(ctx context.Context, dir int64, entries []store.En
 				m.log.Info("deleted on the remote, but has local changes; keeping it", "path", path.Join(drel, k.Name))
 				continue
 			}
+			if k.IsDir() && noEmptyDirs {
+				// The remote can't hold empty directories, so one with no
+				// files below it is never listed; that doesn't mean it was
+				// deleted. One whose files are all gone from the remote
+				// was (they were deleted with it).
+				if has, err := m.hasRemoteFiles(tx, k); err != nil || !has {
+					if err != nil {
+						return err
+					}
+					continue
+				}
+			}
 			if err := remove(k); err != nil {
 				return err
 			}
@@ -258,6 +271,21 @@ func (m *Manager) ApplyRemote(ctx context.Context, dir int64, entries []store.En
 		}
 	}
 	return nil
+}
+
+// hasRemoteFiles reports whether directory k has files below it that are
+// on the remote. Called with m.mu held.
+func (m *Manager) hasRemoteFiles(tx *store.Tx, k *store.Node) (bool, error) {
+	sub, err := tx.Subtree(k.ID)
+	if err != nil {
+		return false, err
+	}
+	for _, n := range sub {
+		if !n.IsDir() && n.OnRemote && !n.LocalOnly {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // precious reports whether node k, or anything below it, holds local work

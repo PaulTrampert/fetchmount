@@ -24,6 +24,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/PaulTrampert/cloud-fs/internal/backing"
+	"github.com/PaulTrampert/cloud-fs/internal/remote"
 	"github.com/PaulTrampert/cloud-fs/internal/store"
 )
 
@@ -61,6 +62,9 @@ type Manager struct {
 	OnResolved func(id int64)
 	// Host names this machine in conflict copies' names.
 	Host string
+	// Traits, if set, tells how the remote differs from a POSIX file
+	// system (see remote.Traits). It must not block.
+	Traits func() remote.Traits
 
 	mu sync.Mutex
 	// gen is the outbox generation (see Gen).
@@ -81,6 +85,14 @@ func New(db *store.DB, back *backing.Dir, log *slog.Logger) *Manager {
 }
 
 // DB returns the metadata DB.
+// traits returns the remote's traits (the zero value if unknown).
+func (m *Manager) traits() remote.Traits {
+	if m.Traits == nil {
+		return remote.Traits{}
+	}
+	return m.Traits()
+}
+
 func (m *Manager) DB() *store.DB { return m.db }
 
 // Backing returns the backing store.

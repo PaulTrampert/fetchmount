@@ -20,6 +20,13 @@ type Lazy struct {
 	RetryAfter time.Duration
 	// Connect opens the remote; defaults to New.
 	Connect func(ctx context.Context, spec string) (Remote, error)
+	// Known is what Traits returns until connected: the traits found on
+	// an earlier connection. Set it before first use.
+	Known Traits
+	// OnConnect, if set, is called with the remote's traits after each
+	// successful connection (to store them for the next start). It is
+	// called without the lock held, and must not block for long.
+	OnConnect func(Traits)
 
 	mu         sync.Mutex
 	r          Remote
@@ -94,6 +101,11 @@ func (l *Lazy) connect(gen int) {
 	l.r, l.lastErr = r, err
 	if err != nil {
 		l.r = nil
+	} else {
+		l.Known = r.Traits()
+		if l.OnConnect != nil {
+			go l.OnConnect(l.Known)
+		}
 	}
 	close(l.connecting)
 	l.connecting = nil
@@ -271,3 +283,13 @@ func (l *Lazy) HashType() hash.Type {
 
 // String implements Remote.
 func (l *Lazy) String() string { return l.Spec }
+
+// Traits implements Remote: the connected remote's, or Known until then.
+func (l *Lazy) Traits() Traits {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.r != nil {
+		return l.r.Traits()
+	}
+	return l.Known
+}

@@ -5,6 +5,8 @@ import (
 	"errors"
 	"os"
 	"path"
+	"slices"
+	"strings"
 	"syscall"
 	"time"
 
@@ -94,6 +96,29 @@ func dirFor(tx *store.Tx, parent int64, name string) (string, error) {
 	return tx.LocalPath(parent)
 }
 
+// caseClash returns EEXIST if the remote is case-insensitive and name
+// differs only in case from another entry of directory parent (other than
+// the nodes in except): on the remote they would be one file, and one
+// upload would overwrite the other. Local-only names never reach the
+// remote, so they don't clash. Called with m.mu held.
+func (m *Manager) caseClash(tx *store.Tx, parent int64, name string, except ...int64) error {
+	if !m.traits().CaseInsensitive || m.wo.Ignore.Match(name) {
+		return nil
+	}
+	kids, err := tx.Children(parent)
+	if err != nil {
+		return err
+	}
+	for _, k := range kids {
+		if k.Name == name || k.LocalOnly || slices.Contains(except, k.ID) || !strings.EqualFold(k.Name, name) {
+			continue
+		}
+		m.log.Info("refused: the remote ignores case, and the name is taken", "name", name, "existing", k.Name)
+		return syscall.EEXIST
+	}
+	return nil
+}
+
 // Create creates and opens a new file (FUSE create). The returned file is
 // open read-write (append-only if flags has O_APPEND) and counts as a
 // writer until CloseWriter.
@@ -110,6 +135,9 @@ func (m *Manager) Create(ctx context.Context, parent int64, name string, mode ui
 		}
 		if _, err := tx.Lookup(parent, name); err == nil {
 			return syscall.EEXIST
+		}
+		if err := m.caseClash(tx, parent, name); err != nil {
+			return err
 		}
 		rel = path.Join(prel, name)
 		f, err = m.back.OpenFile(rel, unix.O_RDWR|unix.O_CREAT|unix.O_EXCL|(flags&unix.O_APPEND), mode&0o7777)
@@ -166,6 +194,9 @@ func (m *Manager) Mkdir(ctx context.Context, parent int64, name string, mode uin
 		}
 		if _, err := tx.Lookup(parent, name); err == nil {
 			return syscall.EEXIST
+		}
+		if err := m.caseClash(tx, parent, name); err != nil {
+			return err
 		}
 		rel = path.Join(prel, name)
 		if err := m.back.Mkdir(rel, mode&0o7777); err != nil {
@@ -327,6 +358,9 @@ func (m *Manager) Rename(ctx context.Context, parent int64, name string, newPare
 		}
 		dst, err := tx.Lookup(newParent, newName)
 		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			return journal{}, err
+		}
+		if err := m.caseClash(tx, newParent, newName, src.ID); err != nil {
 			return journal{}, err
 		}
 		if dst != nil {
