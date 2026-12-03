@@ -41,9 +41,9 @@ Known hangs:
 
 ## Credentials
 
-- **Real cloud remotes** (e.g. `od`, `gd` for `test/e2e/cloud.sh`) exist only in the e2e client VM's `~/.config/rclone/rclone.conf`, and they hold OAuth access and refresh tokens. **Never read, print, copy out of the VM or commit that file or any token.** That includes `cat`, `grep` without redaction, logs, PR text and memory notes.
+- **Real cloud remotes** (e.g. `od`, `gd` for `test/e2e/cloud.sh`) exist only in the e2e client VM: set up by hand in `~/.config/rclone/rclone.conf`, and copied by `cloud.sh` into cloud-fs's own `~/.config/cloudfs/remotes.conf`. Both hold OAuth access and refresh tokens. **Never read, print, copy out of the VM or commit either file or any token.** That includes `cat`, `grep` without redaction, logs, PR text and memory notes.
 - To check a remote's settings, list only the section names (`grep '^\['`), or redact (`sed -E 's/(token|client_secret|pass|key) = .*/\1 = <redacted>/'`).
-- Provisioning replaces only the remotes it creates (`srv`, `dav`) and keeps every other section as it is, with the file and its temporary copy owner-only (`umask 077`). Keep it that way. `cloud.sh` works with a token's expiry time and a digest of it, never the token itself.
+- Test scripts touch only the remotes they create (`srv`, `dav`, `self`), through `cloudfs remote add|edit|delete`, which keep every other section and the file owner-only. Never `rm` either file or `~/.config/cloudfs` as a whole in the client VM. Keep it that way. `cloud.sh` works with a token's expiry time and a digest of it, never the token itself.
 
 ## Conventions
 

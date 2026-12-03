@@ -180,7 +180,17 @@ setup)
   check "fetched server manifest ($(wc -l < "$WORK/manifest.sha256") files)" test -s "$WORK/manifest.sha256"
   systemctl --user stop "$UNIT" 2> /dev/null
   fusermount3 -uz "$MNT" 2> /dev/null
-  rm -rf ~/.config/cloudfs ~/.local/state/cloudfs "$MNT"
+  # Not all of ~/.config/cloudfs: remotes.conf may hold remotes set up by
+  # hand (cloud.sh's), with tokens in them.
+  rm -rf ~/.config/cloudfs/config.toml ~/.local/state/cloudfs "$MNT"
+  # The remotes under test, set up the way a user would (PLAN.md §14, M5).
+  cloudfs remote delete srv > /dev/null 2>&1
+  cloudfs remote delete dav > /dev/null 2>&1
+  check "cloudfs remote add srv (sftp)" cloudfs remote add srv sftp host="$SERVER_IP" user=remote \
+    key_file=~/.ssh/e2e_key shell_type=unix md5sum_command=md5sum sha1sum_command=sha1sum
+  check "cloudfs remote add dav (webdav)" cloudfs remote add dav webdav url="http://$SERVER_IP:8080" vendor=other
+  check "remotes are in cloud-fs's own file, owner-only" \
+    test "$(stat -c %a ~/.config/cloudfs/remotes.conf)" = 600
   check "cloudfs init" cloudfs init "$PROFILE" --local "$MNT" --remote "$REMOTE"
   cat >> ~/.config/cloudfs/config.toml <<EOF
 hydrate_timeout = "${HYDRATE_TIMEOUT}s"
@@ -528,6 +538,47 @@ stop)
   check "unmounted on stop" sh -c "! findmnt '$MNT' > /dev/null"
   check "downloaded files are in the plain directory" sh -c "[ \"\$(sha256sum < '$MNT/Work/vim-me.txt' | cut -d' ' -f1)\" = \"\$(printf 'edited offline vim-me\n' | sha256sum | cut -d' ' -f1)\" ]"
   check "stubs can't be read by mistake" sh -c "! cat '$MNT/Projects/p20/src/file25.go' 2> /dev/null"
+  ;;
+
+profile-remove)
+  # M5: removing a running profile, through its real systemd unit and mount.
+  # It has a remote folder of its own, so the rest of the suite's data is
+  # left alone.
+  P=e2e-rm M=~/CloudRm
+  rm_status_is() { [ "$(cloudfs status "$M/$1" 2> /dev/null | awk '{print $1}')" = "$2" ]; }
+  on_server() { remote test -e "$1"; }
+  says() { grep -q "$1" <<< "$2"; }
+  ssh -q -i ~/.ssh/e2e_key "remote@$SERVER_IP" \
+    'rm -rf rmtest && mkdir -p rmtest/sub && echo kept > rmtest/kept.txt && echo cloud > rmtest/sub/cloud.txt'
+  systemctl --user disable --now "cloudfsd@$P" 2> /dev/null
+  fusermount3 -uz "$M" 2> /dev/null
+  cloudfs profile remove "$P" --force --delete-files --yes > /dev/null 2>&1
+  rm -rf "$M"
+  check "cloudfs init $P" cloudfs init "$P" --local "$M" --remote srv:rmtest
+  echo 'upload_delay = "1s"' >> ~/.config/cloudfs/config.toml
+  check "its unit starts" systemctl --user enable --now "cloudfsd@$P"
+  check "profile list shows it running" sh -c "cloudfs profile list | grep -E '^$P +' | grep -q running"
+  check "a file is downloaded" eventually 20 file_is "$M/kept.txt" kept
+  check "pause" cloudfs pause "$P"
+  echo local > "$M/new.txt"
+  check "a new file waits (paused)" eventually 10 rm_status_is new.txt pending-upload
+  out=$(cloudfs profile remove "$P" 2>&1)
+  check "remove refuses with a change not uploaded" says 'not yet sent' "$out"
+  check "... and leaves it running" sh -c "mountpoint -q '$M' && systemctl --user -q is-active 'cloudfsd@$P'"
+  check "resume" cloudfs resume "$P"
+  check "the change is uploaded" eventually 20 on_server rmtest/new.txt
+  check "cloudfs profile remove" cloudfs profile remove "$P"
+  check "the unit is stopped and disabled" sh -c "! systemctl --user -q is-active 'cloudfsd@$P' && ! systemctl --user -q is-enabled 'cloudfsd@$P'"
+  check "unmounted" sh -c "! findmnt '$M' > /dev/null"
+  check "the downloaded file is a plain file" file_is "$M/kept.txt" kept
+  check "so is the uploaded one" file_is "$M/new.txt" local
+  check "cloud-only files are gone (and their folder)" test ! -e "$M/sub"
+  check "no .cloudfs left" test ! -e "$M/.cloudfs"
+  check "its state is gone" test ! -e ~/.local/state/cloudfs/$P
+  check "the profile is gone" sh -c "! grep -q 'profiles.$P' ~/.config/cloudfs/config.toml"
+  check "the other profile is untouched" sh -c "cloudfs profile list | grep -qE '^$PROFILE +'"
+  check "the remote is untouched" on_server rmtest/sub/cloud.txt
+  rm -rf "$M"
   ;;
 
 *)

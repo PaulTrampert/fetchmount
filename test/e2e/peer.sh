@@ -49,21 +49,13 @@ setup)
   systemctl --user stop "$UNIT" 2> /dev/null
   fusermount3 -uz "$MNT" 2> /dev/null
   rm -rf ~/.config/cloudfs ~/.local/state/cloudfs "$MNT"
-  mkdir -p ~/.ssh ~/.config/rclone ~/.config/systemd/user
+  mkdir -p ~/.ssh ~/.config/systemd/user
   [ -f ~/.ssh/peer_key ] || ssh-keygen -q -t ed25519 -N '' -f ~/.ssh/peer_key
   sudo grep -qF "$(cat ~/.ssh/peer_key.pub)" /home/remote/.ssh/authorized_keys ||
     sudo tee -a /home/remote/.ssh/authorized_keys < ~/.ssh/peer_key.pub > /dev/null
   ssh-keyscan -q 127.0.0.1 > ~/.ssh/known_hosts 2> /dev/null
-  cat > ~/.config/rclone/rclone.conf <<INI
-[self]
-type = sftp
-host = 127.0.0.1
-user = remote
-key_file = ~/.ssh/peer_key
-shell_type = unix
-md5sum_command = md5sum
-sha1sum_command = sha1sum
-INI
+  check "cloudfs remote add self" /opt/cloudfs/bin/cloudfs remote add self sftp host=127.0.0.1 user=remote \
+    key_file=~/.ssh/peer_key shell_type=unix md5sum_command=md5sum sha1sum_command=sha1sum
   sed 's|/usr/bin/cloudfsd|/opt/cloudfs/bin/cloudfsd|' /opt/cloudfs/packaging/systemd/cloudfsd@.service \
     > ~/.config/systemd/user/cloudfsd@.service
   systemctl --user daemon-reload

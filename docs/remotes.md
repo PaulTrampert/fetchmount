@@ -1,0 +1,134 @@
+# Setting up remotes and profiles
+
+A **remote** is a storage service and how to reach it: an SFTP server and its key, a OneDrive account. A **profile** pairs a folder on a remote with a local folder, and has its own daemon (`cloudfsd@<profile>`). Both are set up with `cloudfs`. The `rclone` program isn't needed: cloud-fs uses rclone's code as a library, including its set-up questions and its browser sign-in.
+
+## Quick start
+
+```sh
+# An SFTP server, with a key:
+cloudfs remote add nas sftp host=nas.lan user=me key_file=~/.ssh/id_ed25519
+
+# OneDrive: opens a browser to sign in, then asks which drive.
+cloudfs remote add od onedrive
+
+# A profile, and its daemon:
+cloudfs init docs --local ~/Cloud/Docs --remote od:Documents
+systemctl --user enable --now cloudfsd@docs
+```
+
+`cloudfs init` checks that the remote is reachable. If the remote isn't set up yet, it offers to copy it from rclone's config (if rclone has one of that name) or to set it up there and then.
+
+## Where remotes are kept
+
+cloud-fs keeps its remotes in a file of its own, in rclone's format:
+
+1. `--rclone-config FILE`, if given;
+2. otherwise `$CLOUDFS_REMOTES`, if set;
+3. otherwise `~/.config/cloudfs/remotes.conf`.
+
+It is separate from rclone's `rclone.conf`, so cloud-fs and rclone never change each other's remotes. It holds passwords and OAuth tokens, so it is created readable by you only. Passwords in it are *obscured* (as rclone does), which hides them from a glance, not from someone who can read the file.
+
+The daemon runs as a systemd user service, which doesn't see variables set in your shell. If you set `$CLOUDFS_REMOTES`, set it for the service too, in `~/.config/environment.d/cloudfs.conf`:
+
+```
+CLOUDFS_REMOTES=/path/to/remotes.conf
+```
+
+Leave the file unencrypted: the daemon starts unattended and can't ask for a password. To protect it, use disk encryption.
+
+## Adding a remote
+
+```sh
+cloudfs remote add                       # asks everything, starting with the name and type
+cloudfs remote add NAME TYPE key=value…  # asks only what the settings don't answer
+```
+
+`cloudfs remote types` lists the types; `cloudfs remote types TYPE` lists a type's settings (`--advanced` for all of them). Settings are given in plain text, passwords included; cloud-fs obscures them before saving. If an `add` fails or is interrupted, nothing is left half made.
+
+Answers to the set-up questions can be given as settings too (the question's name is shown when it can't be asked), which lets a script set up an OAuth remote without questions, for instance `config_is_local=false`.
+
+### SFTP, SMB, WebDAV, FTP
+
+These take a host, a user and a password or key:
+
+```sh
+cloudfs remote add nas  sftp   host=nas.lan user=me key_file=~/.ssh/id_ed25519
+cloudfs remote add work smb    host=fs.example.com user=me pass=…
+cloudfs remote add dav  webdav url=https://dav.example.com/remote.php/dav/files/me vendor=nextcloud user=me pass=…
+```
+
+### OneDrive
+
+```sh
+cloudfs remote add od onedrive
+```
+
+A browser opens to sign in to Microsoft. Afterwards cloud-fs asks which kind of account it is and which drive to use.
+
+### Google Drive
+
+Google Drive needs an **OAuth client of your own**. rclone's shared one is being retired. A client ID for cloud-fs as a whole would need Google's paid yearly security review, because it needs full Drive access to sync. A client of your own works for you alone and costs nothing. Making one takes a few minutes:
+
+1. Go to the [Google Cloud console](https://console.cloud.google.com/) and create a project (any name).
+2. Under *APIs & Services → Library*, find **Google Drive API** and enable it.
+3. Under *Google Auth Platform* (*OAuth consent screen* on older consoles), configure it: any app name, your email as the support and contact address, and **External** as the audience.
+4. Under *Clients*, **create a client** of type **Desktop app**. Copy its client ID and client secret.
+5. Under *Audience*, **Publish app** (to *In production*). Don't skip this: while an app is in *Testing*, Google expires its sign-ins after 7 days, and the daemon would stop syncing every week. You don't need to submit it for verification.
+
+Then:
+
+```sh
+cloudfs remote add gd drive client_id=…apps.googleusercontent.com client_secret=…
+```
+
+When you sign in, Google warns that it hasn't verified the app, because the app is yours and unreviewed. Choose *Advanced → Go to (your app name)*. Only you see this warning.
+
+cloud-fs sets `skip_gdocs = true` on Drive remotes: Google Docs, Sheets and Slides aren't shown yet (they become link files in a later version).
+
+### On a machine without a browser
+
+Answer **no** to *Use web browser to automatically authenticate*. cloud-fs shows a command to run on a machine that has a browser and cloud-fs (or rclone; `rclone authorize` gives the same result):
+
+```sh
+cloudfs remote authorize "onedrive"
+```
+
+It opens the browser there and prints a code. Paste the code back into the machine being set up.
+
+## Copying remotes from rclone
+
+```sh
+cloudfs remote import            # every remote in rclone's config
+cloudfs remote import od gd      # just these
+cloudfs remote import --from other.conf --replace od
+```
+
+rclone's config is `$RCLONE_CONFIG` or `~/.config/rclone/rclone.conf`. An encrypted file asks for its password, or takes it from `$RCLONE_CONFIG_PASS`. Remotes cloud-fs already has are skipped unless `--replace` is given.
+
+After the copy, rclone and cloud-fs each keep their own settings and tokens. A few services (Box, for one) cancel the old token when a copy renews it. If one copy then fails to connect, sign it in again with `cloudfs remote reconnect NAME` (or `rclone config reconnect`).
+
+## Managing remotes
+
+| Command | Does |
+|---|---|
+| `cloudfs remote list` | Remotes, their types, and the profiles that use them |
+| `cloudfs remote show NAME` | A remote's settings, with passwords, tokens and secrets hidden |
+| `cloudfs remote edit NAME key=value…` | Changes those settings (an empty value removes one) |
+| `cloudfs remote edit NAME` | Asks every question again, with the current values as defaults |
+| `cloudfs remote reconnect NAME` | Signs in again (a revoked or expired OAuth token) |
+| `cloudfs remote rename NAME NEW` | Renames it |
+| `cloudfs remote delete NAME` | Deletes its settings (nothing on the remote is touched) |
+
+A remote used by a profile can't be renamed or deleted: remove the profile first. A running daemon picks up changed settings when it next connects; restart it (`systemctl --user restart cloudfsd@PROFILE`) to use them at once.
+
+## Profiles
+
+| Command | Does |
+|---|---|
+| `cloudfs init NAME --local DIR --remote REMOTE:PATH` | Adds a profile. The local folder must be empty or not exist yet |
+| `cloudfs profile list` | Profiles and whether each is running |
+| `cloudfs profile remove NAME` | Stops and disables its daemon, removes it from `config.toml` and deletes its database |
+
+`profile remove` leaves the remote alone. In the local folder it keeps every downloaded file as a plain file, and removes the cloud-only placeholders (and folders that held only those). Files the remote deleted in the last few days, which cloud-fs keeps in case they're wanted, are moved to `.cloudfs-trash` in the folder. `--delete-files` deletes the whole folder instead; it asks first, unless `--yes` is given.
+
+A profile with changes not yet sent to the remote isn't removed: they would be lost. Let them upload (`cloudfs info NAME` shows `pending_ops`), or give `--force`.

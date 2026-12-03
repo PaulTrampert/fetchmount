@@ -22,7 +22,9 @@ PROFILE=cloud-$NAME
 MNT=$HOME/Cloud-$NAME
 UNIT=cloudfsd@$PROFILE
 WORK=$HOME/cloud-work/$NAME
-CONF=$HOME/.config/rclone/rclone.conf
+# The daemon's copy of the remote (imported from rclone's, which the rclone
+# program here keeps using): the one whose token the daemon refreshes.
+CONF=$HOME/.config/cloudfs/remotes.conf
 mkdir -p "$WORK"
 
 fails=0
@@ -80,16 +82,9 @@ PY
 case_insensitive() { journalctl --user -u "$UNIT" --no-pager | grep -q 'remote traits.*case_insensitive=true'; }
 
 remove_profile() {
+  cloudfs profile remove "$PROFILE" --force --delete-files --yes > /dev/null 2>&1
   systemctl --user stop "$UNIT" 2> /dev/null
   fusermount3 -uz "$MNT" 2> /dev/null
-  python3 - "$HOME/.config/cloudfs/config.toml" "$PROFILE" << 'PY'
-import re, sys
-path, name = sys.argv[1:]
-try: text = open(path).read()
-except FileNotFoundError: sys.exit()
-text = re.sub(r"(?ms)^\[profiles\." + re.escape(name) + r"\]\n.*?(?=^\[|\Z)", "", text)
-open(path, "w").write(text)
-PY
   rm -rf "$HOME/.local/state/cloudfs/$PROFILE" "$MNT"
 }
 
@@ -111,6 +106,10 @@ run)
     rclone copyto '$WORK/big.bin' '$REMOTE/big.bin'"
   journal_since=$(date '+%Y-%m-%d %H:%M:%S')
 
+  # The remote was set up by hand with rclone (README.md): cloud-fs gets a
+  # copy of its own, the first time.
+  cloudfs remote show "$NAME" > /dev/null 2>&1 ||
+    check "cloudfs remote import $NAME" cloudfs remote import "$NAME"
   check "cloudfs init" cloudfs init "$PROFILE" --local "$MNT" --remote "$REMOTE"
   cat >> ~/.config/cloudfs/config.toml << EOF
 poll_interval = "20s"
@@ -187,7 +186,7 @@ EOF
   took "  ... the copy reaches the cloud" 60 sh -c "rclone lsf '$REMOTE' | grep -q 'both (conflict '"
 
   # --- token refresh (OAuth remotes): a start with an expired token
-  # refreshes it and saves the new one in the rclone config
+  # refreshes it and saves the new one in remotes.conf
   if [ -n "$(token_info digest 2> /dev/null)" ]; then
     systemctl --user stop "$UNIT"
     old=$(token_info digest)
