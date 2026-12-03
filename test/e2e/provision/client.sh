@@ -13,7 +13,8 @@ restorecon /etc/NetworkManager/system-connections/*.nmconnection
 nmcli con mod enp0s8 ipv4.never-default yes
 nmcli con up enp0s8 > /dev/null
 
-dnf -y install --setopt=install_weak_deps=False fuse3 vim-enhanced xdg-utils file attr python3
+# rclone (the program) plays the other client in cloud.sh.
+dnf -y install --setopt=install_weak_deps=False fuse3 vim-enhanced xdg-utils file attr python3 rclone
 
 # Binaries come from the host's bin/ (rsynced to /opt/cloudfs/bin).
 ln -sf /opt/cloudfs/bin/cloudfsd /usr/local/bin/cloudfsd
