@@ -8,6 +8,8 @@
     atspi.py wait <app> <role> <name> [s]  wait until it shows (default 10 s)
     atspi.py center <app> <role> <name>    print its centre "x y" (window-relative on Wayland)
     atspi.py select <app> <role> <name>    make it the only selected child of its parent, and focus it
+    atspi.py focus <app> <role> <name>     give it the keyboard focus
+    atspi.py settext <app> <role> <name> <text>  replace an editable element's text
 
 <app> is the accessible application name (dolphin, cloudfs-tray, plasmashell…);
 <role> is a role name as printed by dump ("menu item", "push button", …), or
@@ -113,13 +115,33 @@ def main(argv):
         return 0
     if cmd == "select":
         parent = acc.parent
-        sel = parent.querySelection()
-        sel.clearSelection()
-        sel.selectChild(acc.getIndexInParent())
+        try:
+            t = parent.queryTable() if acc.getRoleName() == "table cell" else None
+        except NotImplementedError:
+            t = None  # GTK 4's column views (Nautilus): no Table interface
+        if t is not None:
+            # Qt's trees and tables: select the cell's row. (Selection's
+            # child indexes count Qt's hidden header inconsistently.)
+            row = t.getRowAtIndex(acc.getIndexInParent())
+            for r in t.getSelectedRows():
+                t.removeRowSelection(r)
+            t.addRowSelection(row)
+            if not t.isRowSelected(row):
+                print(f"could not select {name!r}", file=sys.stderr)
+                return 1
+        else:
+            sel = parent.querySelection()
+            sel.clearSelection()
+            sel.selectChild(acc.getIndexInParent())
         try:
             acc.queryComponent().grabFocus()
         except Exception:
             pass
+        return 0
+    if cmd == "focus":
+        return 0 if acc.queryComponent().grabFocus() else 1
+    if cmd == "settext":
+        acc.queryEditableText().setTextContents(argv[5])
         return 0
     if cmd == "center":
         e = acc.queryComponent().getExtents(pyatspi.DESKTOP_COORDS)
