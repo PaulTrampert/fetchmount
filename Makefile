@@ -9,8 +9,10 @@ DESTDIR ?=
 
 .PHONY: build test test-fuse test-tray test-fm e2e-tools vet e2e clean install install-dolphin
 
+# Stripped: every rclone backend is linked in, and the symbol tables
+# would add 35 MB to each binary (panics still name functions).
 build:
-	$(GO) build -trimpath -o $(BIN)/ ./cmd/...
+	$(GO) build -trimpath -ldflags='-s -w' -o $(BIN)/ ./cmd/...
 
 vet:
 	$(GO) vet ./...
@@ -27,7 +29,7 @@ test-fuse:
 # Tools the tests need: a stand-in notification server (e2e VMs) and a
 # stand-in daemon (tray tests).
 e2e-tools:
-	$(GO) build -trimpath -o $(BIN)/ ./test/e2e/fakenotifyd ./test/desktop/fakedaemon
+	$(GO) build -trimpath -o $(BIN)/ ./test/e2e/fakenotifyd ./test/e2e/davserver ./test/desktop/fakedaemon
 
 # The tray's tests, headless, on a private session bus (needs PySide6 and
 # dbus-python).
@@ -40,8 +42,10 @@ test-fm: e2e-tools
 	desktop/gtkfm/run_tests.sh
 
 # End-to-end test in VMs (test/e2e/README.md).
+# Every protocol in turn (M4: the suite passes on more than one backend).
+E2E_PROTOCOLS ?= sftp webdav
 e2e: build test-fuse e2e-tools
-	test/e2e/run.sh
+	for p in $(E2E_PROTOCOLS); do test/e2e/run.sh $$p || exit 1; done
 
 clean:
 	rm -rf $(BIN) desktop/dolphin/build

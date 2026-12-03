@@ -18,6 +18,9 @@ UPLOAD_DELAY=1
 POLL_INTERVAL=5
 NOTES=$HOME/e2e-work/notifications.jsonl # what the stand-in notification server received
 SERVER_IP=${SERVER_IP:-192.168.77.10}
+# The protocol under test (run.sh): the rclone remote and the server's port.
+REMOTE=${E2E_REMOTE:-srv:data}
+PORT=${E2E_PORT:-22}
 IFACE=enp0s8 # the internal network shared with the server
 mkdir -p "$WORK"
 
@@ -178,7 +181,7 @@ setup)
   systemctl --user stop "$UNIT" 2> /dev/null
   fusermount3 -uz "$MNT" 2> /dev/null
   rm -rf ~/.config/cloudfs ~/.local/state/cloudfs "$MNT"
-  check "cloudfs init" cloudfs init "$PROFILE" --local "$MNT" --remote srv:data
+  check "cloudfs init" cloudfs init "$PROFILE" --local "$MNT" --remote "$REMOTE"
   cat >> ~/.config/cloudfs/config.toml <<EOF
 hydrate_timeout = "${HYDRATE_TIMEOUT}s"
 probe_timeout = "${PROBE_TIMEOUT}s"
@@ -278,7 +281,7 @@ writes)
 
 offline)
   # §8.9 case 2: the link is down, and the daemon's SFTP connection with it.
-  check "client cannot reach the server" sh -c "! timeout 3 bash -c '</dev/tcp/$SERVER_IP/22' 2>/dev/null"
+  check "client cannot reach the server" sh -c "! timeout 3 bash -c '</dev/tcp/$SERVER_IP/$PORT' 2>/dev/null"
   t0=$(now)
   ls -R "$MNT" > "$WORK/ls-R.offline"
   dt=$(elapsed "$t0")
@@ -350,7 +353,7 @@ nonet)
   # for this subnet).
   sudo nmcli device disconnect "$IFACE" > /dev/null
   sudo ip route add unreachable 192.168.77.0/24
-  check "client has no route to the server" sh -c "! timeout 3 bash -c '</dev/tcp/$SERVER_IP/22' 2>/dev/null"
+  check "client has no route to the server" sh -c "! timeout 3 bash -c '</dev/tcp/$SERVER_IP/$PORT' 2>/dev/null"
   fault_checks $((PROBE_TIMEOUT + 3)) nonet
   sudo ip route del unreachable 192.168.77.0/24
   sudo nmcli device connect "$IFACE" > /dev/null
