@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"github.com/PaulTrampert/cloud-fs/internal/remote/remotetest"
+	"github.com/PaulTrampert/cloud-fs/internal/service"
+	"github.com/PaulTrampert/cloud-fs/internal/store"
 )
 
 func withFeed(f *remotetest.Fake) { f.Feed = true }
@@ -170,5 +172,60 @@ func TestFeedKeepsLocalWork(t *testing.T) {
 	eventually(t, "new place listed", func() bool { return e.has("moved.txt") })
 	if e.idOf("d/b.txt") != id {
 		t.Error("the changed file was moved or lost")
+	}
+}
+
+// Drive's change list is eventually consistent: a batch can report one
+// change (a new file) but not yet another (a move into the same folder).
+// Listing the folder for the first must still follow the second.
+func TestFeedMoveNotReportedYet(t *testing.T) {
+	e := setupFeed(t)
+	ctx := context.Background()
+	stop := e.start()
+	e.firstListing(t)
+	stop()
+	b := e.download(t, "d/b.txt")
+	if err := e.r.Move(ctx, "d/b.txt", "back.txt", false); err != nil {
+		t.Fatal(err)
+	}
+	e.r.AddFile("new.txt", "x")
+	root, _ := e.db.Get(ctx, store.RootID)
+	err := e.w.applyChanges(ctx, []service.Change{{ID: e.r.ID("new.txt"), ParentID: root.RemoteID, Name: "new.txt"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !e.has("new.txt") || e.idOf("back.txt") != b {
+		t.Fatalf("the unreported move wasn't followed (back.txt: %d, want %d)", e.idOf("back.txt"), b)
+	}
+	if e.content("back.txt") != "b" || e.has("d/b.txt") {
+		t.Error("the download didn't move with it")
+	}
+}
+
+// An item listed in two places (a folder reached directly and through a
+// Drive shortcut) has one ID in both; a listing of either mustn't move it.
+func TestFeedSameIDInTwoPlaces(t *testing.T) {
+	e := setupFeed(t)
+	ctx := context.Background()
+	stop := e.start()
+	e.firstListing(t)
+	stop()
+	b := e.download(t, "d/b.txt")
+	e.r.AddDir("s")
+	root, _ := e.db.Get(ctx, store.RootID)
+	if err := e.w.applyChanges(ctx, []service.Change{{ID: e.r.ID("s"), ParentID: root.RemoteID, Name: "s", Dir: true}}); err != nil {
+		t.Fatal(err)
+	}
+	s, err := e.db.LookupPath(ctx, "s")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// s lists b.txt under its ID too, as a shortcut's target would.
+	entries := []store.Entry{{Name: "b.txt", Kind: store.KindFile, Size: 1, RemoteID: e.r.ID("d/b.txt")}}
+	if err := e.w.followMoves(ctx, s.ID, entries, e.nodes.Gen(), nil); err != nil {
+		t.Fatal(err)
+	}
+	if e.idOf("d/b.txt") != b {
+		t.Error("an item still in its place was moved")
 	}
 }

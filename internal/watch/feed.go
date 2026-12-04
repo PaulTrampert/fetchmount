@@ -266,34 +266,78 @@ func (w *Watcher) holdMoved(ctx context.Context, dir int64, entries []store.Entr
 }
 
 // followMoves runs before the fresh listing of directory dir is applied.
-// Each entry that the feed says moved into dir (moved: item ID → folder
-// ID), and that is a single node elsewhere or under another name, is
-// moved here first, keeping its content. Requiring the feed's word, not
-// just a known ID, keeps an item listed in two places (a Drive shortcut)
-// from moving back and forth. A move that can't be followed is left to
-// the listings.
+// Each entry that is a single node elsewhere, or under another name, is
+// moved here first, keeping its content, if the feed says it moved into
+// dir (moved: item ID → folder ID) or, failing that, if its old place no
+// longer has it. The feed's word isn't enough on its own, nor needed:
+// Drive's change list is eventually consistent, so a listing made for
+// one change can find an item moved by another the feed hasn't reported
+// yet; and an item listed in two places (through a Drive shortcut) must
+// not move back and forth. A move that can't be followed is left to the
+// listings.
 func (w *Watcher) followMoves(ctx context.Context, dir int64, entries []store.Entry, gen uint64, moved map[string]string) error {
-	if len(moved) == 0 {
-		return nil
-	}
 	d, err := w.o.DB.Get(ctx, dir)
 	if err != nil || d.RemoteID == "" {
 		return err
 	}
 	for _, e := range entries {
-		if e.RemoteID == "" || moved[e.RemoteID] != d.RemoteID {
+		if e.RemoteID == "" {
 			continue
 		}
 		nodes, err := w.o.DB.ByRemoteID(ctx, e.RemoteID)
 		if err != nil {
 			return err
 		}
-		if len(nodes) != 1 {
+		if len(nodes) != 1 || nodes[0].ID == store.RootID || nodes[0].ID == dir {
 			continue
 		}
-		if _, err := w.o.Nodes.MoveRemote(ctx, nodes[0].ID, dir, e.Name, gen); err != nil {
+		n := nodes[0]
+		name := n.RemoteName
+		if name == "" {
+			name = n.Name
+		}
+		if n.ParentID == dir && name == e.Name {
+			continue // where it was
+		}
+		if moved[e.RemoteID] != d.RemoteID {
+			there, err := w.stillThere(ctx, n.ParentID, e.RemoteID)
+			if err != nil {
+				return err
+			}
+			if there {
+				continue
+			}
+		}
+		if _, err := w.o.Nodes.MoveRemote(ctx, n.ID, dir, e.Name, gen); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// stillThere lists directory dir and reports whether it has the item
+// with ID id. A directory that is gone has nothing.
+func (w *Watcher) stillThere(ctx context.Context, dir int64, id string) (bool, error) {
+	p, err := w.o.DB.RemotePath(ctx, dir)
+	if errors.Is(err, store.ErrNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	lctx, cancel := context.WithTimeout(ctx, w.o.ListTimeout)
+	defer cancel()
+	entries, err := w.o.R.List(lctx, p)
+	if errors.Is(err, remote.ErrNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	for _, e := range entries {
+		if e.RemoteID == id {
+			return true, nil
+		}
+	}
+	return false, nil
 }
