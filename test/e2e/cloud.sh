@@ -203,9 +203,11 @@ EOF
   if [ "$(backend)" = drive ]; then
     gd() { rclone --drive-show-all-gdocs "$@"; }   # lists Docs under their plain title
     gx() { rclone --drive-export-formats docx "$@"; }   # finds them by export name (Plan.docx)
-    gdoc_has() { gd lsf "$REMOTE" 2> /dev/null | grep -qxF "$1"; }
+    gdoc_has() { gd lsf "$REMOTE/$(dirname "$1")" 2> /dev/null | grep -qxF "$(basename "$1")"; }   # by title
     gdoc_gone() { ! gdoc_has "$1"; }
     link_names() { sed -n 's/^Name=//p' "$MNT/$1" 2> /dev/null; }
+    link_name_is() { [ "$(link_names "$1")" = "$2" ]; }
+    doc_renamed() { gdoc_has "Annual Plan" && gdoc_gone "Quarterly Plan"; }
     echo "the plan" > "$WORK/plan.txt"
     check "a Google Doc made on Drive" rclone copyto --drive-import-formats txt --drive-export-formats txt \
       "$WORK/plan.txt" "$REMOTE/Quarterly Plan.txt"
@@ -227,13 +229,13 @@ EOF
     fi
     check "renaming it without its extension is refused" sh -c "! mv '$MNT/Quarterly Plan.gdoc' '$MNT/Quarterly Plan.txt' 2> /dev/null"
     check "renaming the link" mv "$MNT/Quarterly Plan.gdoc" "$MNT/Annual Plan.gdoc"
-    took "  ... renames the Doc on Drive" 60 sh -c "gd lsf '$REMOTE' | grep -qxF 'Annual Plan' && ! gd lsf '$REMOTE' | grep -qxF 'Quarterly Plan'"
-    took "  ... and the link's content follows" 120 sh -c "test \"\$(sed -n 's/^Name=//p' '$MNT/Annual Plan.gdoc')\" = 'Annual Plan'"
+    took "  ... renames the Doc on Drive" 60 doc_renamed
+    took "  ... and the link's content follows" 120 link_name_is "Annual Plan.gdoc" "Annual Plan"
     gx moveto "$REMOTE/Annual Plan.docx" "$REMOTE/Photos/Plan B.docx"
     took "a Doc moved and renamed on Drive follows" 120 sh -c "test -e '$MNT/Photos/Plan B.gdoc' && ! test -e '$MNT/Annual Plan.gdoc'"
     check "  ... with its new name inside" test "$(link_names 'Photos/Plan B.gdoc')" = "Plan B"
     check "deleting the link" rm "$MNT/Photos/Plan B.gdoc"
-    took "  ... moves the Doc to Drive's trash" 60 sh -c "! gd lsf '$REMOTE/Photos' | grep -qxF 'Plan B'"
+    took "  ... moves the Doc to Drive's trash" 60 gdoc_gone "Photos/Plan B"
   fi
 
   # --- conflict: both sides change the same file while syncing is paused
