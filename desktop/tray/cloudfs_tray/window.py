@@ -31,7 +31,7 @@ PROBLEM_COLOURS = {"error": "#da4453", "warning": "#f67400"}
 # The emblem on a folder's icon: its most urgent problem.
 EMBLEMS = {"failed": "emblem-cloudfs-error", "signin": "emblem-cloudfs-error",
            "conflicts": "emblem-cloudfs-conflict", "errors": "emblem-cloudfs-error", "offline": "dialog-warning"}
-ACTION_LABELS = {"start": "Start", "log": "Show Log", "signin": "Sign In Again…", "resolve": "Resolve Conflicts…",
+ACTION_LABELS = {"sync": "Sync Now", "start": "Start", "log": "Show Log", "signin": "Sign In Again…", "resolve": "Resolve Conflicts…",
                  "activity": "Show Activity"}
 
 
@@ -370,6 +370,8 @@ class MainWindow(QWidget):
             self.open_dialog(LogDialog(f.name, self))
         elif what == "resolve":
             self.conflicts.present(f.live.bus_name if f.live is not None else None)
+        elif what == "sync" and f.live is not None:
+            self.daemons.sync_now(f.live)
         elif what == "activity" and f.live is not None:
             self.open_dialog(ActivityDialog(f.live, self))
         elif what == "signin":

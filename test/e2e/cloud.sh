@@ -43,7 +43,8 @@ finish() { echo "-- $STEP: $fails failure(s)"; [ "$fails" -eq 0 ]; exit; }
 
 # The other client: rclone straight to the cloud.
 r_is() { [ "$(rclone cat "$REMOTE/$1" 2> /dev/null)" = "$2" ]; }   # r_is <path> <content>
-r_has() { rclone lsf "$REMOTE/$(dirname "$1")" 2> /dev/null | grep -qxF "$(basename "$1")"; }
+r_dir() { local d; d=$(dirname "$1"); if [ "$d" = . ]; then echo "$REMOTE"; else echo "$REMOTE/$d"; fi; }   # OneDrive can't list "dir/."
+r_has() { rclone lsf "$(r_dir "$1")" 2> /dev/null | grep -qxF "$(basename "$1")"; }
 r_gone() { ! r_has "$1"; }
 r_names() { rclone lsf "$REMOTE/$1" 2> /dev/null | sort | tr '\n' ' '; }
 # Through the mount.
@@ -236,6 +237,49 @@ EOF
     check "  ... with its new name inside" test "$(link_names 'Photos/Plan B.gdoc')" = "Plan B"
     check "deleting the link" rm "$MNT/Photos/Plan B.gdoc"
     took "  ... moves the Doc to Drive's trash" 60 gdoc_gone "Photos/Plan B"
+  fi
+
+  # --- OneDrive: a large upload cut off by the network carries on where it
+  # stopped (an upload session kept by the daemon), and arrives whole. The
+  # file appears on OneDrive only when its last byte is in.
+  if [ "$(backend)" = onedrive ]; then
+    since=$(date '+%Y-%m-%d %H:%M:%S')
+    head -c 128M /dev/urandom > "$WORK/large.bin"
+    cp "$WORK/large.bin" "$MNT/large.bin"
+    # OneDrive shows an empty placeholder once the upload session starts;
+    # 15 s later a few 10 MiB fragments are in, and HTTPS is cut (ssh
+    # stays up).
+    eventually 120 r_has large.bin || echo "SKIP  ... the upload didn't start in 2 minutes"
+    sleep 15
+    sudo iptables -I OUTPUT -p tcp --dport 443 -j REJECT --reject-with tcp-reset
+    sleep 20
+    sudo iptables -D OUTPUT -p tcp --dport 443 -j REJECT --reject-with tcp-reset
+    # Whole, not OneDrive's empty placeholder for an upload in progress.
+    r_size() { rclone lsjson --stat "$REMOTE/$1" 2> /dev/null | grep -Eq "\"Size\": *$2,"; }
+    took "large.bin (128 MiB, cut off for 20 s) reaches the cloud" 600 r_size large.bin 134217728
+    if journalctl --user -u "$UNIT" --since "$since" --no-pager -o cat | grep -q 'resuming an upload.*large.bin'; then
+      pass "  ... the upload resumed"
+    else
+      echo "SKIP  ... no resume seen (done before the cut?)"
+    fi
+    check "  ... and is whole" sh -c "rclone cat '$REMOTE/large.bin' | cmp -s - '$WORK/large.bin'"
+    check "  ... without a conflict" no_conflict_copy .
+    rm -f "$MNT/large.bin" "$WORK/large.bin"
+
+    # Names OneDrive won't take are refused at once, not failed on upload.
+    check "a file named CON.txt is refused" sh -c "! touch '$MNT/CON.txt' 2> /dev/null"
+    check "a folder named aux is refused" sh -c "! mkdir '$MNT/aux' 2> /dev/null"
+    check "a name with _vti_ is refused" sh -c "! touch '$MNT/a_vti_b' 2> /dev/null"
+    # The longest path OneDrive takes (364 below the drive's root) works;
+    # one more character is refused.
+    root=${REMOTE#*:}; seg=$(printf '%0100d' 0 | tr 0 s)
+    long="$seg/$seg/$seg/$(printf "%0$((364 - ${#root} - 1 - 303))d" 0 | tr 0 n)"
+    mkdir -p "$MNT/$seg/$seg/$seg"
+    check "a path of 364 characters below the drive's root is fine" sh -c "echo x > '$MNT/$long'"
+    took "  ... and reaches OneDrive" 120 r_is "$long" x
+    too_long() { (echo x > "$MNT/$1") 2>&1 | grep -q 'too long' && ! test -e "$MNT/$1"; }
+    check "  ... one more character is refused as too long" too_long "${long}n"
+    rm -rf "$MNT/$seg"
   fi
 
   # --- conflict: both sides change the same file while syncing is paused

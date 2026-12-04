@@ -28,6 +28,8 @@ func (p *fakeProbe) probe(ctx context.Context) error {
 	switch mode {
 	case "fail":
 		return errors.New("connection refused")
+	case "throttled":
+		return errSlowDown
 	case "hang":
 		<-ctx.Done()
 		return ctx.Err()
@@ -291,5 +293,45 @@ func TestAuthFailed(t *testing.T) {
 	waitState(t, m, Online, time.Second)
 	if m.AuthError() != "" {
 		t.Errorf("AuthError after signing in again: %q", m.AuthError())
+	}
+}
+
+var errSlowDown = errors.New("429 slow down")
+
+func throttleOf(err error) (time.Duration, bool) { return 0, errors.Is(err, errSlowDown) }
+
+// Throttling isn't an outage: probes that fail or hang meanwhile (rclone
+// waiting as it was asked) keep it Throttled, a success doesn't end it
+// early, and it ends with a probe once the hold is over.
+func TestThrottled(t *testing.T) {
+	p := &fakeProbe{mode: "ok"}
+	m := start(t, p, Options{Throttle: throttleOf, ThrottleHold: 300 * time.Millisecond})
+	waitState(t, m, Online, time.Second)
+	m.Report(errSlowDown)
+	if m.State() != Throttled || m.State().Down() {
+		t.Fatalf("after a 429: %v", m.State())
+	}
+	p.set("hang")
+	m.Kick()
+	m.Report(errors.New("rclone gave up"))
+	m.Report(nil)
+	time.Sleep(150 * time.Millisecond)
+	if m.State() != Throttled {
+		t.Fatalf("during the hold: %v", m.State())
+	}
+	p.set("ok")
+	waitState(t, m, Online, time.Second)
+
+	// A probe that is itself throttled.
+	p.set("throttled")
+	m.Kick()
+	waitState(t, m, Throttled, time.Second)
+	// A refused sign-in still wins.
+	m.mu.Lock()
+	m.state = AuthFailed
+	m.mu.Unlock()
+	m.Throttled(0)
+	if m.State() != AuthFailed {
+		t.Errorf("throttling replaced AuthFailed: %v", m.State())
 	}
 }

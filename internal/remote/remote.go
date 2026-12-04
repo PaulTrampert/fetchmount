@@ -68,6 +68,42 @@ type Traits struct {
 	// and other bucket-based remotes): a directory exists only while
 	// there are files below it.
 	NoEmptyDirs bool `json:"no_empty_dirs,omitempty"`
+	// Names is the service whose name rules apply (service.CheckName),
+	// and MaxPath the longest path below the profile's root it allows, in
+	// UTF-16 code units (0: no limit known). PLAN.md M7b.
+	Names   string `json:"names,omitempty"`
+	MaxPath int    `json:"max_path,omitempty"`
+}
+
+// CheckPath says whether the remote takes rel (a path below the profile's
+// root) by t's rules: an error wrapping service.ErrNameNotAllowed or
+// service.ErrPathTooLong if not.
+func (t Traits) CheckPath(rel string) error {
+	if t.Names != "" {
+		if err := service.CheckName(t.Names, path.Base(rel)); err != nil {
+			return err
+		}
+	}
+	if t.MaxPath > 0 {
+		if n := UTF16Len(rel); n > t.MaxPath {
+			return fmt.Errorf("%w: %d characters, over %d", service.ErrPathTooLong, n, t.MaxPath)
+		}
+	}
+	return nil
+}
+
+// UTF16Len is s's length in UTF-16 code units, as Windows-based services
+// count; an invalid UTF-8 byte counts as one.
+func UTF16Len(s string) int {
+	n := 0
+	for _, r := range s {
+		if r >= 0x10000 {
+			n += 2
+		} else {
+			n++
+		}
+	}
+	return n
 }
 
 // Notifier is implemented by remotes that can report changes as they
@@ -86,6 +122,22 @@ type Feeder interface {
 	ChangeFeed(ctx context.Context) (service.ChangeFeed, error)
 }
 
+// ConditionalRemote is implemented by remotes that may upload on
+// condition (service.ConditionalPutter): the outbox prefers it to Put.
+type ConditionalRemote interface {
+	// PutIf is Put, on u's condition (service.Upload), but with u.Hash
+	// and u.Base in FormatHash's form. It returns service.ErrChanged if
+	// the condition fails, and service.ErrNotSupported if it can't upload
+	// on condition (nothing was written).
+	PutIf(ctx context.Context, u service.Upload) (store.Entry, error)
+}
+
+// QuotaReporter is implemented by remotes that can tell a full account
+// apart (service.QuotaReporter).
+type QuotaReporter interface {
+	QuotaFull(err error) bool
+}
+
 // Rclone is a Remote backed by an rclone fs.Fs.
 type Rclone struct {
 	f        fs.Fs
@@ -98,7 +150,16 @@ var (
 	_ Remote   = (*Rclone)(nil)
 	_ Notifier = (*Rclone)(nil)
 	_ Feeder   = (*Rclone)(nil)
+
+	_ ConditionalRemote = (*Rclone)(nil)
+	_ QuotaReporter     = (*Rclone)(nil)
 )
+
+// QuotaFull implements QuotaReporter.
+func (r *Rclone) QuotaFull(err error) bool {
+	q, ok := r.svc.(service.QuotaReporter)
+	return ok && err != nil && q.QuotaFull(err)
+}
 
 // New opens an rclone remote spec such as "onedrive:Documents", with the
 // extension of its service (package service), if there is one.
@@ -185,7 +246,14 @@ func (r *Rclone) String() string { return fs.ConfigString(r.f) }
 // Traits implements Remote.
 func (r *Rclone) Traits() Traits {
 	feat := r.f.Features()
-	return Traits{CaseInsensitive: feat.CaseInsensitive, NoEmptyDirs: !feat.CanHaveEmptyDirectories}
+	t := Traits{CaseInsensitive: feat.CaseInsensitive, NoEmptyDirs: !feat.CanHaveEmptyDirectories}
+	if r.svc != nil && service.HasNameRules(r.svc.Name()) {
+		t.Names = r.svc.Name()
+	}
+	if pl, ok := r.svc.(service.PathLimiter); ok {
+		t.MaxPath = pl.MaxPath()
+	}
+	return t
 }
 
 // sameName reports whether a and b name the same file on the remote.
@@ -357,6 +425,39 @@ func (r *Rclone) Put(ctx context.Context, p string, in io.Reader, size int64, mt
 		return store.Entry{}, err
 	}
 	return r.entry(ctx, o), nil
+}
+
+// PutIf implements ConditionalRemote.
+func (r *Rclone) PutIf(ctx context.Context, u service.Upload) (store.Entry, error) {
+	cp, ok := r.svc.(service.ConditionalPutter)
+	if !ok {
+		return store.Entry{}, service.ErrNotSupported
+	}
+	var err error
+	if u.Base, err = r.rawHash(u.Base); err != nil {
+		return store.Entry{}, err // a version it can't compare
+	}
+	if u.Hash, err = r.rawHash(u.Hash); err != nil {
+		u.Hash = "" // then it doesn't resume
+	}
+	o, err := cp.PutIf(ctx, u)
+	if err != nil {
+		return store.Entry{}, err
+	}
+	return r.entry(ctx, o), nil
+}
+
+// rawHash turns h, in FormatHash's form, into rclone's form; it fails
+// with service.ErrNotSupported if h is of another hash type.
+func (r *Rclone) rawHash(h string) (string, error) {
+	if h == "" {
+		return "", nil
+	}
+	t, sum, ok := strings.Cut(h, ":")
+	if !ok || t != r.hashType.String() || sum == "" {
+		return "", service.ErrNotSupported
+	}
+	return sum, nil
 }
 
 // Mkdir implements Remote.

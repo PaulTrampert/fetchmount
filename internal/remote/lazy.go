@@ -254,6 +254,28 @@ func (l *Lazy) Put(ctx context.Context, p string, in io.Reader, size int64, mtim
 	return r.Put(ctx, p, in, size, mtime)
 }
 
+// QuotaFull implements QuotaReporter; false until the remote is open.
+func (l *Lazy) QuotaFull(err error) bool {
+	l.mu.Lock()
+	r := l.r
+	l.mu.Unlock()
+	q, ok := r.(QuotaReporter)
+	return ok && q.QuotaFull(err)
+}
+
+// PutIf implements ConditionalRemote.
+func (l *Lazy) PutIf(ctx context.Context, u service.Upload) (store.Entry, error) {
+	r, err := l.get(ctx)
+	if err != nil {
+		return store.Entry{}, err
+	}
+	cr, ok := r.(ConditionalRemote)
+	if !ok {
+		return store.Entry{}, service.ErrNotSupported
+	}
+	return cr.PutIf(ctx, u)
+}
+
 // Mkdir implements Remote.
 func (l *Lazy) Mkdir(ctx context.Context, p string) error {
 	r, err := l.get(ctx)

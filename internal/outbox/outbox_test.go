@@ -18,6 +18,7 @@ import (
 	"github.com/PaulTrampert/cloud-fs/internal/node"
 	"github.com/PaulTrampert/cloud-fs/internal/pause"
 	"github.com/PaulTrampert/cloud-fs/internal/remote/remotetest"
+	"github.com/PaulTrampert/cloud-fs/internal/service"
 	"github.com/PaulTrampert/cloud-fs/internal/store"
 )
 
@@ -356,5 +357,82 @@ func TestActivity(t *testing.T) {
 	}
 	if n, _ := act.Counts(); n != 0 {
 		t.Errorf("%d transfers still counted", n)
+	}
+}
+
+// A call that goes quiet while the remote is throttling (rclone waiting as
+// it was asked) isn't abandoned as stalled.
+func TestQuietWhileThrottledIsNotStalled(t *testing.T) {
+	e := setup(t)
+	m := conn.New(conn.Options{Probe: func(context.Context) error { return nil }, MinBackoff: time.Hour, MaxBackoff: time.Hour})
+	e.w.conn = m
+	m.Throttled(0)
+	var calls atomic.Int32
+	e.r.SetFault(func(ctx context.Context, op, p string) error {
+		if op == remotetest.OpMkdir {
+			calls.Add(1)
+			time.Sleep(700 * time.Millisecond) // over 3 watchdog timeouts
+		}
+		return nil
+	})
+	e.run(t)
+	e.enqueue(t, store.Op{Kind: store.OpMkdir, Path: "d"})
+	e.drained(t)
+	if !e.r.HasDir("d") || calls.Load() != 1 {
+		t.Errorf("dir %v after %d calls: the quiet call was abandoned", e.r.HasDir("d"), calls.Load())
+	}
+}
+
+// A full account: the upload waits for space (not given up however long
+// it takes), is the file's error meanwhile, and goes once there's space
+// and Sync Now is pressed.
+func TestRemoteFull(t *testing.T) {
+	e := setup(t)
+	e.w.Activity = activity.New()
+	e.w.MaxAttempts = 1
+	e.w.FullRetry = time.Hour
+	e.r.Full.Store(true)
+	id := e.file(t, "new.txt", "data")
+	e.run(t)
+	e.enqueue(t, store.Op{Kind: store.OpUpload, NodeID: id, Path: "new.txt"})
+	deadline := time.Now().Add(2 * time.Second)
+	for !e.w.Full() && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !e.w.Full() {
+		t.Fatal("not marked full")
+	}
+	if ops, _ := e.db.Outbox(context.Background()); len(ops) != 1 || ops[0].Attempts != 0 {
+		t.Fatalf("ops %+v: the upload was given up or counted", ops)
+	}
+	if failed := e.w.Activity.FailedIDs(); len(failed) != 1 || failed[0] != id {
+		t.Errorf("failed %v: not the file's error", failed)
+	}
+	e.r.Full.Store(false)
+	if err := e.w.RetryNow(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	e.drained(t)
+	if c, _ := e.r.Content("new.txt"); c != "data" || e.w.Full() {
+		t.Errorf("remote %q, full %v", c, e.w.Full())
+	}
+}
+
+// Throttled failures wait without counting against the change.
+func TestThrottledIsNotGivenUp(t *testing.T) {
+	e := setup(t)
+	e.w.MaxAttempts = 2
+	var calls atomic.Int32
+	e.r.SetFault(func(ctx context.Context, op, p string) error {
+		if op == remotetest.OpMkdir && calls.Add(1) <= 4 {
+			return &service.ThrottledError{}
+		}
+		return nil
+	})
+	e.run(t)
+	e.enqueue(t, store.Op{Kind: store.OpMkdir, Path: "d"})
+	e.drained(t)
+	if !e.r.HasDir("d") || calls.Load() != 5 {
+		t.Errorf("dir %v after %d calls", e.r.HasDir("d"), calls.Load())
 	}
 }

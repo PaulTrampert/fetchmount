@@ -66,6 +66,14 @@ cloudfs remote add od onedrive
 
 A browser opens to sign in to Microsoft. Afterwards cloud-fs asks which kind of account it is and which drive to use.
 
+What's different about OneDrive:
+
+- **Names OneDrive won't take are refused when you make them.** That's a name that is a Windows device name up to its first dot (`CON`, `aux.txt`, `com1.log`, `lpt9`), or a name containing `_vti_`. So is a path longer than OneDrive allows: 364 characters below the drive's top on a personal OneDrive (Microsoft's 400 counts a prefix you don't see), less the profile's folder. The app saving the file gets "Invalid argument" or "File name too long", and the daemon's log (`cloudfs log`) says why. Characters OneDrive doesn't allow, such as `:` or `?`, are fine: they're stored as look-alike characters, as rclone does.
+- **Uploads are conditional.** If someone changes a file on OneDrive while your change to it is uploading, OneDrive refuses the upload and you get a conflict copy instead of a lost edit.
+- **Big uploads resume.** If the connection drops during an upload, the next try carries on from where it stopped, as long as the daemon keeps running.
+- **When OneDrive is full,** the file waiting to upload shows an error and the app says *Storage full*. Uploads wait, and are tried again every 15 minutes, or at once with *Sync Now* after you've made space.
+- **When OneDrive asks to slow down** (it does when many changes go up at once), the app says *Syncing slowed down*. Nothing is wrong; syncing goes on at the pace OneDrive allows.
+
 ### Google Drive
 
 Google Drive needs an **OAuth client of your own**. rclone's shared one is being retired. A client ID for cloud-fs as a whole would need Google's paid yearly security review, because it needs full Drive access to sync. A client of your own works for you alone and costs nothing. Making one takes a few minutes:

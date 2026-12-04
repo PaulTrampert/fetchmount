@@ -184,6 +184,7 @@ func Run(ctx context.Context, o Options) error {
 		keeper.Wake()
 	})
 	defer desk.close()
+	desk.full, desk.retryNow = ob.Full, ob.RetryNow
 
 	f, err := fuse.Mount(p.Local, fuse.Options{
 		DB: db, Lister: w, Hydrator: h, Nodes: nodes, Conn: mon, Activity: act, NoHydrate: noHydrate, Log: log,
@@ -216,6 +217,8 @@ func Run(ctx context.Context, o Options) error {
 		desk.connectivity(s)
 	})
 	go mon.Run(wctx)
+	// rclone waits out throttling inside its calls; its responses say so.
+	go remote.ThrottleWatch(2*time.Second, wctx.Done(), func() { mon.Throttled(0) })
 	go watcher.Run(wctx, w.Done())
 	obDone := make(chan struct{})
 	go func() { ob.Run(wctx); close(obDone) }()
@@ -266,6 +269,7 @@ func newMonitor(r remote.Remote, p *config.Profile, log *slog.Logger) *conn.Moni
 		ProbeTimeout: p.ProbeTimeout.Duration,
 		Log:          log,
 		IsAuth:       remote.IsAuthError,
+		Throttle:     remote.ThrottleOf,
 		Probe: func(ctx context.Context) error {
 			_, err := r.List(ctx, "")
 			return err

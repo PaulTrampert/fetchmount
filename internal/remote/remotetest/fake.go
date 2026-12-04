@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/md5"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -13,6 +14,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/rclone/rclone/fs/hash"
@@ -29,6 +31,7 @@ const (
 	OpOpen   = "open"
 	OpRead   = "read"
 	OpPut    = "put"
+	OpPutIf  = "putif" // a conditional upload; the condition is checked after the hook
 	OpMkdir  = "mkdir"
 	OpMove   = "move" // p is "from -> to"
 	OpDelete = "delete"
@@ -58,6 +61,10 @@ type Fake struct {
 	// Feed makes the fake have a change feed by item ID (remote.Feeder),
 	// and its listings carry item IDs. Set it before adding anything.
 	Feed bool
+	// Conditional makes the fake upload on condition (ConditionalRemote).
+	Conditional bool
+	// Full makes uploads fail with ErrFull, which QuotaFull recognises.
+	Full atomic.Bool
 
 	calls    map[string]int
 	watchers []func(p string, dir bool)
@@ -73,7 +80,16 @@ var (
 	_ remote.Remote   = (*Fake)(nil)
 	_ remote.Notifier = (*Fake)(nil)
 	_ remote.Feeder   = (*Fake)(nil)
+
+	_ remote.ConditionalRemote = (*Fake)(nil)
+	_ remote.QuotaReporter     = (*Fake)(nil)
 )
+
+// ErrFull is the fake's upload error while Full is set.
+var ErrFull = errors.New("fake: the account is full")
+
+// QuotaFull implements remote.QuotaReporter.
+func (f *Fake) QuotaFull(err error) bool { return errors.Is(err, ErrFull) }
 
 // New returns an empty fake remote.
 func New() *Fake {
@@ -457,6 +473,9 @@ func (f *Fake) Put(ctx context.Context, p string, in io.Reader, size int64, mtim
 	if err != nil {
 		return store.Entry{}, err
 	}
+	if f.Full.Load() {
+		return store.Entry{}, ErrFull
+	}
 	if int64(len(b)) != size {
 		return store.Entry{}, fmt.Errorf("fake: put %s: got %d bytes, want %d", p, len(b), size)
 	}
@@ -473,6 +492,27 @@ func (f *Fake) Put(ctx context.Context, p string, in io.Reader, size int64, mtim
 	f.mtimes[p] = mtime
 	f.recordLocked(p, false)
 	return f.entryLocked(p), nil
+}
+
+// PutIf implements remote.ConditionalRemote, if Conditional is set. The
+// Fault hook runs before the condition is checked, so a test can change
+// the file there, as another client racing the upload would.
+func (f *Fake) PutIf(ctx context.Context, u service.Upload) (store.Entry, error) {
+	p, base := u.Path, u.Base
+	if !f.Conditional {
+		return store.Entry{}, service.ErrNotSupported
+	}
+	if err := f.fault(ctx, OpPutIf, p); err != nil {
+		return store.Entry{}, err
+	}
+	f.mu.Lock()
+	c, exists := f.files[p]
+	f.mu.Unlock()
+	switch {
+	case base == "" && exists, base != "" && (!exists || MD5(string(c)) != base):
+		return store.Entry{}, service.ErrChanged
+	}
+	return f.Put(ctx, p, u.Content, u.Size, u.MTime)
 }
 
 // Mkdir implements remote.Remote.

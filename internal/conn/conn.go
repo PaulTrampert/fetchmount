@@ -49,6 +49,12 @@ const (
 	// AuthFailed: the last probe was refused for its credentials. Requests
 	// fail at once, as when Offline, until a probe succeeds.
 	AuthFailed
+	// Throttled: the remote answers, but asked its clients to slow down
+	// (HTTP 429 or 503, PLAN.md M7b). Requests are still attempted (rclone
+	// waits as it was asked); calls that go quiet meanwhile aren't stuck,
+	// and probes that fail or time out don't make it Offline. It lasts at
+	// least Options.ThrottleHold after the last sign of throttling.
+	Throttled
 )
 
 // Down reports whether requests that need the network should fail at once
@@ -63,6 +69,8 @@ func (s State) String() string {
 		return "offline"
 	case AuthFailed:
 		return "auth"
+	case Throttled:
+		return "throttled"
 	default:
 		return "degraded"
 	}
@@ -98,6 +106,13 @@ type Options struct {
 	// on every connection), rarely enough not to hammer a sign-in server.
 	// Retry probes at once.
 	AuthInterval time.Duration
+	// Throttle tells an error that means "slow down" apart, with how long
+	// the remote asked to wait (0 if it didn't say). Nil: never.
+	Throttle func(error) (time.Duration, bool)
+	// ThrottleHold is how long Throttled lasts after the last sign of it,
+	// if the remote didn't say how long to wait (default 1m): long enough
+	// not to flicker between requests that rclone retries.
+	ThrottleHold time.Duration
 	Log          *slog.Logger
 }
 
@@ -115,6 +130,7 @@ type Monitor struct {
 	probeAt  time.Time // when it started
 	probeGen int       // which probe that is: an abandoned one doesn't clear probing
 	authErr  string    // why the last probe was refused, while AuthFailed
+	until    time.Time // throttled until then
 	subs     []func(State)
 }
 
@@ -135,6 +151,9 @@ func New(o Options) *Monitor {
 	}
 	if o.AuthInterval <= 0 {
 		o.AuthInterval = 5 * time.Minute
+	}
+	if o.ThrottleHold <= 0 {
+		o.ThrottleHold = time.Minute
 	}
 	if o.Log == nil {
 		o.Log = slog.New(slog.DiscardHandler)
@@ -191,16 +210,61 @@ func (m *Monitor) Report(err error) {
 		m.mu.Lock()
 		m.lastOK = time.Now()
 		m.mu.Unlock()
-		m.set(Online)
+		m.set(m.answering())
+		return
+	}
+	if d, ok := m.throttle(err); ok {
+		m.Throttled(d)
 		return
 	}
 	m.mu.Lock()
 	st := m.state
+	throttled := m.throttledLocked()
 	m.mu.Unlock()
+	if throttled {
+		// Most likely rclone giving up on a throttled request; a probe
+		// would only add to the load.
+		return
+	}
 	if st == Online {
 		m.set(Degraded)
 	}
 	m.Kick()
+}
+
+// Throttled records that the remote asked to slow down, for d (0: it
+// didn't say): the state is Throttled for at least ThrottleHold, unless
+// the credentials were refused.
+func (m *Monitor) Throttled(d time.Duration) {
+	m.mu.Lock()
+	if u := time.Now().Add(max(d, m.o.ThrottleHold)); u.After(m.until) {
+		m.until = u
+	}
+	st := m.state
+	m.mu.Unlock()
+	if st != AuthFailed {
+		m.set(Throttled)
+	}
+}
+
+func (m *Monitor) throttle(err error) (time.Duration, bool) {
+	if m.o.Throttle == nil {
+		return 0, false
+	}
+	return m.o.Throttle(err)
+}
+
+func (m *Monitor) throttledLocked() bool { return time.Now().Before(m.until) }
+
+// answering is the state for a remote that just answered: Online, or
+// still Throttled.
+func (m *Monitor) answering() State {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.throttledLocked() {
+		return Throttled
+	}
+	return Online
 }
 
 // NetworkChanged reports a change in the network configuration (a link,
@@ -298,6 +362,9 @@ func (m *Monitor) nextProbe() time.Duration {
 		return d
 	case AuthFailed:
 		return m.o.AuthInterval
+	case Throttled:
+		// When it should be over (a probe ends it).
+		return max(time.Until(m.until), m.o.MinBackoff)
 	default:
 		return m.o.MinBackoff
 	}
@@ -315,8 +382,13 @@ func (m *Monitor) probe(ctx context.Context) {
 		// its account would flap the state, and fail reads, until it
 		// returned. Only a success abandons one, so they can't pile up.
 		if !m.lastOK.After(m.probeAt) {
+			throttled := m.throttledLocked()
 			m.mu.Unlock()
 			m.o.Log.Debug("previous probe still running")
+			if throttled {
+				m.set(Throttled) // waiting out the throttling, most likely
+				return
+			}
 			m.set(Offline)
 			return
 		}
@@ -358,13 +430,26 @@ func (m *Monitor) probe(ctx context.Context) {
 		m.set(AuthFailed)
 		return
 	}
+	if d, ok := m.throttle(err); err != nil && ok {
+		m.Throttled(d)
+		return
+	}
 	if err != nil {
 		m.o.Log.Debug("probe failed", "err", err, "after", time.Since(start).Round(time.Millisecond))
+		m.mu.Lock()
+		throttled := m.throttledLocked()
+		m.mu.Unlock()
+		if throttled {
+			// rclone waiting out the throttling within the probe's time,
+			// most likely, rather than an outage.
+			m.set(Throttled)
+			return
+		}
 		m.set(Offline)
 		return
 	}
 	m.mu.Lock()
 	m.lastOK = time.Now()
 	m.mu.Unlock()
-	m.set(Online)
+	m.set(m.answering())
 }

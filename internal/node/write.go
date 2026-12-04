@@ -3,6 +3,7 @@ package node
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path"
 	"slices"
@@ -13,6 +14,8 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/PaulTrampert/cloud-fs/internal/backing"
+	"github.com/PaulTrampert/cloud-fs/internal/remote"
+	"github.com/PaulTrampert/cloud-fs/internal/service"
 	"github.com/PaulTrampert/cloud-fs/internal/store"
 )
 
@@ -119,6 +122,64 @@ func (m *Manager) caseClash(tx *store.Tx, parent int64, name string, except ...i
 	return nil
 }
 
+// remoteTakes refuses name in directory prel (a local path) if the remote
+// wouldn't take it (PLAN.md M7b): a name its service doesn't allow
+// (EINVAL), or a path over its length limit (ENAMETOOLONG), counting the
+// longest path inside directory dir, if dir isn't 0 (a folder being
+// renamed). Refused at once, the app says so; accepted, the upload would
+// fail again and again. Local-only names never reach the remote.
+func (m *Manager) remoteTakes(tx *store.Tx, prel, name string, dir int64) error {
+	if m.wo.Ignore.Match(name) {
+		return nil
+	}
+	t := m.traits()
+	rel := path.Join(prel, name)
+	err := t.CheckPath(rel)
+	if err == nil && dir != 0 && t.MaxPath > 0 {
+		inside, lerr := longestInside(tx, dir)
+		if lerr != nil {
+			return lerr
+		}
+		if n := remote.UTF16Len(rel) + inside; n > t.MaxPath {
+			err = fmt.Errorf("%w: %d characters inside, over %d", service.ErrPathTooLong, n, t.MaxPath)
+		}
+	}
+	switch {
+	case errors.Is(err, service.ErrPathTooLong):
+		m.log.Warn("refused: the path would be too long for the remote", "path", rel, "err", err)
+		return syscall.ENAMETOOLONG
+	case errors.Is(err, service.ErrNameNotAllowed):
+		m.log.Warn("refused: the remote doesn't allow the name", "path", rel, "err", err)
+		return syscall.EINVAL
+	}
+	return err
+}
+
+// longestInside is the length (in UTF-16 code units, with the "/" before
+// it) of the longest path inside directory dir.
+func longestInside(tx *store.Tx, dir int64) (int, error) {
+	kids, err := tx.Children(dir)
+	if err != nil {
+		return 0, err
+	}
+	most := 0
+	for _, k := range kids {
+		if k.LocalOnly {
+			continue
+		}
+		n := 1 + remote.UTF16Len(k.Name)
+		if k.IsDir() {
+			inside, err := longestInside(tx, k.ID)
+			if err != nil {
+				return 0, err
+			}
+			n += inside
+		}
+		most = max(most, n)
+	}
+	return most, nil
+}
+
 // Create creates and opens a new file (FUSE create). The returned file is
 // open read-write (append-only if flags has O_APPEND) and counts as a
 // writer until CloseWriter.
@@ -137,6 +198,9 @@ func (m *Manager) Create(ctx context.Context, parent int64, name string, mode ui
 			return syscall.EEXIST
 		}
 		if err := m.caseClash(tx, parent, name); err != nil {
+			return err
+		}
+		if err := m.remoteTakes(tx, prel, name, 0); err != nil {
 			return err
 		}
 		rel = path.Join(prel, name)
@@ -196,6 +260,9 @@ func (m *Manager) Mkdir(ctx context.Context, parent int64, name string, mode uin
 			return syscall.EEXIST
 		}
 		if err := m.caseClash(tx, parent, name); err != nil {
+			return err
+		}
+		if err := m.remoteTakes(tx, prel, name, 0); err != nil {
 			return err
 		}
 		rel = path.Join(prel, name)
@@ -362,6 +429,15 @@ func (m *Manager) Rename(ctx context.Context, parent int64, name string, newPare
 		}
 		if err := m.caseClash(tx, newParent, newName, src.ID); err != nil {
 			return journal{}, err
+		}
+		if newName != name || newParent != parent {
+			var dir int64
+			if src.IsDir() {
+				dir = src.ID
+			}
+			if err := m.remoteTakes(tx, nprel, newName, dir); err != nil {
+				return journal{}, err
+			}
 		}
 		// A link file (a Google Doc) keeps its extension, which says what
 		// it is, and nothing replaces one: that would replace the

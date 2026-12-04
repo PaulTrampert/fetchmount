@@ -97,10 +97,9 @@ func (w *Watcher) checkFeed(ctx context.Context) error {
 	}
 	changes, next, err := cf.Changes(ctx, w.cursor)
 	if w.o.Conn != nil && ctx.Err() == nil {
-		// The service answered, even if to refuse the cursor or to ask
-		// for patience: it is reachable.
-		var te *service.ThrottledError
-		if errors.Is(err, service.ErrExpired) || errors.As(err, &te) {
+		// The service answered, even if to refuse the cursor: it is
+		// reachable. Asking for patience is reported as such (Throttled).
+		if errors.Is(err, service.ErrExpired) {
 			w.o.Conn.Report(nil)
 		} else {
 			w.o.Conn.Report(err)

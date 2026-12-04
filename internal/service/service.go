@@ -73,6 +73,51 @@ type Registration struct {
 	// to list it (Drive's Google Docs, for instance). They override the
 	// remote's config section. An error is a setting with a bad value.
 	Options func(setting func(key string) (string, bool)) (map[string]string, error)
+	// CheckName, if set, says whether the service allows name for a file
+	// or folder (in rclone's names: characters rclone encodes don't
+	// count). It returns an error wrapping ErrNameNotAllowed if not. It
+	// must not need the network: the mount asks before every create.
+	CheckName func(name string) error
+}
+
+// ErrNameNotAllowed and ErrPathTooLong are returned for names and paths a
+// service won't take (PLAN.md M7b), so they are refused when made, not
+// failed on every upload.
+var (
+	ErrNameNotAllowed = errors.New("the service doesn't allow this name")
+	ErrPathTooLong    = errors.New("the path is too long for the service")
+)
+
+// CheckName applies service svc's CheckName to name; nil if svc has none.
+func CheckName(svc, name string) error {
+	mu.Lock()
+	r := services[svc]
+	mu.Unlock()
+	if r.CheckName == nil {
+		return nil
+	}
+	return r.CheckName(name)
+}
+
+// HasNameRules reports whether service svc checks names.
+func HasNameRules(svc string) bool {
+	mu.Lock()
+	defer mu.Unlock()
+	return services[svc].CheckName != nil
+}
+
+// QuotaReporter is implemented by services that can tell a full account
+// apart from other failures (PLAN.md M7b): an upload refused for it waits
+// for space instead of being retried and given up.
+type QuotaReporter interface {
+	QuotaFull(err error) bool
+}
+
+// PathLimiter is implemented by services with a limit on path length.
+type PathLimiter interface {
+	// MaxPath is the longest path allowed below the Fs's root, in UTF-16
+	// code units of rclone's names.
+	MaxPath() int
 }
 
 var (
@@ -284,16 +329,35 @@ type Link struct {
 // isn't the version the upload was based on.
 var ErrChanged = errors.New("service: the remote file changed")
 
+// ErrNotSupported is returned by an optional operation the service can't
+// do in this case; the caller does it the generic way.
+var ErrNotSupported = errors.New("service: not supported here")
+
 // ConditionalPutter is implemented by services that can upload on
 // condition that the file is still the version the local change was based
 // on (OneDrive's If-Match, PLAN.md §9), so a change made on the remote
-// between the outbox's check and the upload becomes a conflict.
+// between the outbox's check and the upload becomes a conflict. Its
+// uploads also resume: a failed one, tried again with the same content,
+// carries on where it stopped (PLAN.md M7b).
 type ConditionalPutter interface {
-	// PutIf replaces the content of existing file o with size bytes from
-	// in, if its content is still the one with hash base (in rclone's
-	// form, of the hash type the service lists), and returns the updated
-	// object. It returns ErrChanged if it isn't.
-	PutIf(ctx context.Context, o fs.Object, in fs.ObjectInfo, r Reader, base string) (fs.Object, error)
+	// PutIf uploads u and returns the new object. It returns ErrChanged
+	// if u's condition fails, before or during the upload, and
+	// ErrNotSupported if it can't upload on condition here (nothing has
+	// been written then).
+	PutIf(ctx context.Context, u Upload) (fs.Object, error)
+}
+
+// Upload is a conditional upload (ConditionalPutter).
+type Upload struct {
+	Path    string // relative to the Fs's root, in rclone's names
+	Content Reader
+	Size    int64
+	MTime   time.Time
+	// Hash is the content's hash, and Base the condition: with Base "",
+	// nothing is at Path; else the file there still has content with hash
+	// Base. Both are rclone's form of the Fs's hash type (lower-case hex);
+	// Hash may be "" if unknown, and then the upload won't resume.
+	Hash, Base string
 }
 
 // Reader is the content of an upload: an io.Reader that can also start

@@ -16,6 +16,7 @@ import (
 	"io"
 	"log/slog"
 	"path"
+	"sync/atomic"
 	"time"
 
 	"github.com/PaulTrampert/cloud-fs/internal/activity"
@@ -23,6 +24,7 @@ import (
 	"github.com/PaulTrampert/cloud-fs/internal/node"
 	"github.com/PaulTrampert/cloud-fs/internal/pause"
 	"github.com/PaulTrampert/cloud-fs/internal/remote"
+	"github.com/PaulTrampert/cloud-fs/internal/service"
 	"github.com/PaulTrampert/cloud-fs/internal/store"
 )
 
@@ -59,8 +61,22 @@ type Worker struct {
 	// Relist, if set, asks for remote directory dir to be listed again
 	// soon (a delete that was refused left the file there).
 	Relist func(dir string)
+	// FullRetry is how long an upload refused for a full account waits
+	// before it is tried again (PLAN.md M7b); Sync Now tries at once.
+	FullRetry time.Duration
 
 	wake chan struct{}
+	full atomic.Bool
+}
+
+// Full reports whether the last upload was refused because the remote's
+// account is full (until one succeeds).
+func (w *Worker) Full() bool { return w.full.Load() }
+
+// quotaFull reports whether err says the remote's account is full.
+func (w *Worker) quotaFull(err error) bool {
+	q, ok := w.r.(remote.QuotaReporter)
+	return ok && q.QuotaFull(err)
 }
 
 // New returns a worker; call Run to start it.
@@ -69,6 +85,7 @@ func New(db *store.DB, r remote.Remote, nodes *node.Manager, c *conn.Monitor, ti
 		db: db, r: r, nodes: nodes, conn: c, log: log,
 		Timeout:     timeout,
 		MaxAttempts: 10,
+		FullRetry:   15 * time.Minute,
 		Backoff: func(a int) time.Duration {
 			return min(time.Second<<min(a-1, 10), time.Minute)
 		},
@@ -82,6 +99,16 @@ func (w *Worker) Wake() {
 	case w.wake <- struct{}{}:
 	default:
 	}
+}
+
+// RetryNow tries waiting ops at once (Sync Now): after a failure, or
+// while the remote is full.
+func (w *Worker) RetryNow(ctx context.Context) error {
+	if err := w.db.RetryAllNow(ctx); err != nil {
+		return err
+	}
+	w.Wake()
+	return nil
 }
 
 // Run processes the outbox until ctx ends.
@@ -173,6 +200,35 @@ func (w *Worker) process(ctx context.Context, op *store.Op) {
 		// A conflict, but the file is open for writing: not a failure.
 		log.Info("conflict waits for the file to be closed")
 		if err := w.db.RetryOp(ctx, op.ID, op.Attempts, time.Now().Add(busyRetry), err.Error()); err != nil {
+			log.Error("outbox: recording failure", "err", err)
+		}
+		return
+	}
+	if d, ok := remote.ThrottleOf(err); ok {
+		// The remote asked to slow down: wait as asked (or as the backoff
+		// says), without counting it against the change. Not the file's
+		// error either: the app shows the remote as throttled.
+		w.report(err)
+		w.Activity.Abandon(op.NodeID)
+		d = max(d, w.Backoff(op.Attempts+1))
+		log.Info("the remote asked to slow down; will retry", "in", d)
+		if err := w.db.RetryOp(ctx, op.ID, op.Attempts, time.Now().Add(d), err.Error()); err != nil {
+			log.Error("outbox: recording failure", "err", err)
+		}
+		return
+	}
+	if w.quotaFull(err) {
+		// Not the change's fault, and not to be given up: it waits for
+		// space, holding the queue behind it (which keeps order), and is
+		// the file's error meanwhile. The remote answered: it's online.
+		if !w.Full() {
+			log.Warn("the remote is full; uploads wait for space", "err", err)
+		}
+		w.full.Store(true)
+		w.report(nil)
+		ev.Err = "the remote is full: " + err.Error()
+		w.Activity.Finish(op.NodeID, ev, true)
+		if err := w.db.RetryOp(ctx, op.ID, op.Attempts, time.Now().Add(w.FullRetry), err.Error()); err != nil {
 			log.Error("outbox: recording failure", "err", err)
 		}
 		return
@@ -272,14 +328,39 @@ func (w *Worker) upload(ctx context.Context, op *store.Op) error {
 	var entry store.Entry
 	err = w.call(ctx, func(ctx context.Context, progress func()) error {
 		defer snap.Close()
+		in := &progressReader{r: snap, progress: progress}
+		if cr, ok := w.r.(remote.ConditionalRemote); ok {
+			if base, ok := uploadBase(snap); ok {
+				var err error
+				entry, err = cr.PutIf(ctx, service.Upload{
+					Path: op.Path, Content: in, Size: snap.Size, MTime: snap.MTime,
+					Hash: snap.Hash, Base: base,
+				})
+				if !errors.Is(err, service.ErrNotSupported) {
+					return err
+				}
+				if _, err := snap.Seek(0, io.SeekStart); err != nil {
+					return err
+				}
+			}
+		}
 		var err error
-		entry, err = w.r.Put(ctx, op.Path, &progressReader{r: snap, progress: progress}, snap.Size, snap.MTime)
+		entry, err = w.r.Put(ctx, op.Path, in, snap.Size, snap.MTime)
 		return err
 	})
+	if errors.Is(err, service.ErrChanged) {
+		// Someone changed the file between the check and the upload,
+		// and the remote refused it: check again, which makes it a
+		// conflict (or finds it done).
+		w.log.Info("the remote file changed during the upload; checking again", "path", op.Path)
+		w.report(nil)
+		return w.recheckUpload(ctx, op)
+	}
 	if err != nil {
 		return err
 	}
 	w.report(nil)
+	w.full.Store(false)
 	v := store.Version{Hash: snap.Hash, ETag: entry.RemoteID, Size: snap.Size, MTime: entry.MTime}
 	if entry.Hash != "" {
 		v.Hash = entry.Hash
@@ -288,6 +369,38 @@ func (w *Worker) upload(ctx context.Context, op *store.Op) error {
 		v.MTime = snap.MTime
 	}
 	return w.nodes.UploadDone(ctx, op, snap.Seq, v)
+}
+
+// uploadBase returns the condition for uploading snap (see
+// remote.ConditionalRemote): the version its content was based on, or ""
+// for a new file. It reports false if that isn't known by hash.
+func uploadBase(snap *node.Snapshot) (string, bool) {
+	switch {
+	case !snap.OnRemote:
+		return "", true
+	case snap.Expect != nil && snap.Expect.Hash != "":
+		return snap.Expect.Hash, true
+	}
+	return "", false
+}
+
+// recheckUpload runs checkUpload for op again, after a conditional upload
+// found the remote file changed. If that finds nothing to do about it
+// (the change was undone meanwhile), the upload is tried again later.
+func (w *Worker) recheckUpload(ctx context.Context, op *store.Op) error {
+	snap, err := w.nodes.Snapshot(ctx, op.NodeID, w.r.HashType())
+	if errors.Is(err, node.ErrNothingToUpload) {
+		return w.db.FinishOp(ctx, op.ID)
+	}
+	if err != nil {
+		return err
+	}
+	defer snap.Close()
+	done, err := w.checkUpload(ctx, op, snap)
+	if err != nil || done {
+		return err
+	}
+	return fmt.Errorf("outbox: %w; trying again", service.ErrChanged)
 }
 
 // stat looks at the remote path p.
@@ -402,7 +515,16 @@ func (w *Worker) report(err error) {
 func (w *Worker) call(ctx context.Context, fn func(ctx context.Context, progress func()) error) error {
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
-	wd := time.AfterFunc(w.Timeout, func() { cancel(ErrStalled) })
+	var wd *time.Timer
+	wd = time.AfterFunc(time.Hour, func() {
+		if w.conn != nil && w.conn.State() == conn.Throttled {
+			// rclone waiting as the remote asked: not stuck.
+			wd.Reset(w.Timeout)
+			return
+		}
+		cancel(ErrStalled)
+	})
+	wd.Reset(w.Timeout) // armed once wd is set, which the func reads
 	defer wd.Stop()
 	// A call that goes quiet asks for a probe, so a hung connection is
 	// noticed long before the timeout.
@@ -445,6 +567,15 @@ func (p *progressReader) Read(b []byte) (int, error) {
 		p.progress()
 	}
 	return n, err
+}
+
+// Seek lets a conditional upload resume (service.Reader).
+func (p *progressReader) Seek(offset int64, whence int) (int64, error) {
+	s, ok := p.r.(io.Seeker)
+	if !ok {
+		return 0, errors.New("outbox: content can't seek")
+	}
+	return s.Seek(offset, whence)
 }
 
 // eventKind names op kind k in activity events.

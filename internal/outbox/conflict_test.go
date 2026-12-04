@@ -266,3 +266,53 @@ func TestConflictWaitsForWriter(t *testing.T) {
 		t.Errorf("copy %q", c)
 	}
 }
+
+// Someone changes the file after the check but before the upload lands:
+// a conditional upload is refused, and the change becomes a conflict
+// instead of overwriting theirs.
+func TestConditionalUploadRace(t *testing.T) {
+	e := setup(t)
+	e.nodes.Host = "test"
+	e.r.Conditional = true
+	id := e.editStub(t, "mine")
+	e.r.SetFault(func(ctx context.Context, op, p string) error {
+		if op == remotetest.OpPutIf && p == "old.txt" {
+			e.r.SetFault(nil)
+			e.r.SetFile("old.txt", "theirs", later) // just after the check
+		}
+		return nil
+	})
+	e.run(t)
+	e.enqueue(t, store.Op{Kind: store.OpUpload, NodeID: id, Path: "old.txt"})
+	e.drained(t)
+	if c, _ := e.r.Content("old.txt"); c != "theirs" {
+		t.Errorf("remote old.txt = %q: their version was overwritten", c)
+	}
+	if c, _ := e.r.Content(copyName("old.txt")); c != "mine" {
+		t.Errorf("remote copy = %q", c)
+	}
+	if cs := e.conflicts(t); len(cs) != 1 || cs[0].Kind != store.ConflictBothChanged {
+		t.Errorf("conflicts %+v", cs)
+	}
+}
+
+// Without a race, a conditional upload goes through, new file or not.
+func TestConditionalUpload(t *testing.T) {
+	e := setup(t).wired()
+	e.r.Conditional = true
+	id := e.editStub(t, "mine")
+	e.run(t)
+	e.enqueue(t, store.Op{Kind: store.OpUpload, NodeID: id, Path: "old.txt"})
+	e.drained(t)
+	nid := e.file(t, "new.txt", "fresh")
+	e.enqueue(t, store.Op{Kind: store.OpUpload, NodeID: nid, Path: "new.txt"})
+	e.drained(t)
+	for p, want := range map[string]string{"old.txt": "mine", "new.txt": "fresh"} {
+		if c, _ := e.r.Content(p); c != want {
+			t.Errorf("remote %s = %q", p, c)
+		}
+	}
+	if e.r.Calls(remotetest.OpPutIf, "old.txt") != 1 || e.r.Calls(remotetest.OpPutIf, "new.txt") != 1 || len(e.conflicts(t)) != 0 {
+		t.Errorf("putif calls %d/%d, conflicts %d", e.r.Calls(remotetest.OpPutIf, "old.txt"), e.r.Calls(remotetest.OpPutIf, "new.txt"), len(e.conflicts(t)))
+	}
+}

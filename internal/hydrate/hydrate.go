@@ -319,10 +319,17 @@ func (h *Hydrator) download(ctx context.Context, cancel context.CancelCauseFunc,
 
 	// Watchdog: cancel if no bytes arrive for h.timeout (including the
 	// time to open the object).
-	wd := time.AfterFunc(h.timeout, func() {
+	var wd *time.Timer
+	wd = time.AfterFunc(time.Hour, func() {
+		if h.Conn != nil && h.Conn.State() == conn.Throttled {
+			// rclone waiting as the remote asked: not stuck.
+			wd.Reset(h.timeout)
+			return
+		}
 		cancel(ErrStalled)
 		h.report(ErrStalled)
 	})
+	wd.Reset(h.timeout) // armed once wd is set, which the func reads
 	defer wd.Stop()
 	slow := h.slowTimer()
 	defer slow.Stop()

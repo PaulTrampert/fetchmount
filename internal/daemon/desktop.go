@@ -39,6 +39,9 @@ type desktop struct {
 	keeper  *space.Keeper
 	// resumed is called after syncing is resumed (wakes the outbox).
 	resumed func()
+	// full and retryNow are the outbox's (set once it exists).
+	full     func() bool
+	retryNow func(context.Context) error
 
 	bus *dbus.Conn
 	svc *dbusapi.Service
@@ -223,11 +226,17 @@ func (d *desktop) Resolve(ctx context.Context, id int64, keep string) error {
 	return d.nodes.Resolve(ctx, id, keep)
 }
 
-// Refresh implements dbusapi.Backend. Offline, it also checks at once
-// whether the remote is back (Sync Now, cloudfs refresh).
+// Refresh implements dbusapi.Backend (Sync Now, cloudfs refresh). Offline,
+// it also checks at once whether the remote is back; and changes waiting
+// after a failure, or for space, are tried again at once.
 func (d *desktop) Refresh(ctx context.Context) error {
 	if d.mon.State() != conn.Online {
 		d.mon.Retry()
+	}
+	if d.retryNow != nil {
+		if err := d.retryNow(ctx); err != nil {
+			return err
+		}
 	}
 	return d.watcher.Refresh(ctx)
 }
@@ -278,6 +287,7 @@ func (d *desktop) Info(ctx context.Context) (map[string]any, error) {
 		"syncing":       int64(syncing),
 		"errors":        int64(errs),
 		"paused":        d.gate.Paused(),
+		"quota_full":    d.full != nil && d.full(),
 		// Space (PLAN.md §8.8); limits of 0 are off.
 		"pinned_size":    u.Pinned,
 		"pinned_missing": u.PinnedMissing,

@@ -19,6 +19,8 @@ import (
 	"github.com/rclone/rclone/backend/drive"
 	"github.com/rclone/rclone/fs/config/configstruct"
 
+	"google.golang.org/api/googleapi"
+
 	"github.com/PaulTrampert/cloud-fs/internal/service"
 	"github.com/PaulTrampert/cloud-fs/internal/service/rcauth"
 )
@@ -328,4 +330,21 @@ func (s *Service) Changes(ctx context.Context, cursor string) ([]service.Change,
 		}
 		return out, cl.NewStartPageToken, nil
 	}
+}
+
+var _ service.QuotaReporter = (*Service)(nil)
+
+// QuotaFull implements service.QuotaReporter: Drive answers 403 with
+// reason storageQuotaExceeded when the account is full.
+func (s *Service) QuotaFull(err error) bool {
+	var ge *googleapi.Error
+	if !errors.As(err, &ge) {
+		return false
+	}
+	for _, e := range ge.Errors {
+		if e.Reason == "storageQuotaExceeded" {
+			return true
+		}
+	}
+	return false
 }

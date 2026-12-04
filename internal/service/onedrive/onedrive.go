@@ -4,11 +4,13 @@
 package onedrive
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -18,7 +20,11 @@ import (
 
 	"github.com/rclone/rclone/backend/onedrive"
 	"github.com/rclone/rclone/backend/onedrive/api"
+	"github.com/rclone/rclone/fs"
 	"github.com/rclone/rclone/fs/config/configstruct"
+	"github.com/rclone/rclone/fs/fshttp"
+	"github.com/rclone/rclone/fs/hash"
+	"github.com/rclone/rclone/lib/encoder"
 
 	"github.com/PaulTrampert/cloud-fs/internal/service"
 	"github.com/PaulTrampert/cloud-fs/internal/service/rcauth"
@@ -28,7 +34,7 @@ import (
 const Name = "onedrive"
 
 func init() {
-	service.Register(service.Registration{Name: Name, Open: open})
+	service.Register(service.Registration{Name: Name, Open: open, CheckName: checkName})
 }
 
 // graphEndpoints are Microsoft Graph's endpoints per rclone region setting.
@@ -70,10 +76,21 @@ func open(ctx context.Context, env service.Env) (service.Service, error) {
 		return nil, err
 	}
 	root := opt.Enc.FromStandardPath(env.Fs.Root())
+	chunk := int64(opt.ChunkSize)
+	if chunk <= 0 {
+		chunk = defaultChunkSize
+	}
+	log := env.Log
+	if log == nil {
+		log = slog.New(slog.DiscardHandler)
+	}
 	return &Service{
 		client: client, invalidate: src.Invalidate,
 		drive:   api + "/drives/" + url.PathEscape(opt.DriveID),
 		driveID: opt.DriveID, rootPath: root, rootFolder: opt.RootFolderID,
+		newObject: env.Fs.NewObject, enc: opt.Enc, driveType: opt.DriveType, hashType: env.Fs.Hashes().GetOne(), chunkSize: chunk,
+		uploadClient: fshttp.NewClient(ctx), log: log,
+		uploads: sessionsFor(opt.DriveID + "\x00" + opt.RootFolderID + "\x00" + root),
 	}, nil
 }
 
@@ -88,11 +105,27 @@ type Service struct {
 
 	mu     sync.Mutex
 	rootID string
+
+	// For uploads (upload.go).
+	newObject    func(ctx context.Context, p string) (fs.Object, error) // the Fs's NewObject
+	enc          encoder.MultiEncoder
+	driveType    string // rclone's drive_type: personal, business or documentLibrary
+	hashType     hash.Type
+	chunkSize    int64
+	uploadClient *http.Client // without a token: upload URLs are pre-authenticated
+	log          *slog.Logger
+	uploads      *uploads // shared by every Service of the same drive and root (upload.go)
 }
+
+// defaultChunkSize is rclone's default chunk_size: a multiple of 320 KiB,
+// as Graph requires.
+const defaultChunkSize = 10 << 20
 
 var (
 	_ service.Service    = (*Service)(nil)
 	_ service.ChangeFeed = (*Service)(nil)
+
+	_ service.PathLimiter = (*Service)(nil)
 )
 
 // Name implements service.Service.
@@ -108,13 +141,42 @@ type graphError struct {
 
 // get fetches u (absolute, or relative to the drive) into out.
 func (s *Service) get(ctx context.Context, u string, out any) error {
+	return s.do(ctx, http.MethodGet, u, nil, nil, out)
+}
+
+// do sends a request to u (absolute, or relative to the drive) with
+// header and body (JSON; nil for none, emptyBody{} for an empty one), and
+// reads the response into out (if not nil).
+func (s *Service) do(ctx context.Context, method, u string, header http.Header, body, out any) error {
 	if !strings.HasPrefix(u, "https://") && !strings.HasPrefix(u, "http://") {
 		u = s.drive + u
 	}
+	var data []byte
+	switch body.(type) {
+	case nil, emptyBody:
+	default:
+		var err error
+		if data, err = json.Marshal(body); err != nil {
+			return err
+		}
+	}
+	if out == nil {
+		out = &json.RawMessage{}
+	}
 	for attempt := 0; ; attempt++ {
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+		var rd io.Reader
+		if body != nil {
+			rd = bytes.NewReader(data)
+		}
+		req, err := http.NewRequestWithContext(ctx, method, u, rd)
 		if err != nil {
 			return err
+		}
+		for k, v := range header {
+			req.Header[k] = v
+		}
+		if data != nil {
+			req.Header.Set("Content-Type", "application/json")
 		}
 		resp, err := s.client.Do(req)
 		if err != nil {
@@ -129,11 +191,29 @@ func (s *Service) get(ctx context.Context, u string, out any) error {
 	}
 }
 
+// statusError is a Graph error response.
+type statusError struct {
+	status     int
+	text, code string
+	message    string
+}
+
+func (e *statusError) Error() string {
+	return fmt.Sprintf("onedrive: %s: %s %s", e.text, e.code, e.message)
+}
+
 // decode reads a Graph response into out, or turns it into an error.
 func decode(resp *http.Response, out any) error {
 	defer resp.Body.Close()
 	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
-		return json.NewDecoder(resp.Body).Decode(out)
+		if resp.StatusCode == http.StatusNoContent {
+			return nil
+		}
+		err := json.NewDecoder(resp.Body).Decode(out)
+		if errors.Is(err, io.EOF) {
+			return nil
+		}
+		return err
 	}
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
 	var ge graphError
@@ -149,7 +229,7 @@ func decode(resp *http.Response, out any) error {
 	if msg == "" {
 		msg = strings.TrimSpace(string(body))
 	}
-	return fmt.Errorf("onedrive: %s: %s %s", resp.Status, ge.Error.Code, msg)
+	return &statusError{status: resp.StatusCode, text: resp.Status, code: ge.Error.Code, message: msg}
 }
 
 // retryAfter parses a Retry-After header (seconds; Graph doesn't send dates).
