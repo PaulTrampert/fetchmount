@@ -69,10 +69,11 @@ inline QVector<Mount> parseMountinfo(const QByteArray &text)
             continue;
         }
         const QString source = unescape(right[1]);
-        if (!source.startsWith(QLatin1String("fetchmount:"))) {
+        const QLatin1String prefix("fetchmount:");
+        if (!source.startsWith(prefix)) {
             continue;
         }
-        out.append({unescape(left[4]), source.mid(8)});
+        out.append({unescape(left[4]), source.mid(prefix.size())});
     }
     return out;
 }
