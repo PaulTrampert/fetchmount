@@ -21,7 +21,7 @@ from .conflicts import ConflictWindow
 from .daemons import Daemons
 from .state import Folder, Problem
 
-log = logging.getLogger("cloudfs-tray")
+log = logging.getLogger("fetchmount-tray")
 
 
 def _changes(old: list[str], new: list[str]) -> str:
