@@ -1,4 +1,4 @@
-"""The app's window against a fake cloudfs CLI (fake_cloudfs.py) and the fake
+"""The app's window against a fake fetchmount CLI (fake_fetchmount.py) and the fake
 daemon, on a private session bus, without a display. Run through
 run_tests.sh."""
 
@@ -15,10 +15,10 @@ dbus.mainloop.glib.DBusGMainLoop(set_as_default=True)
 
 from PySide6.QtWidgets import QApplication, QCheckBox, QComboBox, QLabel, QLineEdit, QPushButton, QWidget  # noqa: E402
 
-from cloudfs_tray import providers  # noqa: E402
-from cloudfs_tray.conflicts import ConflictWindow  # noqa: E402
-from cloudfs_tray.daemons import Daemons  # noqa: E402
-from cloudfs_tray.window import MainWindow  # noqa: E402
+from fetchmount_tray import providers  # noqa: E402
+from fetchmount_tray.conflicts import ConflictWindow  # noqa: E402
+from fetchmount_tray.daemons import Daemons  # noqa: E402
+from fetchmount_tray.window import MainWindow  # noqa: E402
 from test_tray import Fake, until  # noqa: E402
 
 app = QApplication.instance() or QApplication(sys.argv[:1])
@@ -34,8 +34,8 @@ class WindowTest(unittest.TestCase):
         self.dir = tempfile.mkdtemp()
         self.state_path = os.path.join(self.dir, "state.json")
         self.write({})
-        os.environ["FAKE_CLOUDFS_STATE"] = self.state_path
-        os.environ["CLOUDFS_CLI"] = os.path.join(HERE, "fake_cloudfs.py")
+        os.environ["FAKE_FETCHMOUNT_STATE"] = self.state_path
+        os.environ["FETCHMOUNT_CLI"] = os.path.join(HERE, "fake_fetchmount.py")
         self.daemons = Daemons(dbus.SessionBus())
         self.win = MainWindow(self.daemons, ConflictWindow(self.daemons))
         self.addCleanup(self.win.close)
@@ -120,7 +120,7 @@ class WindowTest(unittest.TestCase):
         self.button(self.row("work"), "action:resolve").click()
         cw = self.win.conflicts
         until("scoped", lambda: cw.isVisible() and cw.summary.text() == "1 unresolved conflict in work")
-        self.assertEqual(cw.windowTitle(), "Sync Conflicts in work — cloud-fs")
+        self.assertEqual(cw.windowTitle(), "Sync Conflicts in work — fetchmount")
         cw.present()  # from the tray: every folder
         until("all", lambda: cw.summary.text() == "2 unresolved conflicts")
         cw.close()
@@ -232,6 +232,18 @@ class WindowTest(unittest.TestCase):
         d.findChild(QPushButton, "remove").click()
         until("removed", lambda: "remote delete nas" in self.args())
         self.assertIn("profile remove nas --force", self.args())
+
+    def test_remove_from_before_the_rename(self):
+        # Remotes the app made while the project was called cloud-fs carry
+        # the old description; removing the folder still removes them.
+        show = {"name": "nas", "type": "sftp", "settings": {"host": "nas.lan", "description": "Set up by the cloud-fs app"},
+                "secrets": []}
+        self.load(rows=[SFTP_ROW], shows={"nas": show})
+        self.win.act(self.win.folders()[0], providers.BY_ID["sftp"], "remove")
+        d = self.win.dialog
+        until("description read", lambda: d.description == "Set up by the cloud-fs app")
+        d.findChild(QPushButton, "remove").click()
+        until("removed", lambda: "remote delete nas" in self.args())
 
 
 if __name__ == "__main__":

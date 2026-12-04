@@ -8,7 +8,7 @@ import (
 
 	"github.com/rclone/rclone/fs"
 
-	"github.com/PaulTrampert/cloud-fs/internal/service"
+	"github.com/PaulTrampert/fetchmount/internal/service"
 )
 
 // Google Docs, Sheets, Slides, … have no content of their own to
@@ -36,7 +36,7 @@ const (
 const exportFormats = "docx,xlsx,pptx,svg"
 
 // options returns the rclone options for a Drive remote: skip_gdocs
-// leaves documents out (whatever the remote's own config says; `cloudfs
+// leaves documents out (whatever the remote's own config says; `fetchmount
 // remote add` used to set it).
 func options(setting func(string) (string, bool)) (map[string]string, error) {
 	mode, err := gdocsMode(setting)
@@ -101,9 +101,9 @@ func (Docs) Link(ctx context.Context, o fs.Object) (service.Link, bool) {
 
 // LinkContent is a link file's content (PLAN.md §11.1). The header isn't
 // "[Desktop Entry]", so content sniffers don't take it for a .desktop
-// file; `cloudfs open-link` reads URL.
+// file; `fetchmount open-link` reads URL.
 func LinkContent(name, url, id string) []byte {
-	return fmt.Appendf(nil, "[CloudFS Link]\nName=%s\nURL=%s\nRemoteId=%s\n", oneLine(name), url, id)
+	return fmt.Appendf(nil, "[fetchmount Link]\nName=%s\nURL=%s\nRemoteId=%s\n", oneLine(name), url, id)
 }
 
 func oneLine(s string) string { return strings.NewReplacer("\n", " ", "\r", " ").Replace(s) }

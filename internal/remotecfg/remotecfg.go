@@ -1,4 +1,4 @@
-// Package remotecfg sets up rclone remotes in cloud-fs's own rclone config
+// Package remotecfg sets up rclone remotes in fetchmount's own rclone config
 // file (PLAN.md §14, M5), using rclone's config code as a library: no
 // rclone program is needed.
 //
@@ -28,16 +28,16 @@ import (
 	"github.com/unknwon/goconfig"
 
 	// Every backend can be set up, as every backend can be used (M4).
-	_ "github.com/PaulTrampert/cloud-fs/internal/remote"
+	_ "github.com/PaulTrampert/fetchmount/internal/remote"
 )
 
 // EnvPath names the environment variable that overrides the default
-// location of cloud-fs's rclone config file.
-const EnvPath = "CLOUDFS_REMOTES"
+// location of fetchmount's rclone config file.
+const EnvPath = "FETCHMOUNT_REMOTES"
 
-// DefaultPath returns where cloud-fs keeps its remotes: override if set,
-// else $CLOUDFS_REMOTES, else $XDG_CONFIG_HOME/cloudfs/remotes.conf. It is
-// a file in rclone's format, separate from rclone's own, so cloud-fs never
+// DefaultPath returns where fetchmount keeps its remotes: override if set,
+// else $FETCHMOUNT_REMOTES, else $XDG_CONFIG_HOME/fetchmount/remotes.conf. It is
+// a file in rclone's format, separate from rclone's own, so fetchmount never
 // changes a remote rclone uses (and the other way round).
 func DefaultPath(override string) (string, error) {
 	if override != "" {
@@ -50,7 +50,7 @@ func DefaultPath(override string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return filepath.Join(dir, "cloudfs", "remotes.conf"), nil
+	return filepath.Join(dir, "fetchmount", "remotes.conf"), nil
 }
 
 // RcloneDefaultPath returns the config file rclone itself would use:
@@ -302,7 +302,7 @@ func Create(ctx context.Context, name, typ string, settings map[string]string, a
 	}
 	ri, err := fs.Find(typ)
 	if err != nil {
-		return fmt.Errorf("unknown remote type %q (see 'cloudfs remote types')", typ)
+		return fmt.Errorf("unknown remote type %q (see 'fetchmount remote types')", typ)
 	}
 	if err := checkKeys(ri, settings); err != nil {
 		return err
@@ -347,11 +347,11 @@ func Reconnect(ctx context.Context, name string, answers map[string]string, ask 
 		return err
 	}
 	if ri.Config == nil {
-		return fmt.Errorf("remote %q (%s) has nothing to reconnect: change its settings with 'cloudfs remote edit'", name, ri.Name)
+		return fmt.Errorf("remote %q (%s) has nothing to reconnect: change its settings with 'fetchmount remote edit'", name, ri.Name)
 	}
 	for k := range answers {
 		if !strings.HasPrefix(k, fs.ConfigKeyEphemeralPrefix) {
-			return fmt.Errorf("%s: only answers to set-up questions (config_…) can be given here; change settings with 'cloudfs remote edit'", k)
+			return fmt.Errorf("%s: only answers to set-up questions (config_…) can be given here; change settings with 'fetchmount remote edit'", k)
 		}
 	}
 	params := toParams(answers)
@@ -534,12 +534,12 @@ func checkKeys(ri *fs.RegInfo, settings map[string]string) error {
 		if k == "type" || strings.HasPrefix(k, fs.ConfigKeyEphemeralPrefix) || ri.Options.Get(k) != nil {
 			continue
 		}
-		return fmt.Errorf("%s remotes have no setting %q (see 'cloudfs remote types %s')", ri.Name, k, ri.Name)
+		return fmt.Errorf("%s remotes have no setting %q (see 'fetchmount remote types %s')", ri.Name, k, ri.Name)
 	}
 	return nil
 }
 
-// withDefaults adds the settings cloud-fs needs that differ from rclone's
+// withDefaults adds the settings fetchmount needs that differ from rclone's
 // defaults, unless given.
 func withDefaults(_ *fs.RegInfo, settings map[string]string) map[string]string {
 	out := map[string]string{}
@@ -623,8 +623,8 @@ func canonical(o *fs.Option, a string) (string, error) {
 	return a, nil
 }
 
-// explain adjusts rclone's wording for cloud-fs: sign-in on another
-// machine goes through `cloudfs remote authorize`, and Google Drive's
+// explain adjusts rclone's wording for fetchmount: sign-in on another
+// machine goes through `fetchmount remote authorize`, and Google Drive's
 // client ID is required, with a pointer to how to make one.
 func explain(ri *fs.RegInfo, o *fs.Option) *fs.Option {
 	o = o.Copy()
@@ -632,13 +632,13 @@ func explain(ri *fs.RegInfo, o *fs.Option) *fs.Option {
 		o.Default = ""
 	}
 	for _, r := range [][2]string{
-		{"rclone authorize", "cloudfs remote authorize"},
-		{"authenticate rclone", "authenticate cloud-fs"},
-		{"machine running rclone", "machine running cloud-fs"},
-		{"running rclone on", "running cloud-fs on"},
-		{"you will need rclone available", "you will need cloud-fs available"},
-		{"same rclone version", "same cloud-fs version"},
-		{"same rclone\nversion", "same cloud-fs\nversion"},
+		{"rclone authorize", "fetchmount remote authorize"},
+		{"authenticate rclone", "authenticate fetchmount"},
+		{"machine running rclone", "machine running fetchmount"},
+		{"running rclone on", "running fetchmount on"},
+		{"you will need rclone available", "you will need fetchmount available"},
+		{"same rclone version", "same fetchmount version"},
+		{"same rclone\nversion", "same fetchmount\nversion"},
 	} {
 		o.Help = strings.ReplaceAll(o.Help, r[0], r[1])
 	}
@@ -659,5 +659,5 @@ func explain(ri *fs.RegInfo, o *fs.Option) *fs.Option {
 // DriveClientIDHelp is shown with the questions for Google Drive's client ID.
 const DriveClientIDHelp = `Google Drive needs an OAuth client of your own (rclone's shared one is
 being retired). Making one takes a few minutes in the Google Cloud console:
-see docs/remotes.md#google-drive in cloud-fs, or
+see docs/remotes.md#google-drive in fetchmount, or
 https://rclone.org/drive/#making-your-own-client-id`

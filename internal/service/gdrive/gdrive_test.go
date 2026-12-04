@@ -13,8 +13,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/PaulTrampert/cloud-fs/internal/service"
-	"github.com/PaulTrampert/cloud-fs/internal/service/servicetest"
+	"github.com/PaulTrampert/fetchmount/internal/service"
+	"github.com/PaulTrampert/fetchmount/internal/service/servicetest"
 )
 
 // fakeDrive is the part of Drive's API the feed uses: the root, and

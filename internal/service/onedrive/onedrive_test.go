@@ -14,8 +14,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/PaulTrampert/cloud-fs/internal/service"
-	"github.com/PaulTrampert/cloud-fs/internal/service/servicetest"
+	"github.com/PaulTrampert/fetchmount/internal/service"
+	"github.com/PaulTrampert/fetchmount/internal/service/servicetest"
 )
 
 // fakeGraph is the part of Microsoft Graph the feed uses: items by path

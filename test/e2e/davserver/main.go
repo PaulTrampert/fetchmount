@@ -1,6 +1,6 @@
 // Command davserver is the e2e test's WebDAV server (test/e2e/README.md):
 // a plain WebDAV server over a directory, with no hashes and no way to set
-// modification times, so cloud-fs falls back to sizes and the server's own
+// modification times, so fetchmount falls back to sizes and the server's own
 // times. It runs as the `remote` user on the server VM.
 //
 //	davserver -addr :8080 -root /home/remote/data

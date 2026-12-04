@@ -23,12 +23,12 @@ import (
 	"sync"
 	"time"
 
-	"github.com/PaulTrampert/cloud-fs/internal/conn"
-	"github.com/PaulTrampert/cloud-fs/internal/node"
-	"github.com/PaulTrampert/cloud-fs/internal/pause"
-	"github.com/PaulTrampert/cloud-fs/internal/remote"
-	"github.com/PaulTrampert/cloud-fs/internal/service"
-	"github.com/PaulTrampert/cloud-fs/internal/store"
+	"github.com/PaulTrampert/fetchmount/internal/conn"
+	"github.com/PaulTrampert/fetchmount/internal/node"
+	"github.com/PaulTrampert/fetchmount/internal/pause"
+	"github.com/PaulTrampert/fetchmount/internal/remote"
+	"github.com/PaulTrampert/fetchmount/internal/service"
+	"github.com/PaulTrampert/fetchmount/internal/store"
 )
 
 // Applier applies remote listings (the node manager).
@@ -125,7 +125,7 @@ func (w *Watcher) Notifying() bool {
 }
 
 // Refresh lists the whole remote now and waits until the changes are
-// applied (cloudfs refresh). It fails at once while the remote is offline.
+// applied (fetchmount refresh). It fails at once while the remote is offline.
 func (w *Watcher) Refresh(ctx context.Context) error {
 	if w.o.Pause.Paused() {
 		return ErrPaused

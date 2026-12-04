@@ -3,7 +3,7 @@
 # (created by fixture.sh, which run.sh runs before every test run), served
 # over SFTP (sshd) and WebDAV (davserver, port 8080).
 # For the M2 conflict tests it is also a second machine: user `vagrant`
-# runs its own cloudfsd on the same data, over SFTP to localhost (peer.sh).
+# runs its own fetchmountd on the same data, over SFTP to localhost (peer.sh).
 set -euxo pipefail
 
 # The internal network's profile has a gateway nobody answers on, at a
@@ -26,14 +26,14 @@ systemctl enable --now sshd
 
 # WebDAV on the same data, as user `remote`. fault.sh kills it to drop the
 # client's connections; systemd starts it again.
-cat > /etc/systemd/system/cloudfs-dav.service <<'UNIT'
+cat > /etc/systemd/system/fetchmount-dav.service <<'UNIT'
 [Unit]
-Description=cloud-fs e2e WebDAV server
+Description=fetchmount e2e WebDAV server
 After=network-online.target
 
 [Service]
 User=remote
-ExecStart=/opt/cloudfs/bin/davserver -addr :8080 -root /home/remote/data
+ExecStart=/opt/fetchmount/bin/davserver -addr :8080 -root /home/remote/data
 Restart=always
 RestartSec=1
 
@@ -41,7 +41,7 @@ RestartSec=1
 WantedBy=multi-user.target
 UNIT
 systemctl daemon-reload
-systemctl enable --now cloudfs-dav
+systemctl enable --now fetchmount-dav
 if systemctl is-active -q firewalld; then
   firewall-cmd -q --permanent --add-port=8080/tcp
   firewall-cmd -q --reload

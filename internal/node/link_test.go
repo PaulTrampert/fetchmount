@@ -8,7 +8,7 @@ import (
 	"syscall"
 	"testing"
 
-	"github.com/PaulTrampert/cloud-fs/internal/store"
+	"github.com/PaulTrampert/fetchmount/internal/store"
 )
 
 // link is a link entry as Drive's gives it: Plan.docx on the remote,

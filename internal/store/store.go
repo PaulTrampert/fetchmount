@@ -46,7 +46,7 @@ const (
 
 // ReservedName is the backing store's own directory at the root of the
 // local target. A remote entry with this name at the root is not shown.
-const ReservedName = ".cloudfs"
+const ReservedName = ".fetchmount"
 
 // ErrNotFound is returned when a node doesn't exist.
 var ErrNotFound = errors.New("store: node not found")

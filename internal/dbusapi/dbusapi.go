@@ -3,8 +3,8 @@
 // manager plugins, use it.
 //
 // Each daemon serves one profile under its own bus name,
-// org.cloudfs.Daemon.<profile> (see BusName), at object path
-// /org/cloudfs/Daemon, interface org.cloudfs.Daemon:
+// org.fetchmount.Daemon.<profile> (see BusName), at object path
+// /org/fetchmount/Daemon, interface org.fetchmount.Daemon:
 //
 //	GetStatus(as paths) → a{s(su)}   path → (status, flags)
 //	Hydrate(as paths)                download now (directories: everything below)
@@ -42,17 +42,17 @@ import (
 	"github.com/godbus/dbus/v5"
 	"github.com/godbus/dbus/v5/introspect"
 
-	"github.com/PaulTrampert/cloud-fs/internal/activity"
-	"github.com/PaulTrampert/cloud-fs/internal/node"
-	"github.com/PaulTrampert/cloud-fs/internal/status"
-	"github.com/PaulTrampert/cloud-fs/internal/store"
+	"github.com/PaulTrampert/fetchmount/internal/activity"
+	"github.com/PaulTrampert/fetchmount/internal/node"
+	"github.com/PaulTrampert/fetchmount/internal/status"
+	"github.com/PaulTrampert/fetchmount/internal/store"
 )
 
 // Names on the bus.
 const (
-	BusPrefix = "org.cloudfs.Daemon"
-	Path      = dbus.ObjectPath("/org/cloudfs/Daemon")
-	Iface     = "org.cloudfs.Daemon"
+	BusPrefix = "org.fetchmount.Daemon"
+	Path      = dbus.ObjectPath("/org/fetchmount/Daemon")
+	Iface     = "org.fetchmount.Daemon"
 )
 
 // Flags in GetStatus results.

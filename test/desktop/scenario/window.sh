@@ -11,9 +11,9 @@ set -uo pipefail
 S=/vagrant/scenario
 A="insession python3 $S/atspi.py"
 T="insession python3 $S/traymenu.py"
-APP=cloudfs-tray
+APP=fetchmount-tray
 export XDG_RUNTIME_DIR=/run/user/1000 YDOTOOL_SOCKET=/run/ydotoold.sock
-desktop=$(cat /etc/cloudfs-test-desktop)
+desktop=$(cat /etc/fetchmount-test-desktop)
 LOCAL=~/GuiDocs
 failed=0
 
@@ -35,20 +35,20 @@ shows() { $A has $APP "$1" "$2"; }
 pace() { sleep "${PACE:-0}"; }
 press() { pace; $A do $APP button "$1" || fail "press $1"; }
 type_in() { pace; $A settext $APP text "$1" "$2" || fail "type into $1"; }
-status_is() { [ "$(getfattr --only-values -n user.cloudfs.status "$1" 2> /dev/null)" = "$2" ]; }
-profile_is() { cloudfs profile list --json | python3 -c "
+status_is() { [ "$(getfattr --only-values -n user.fetchmount.status "$1" 2> /dev/null)" = "$2" ]; }
+profile_is() { fetchmount profile list --json | python3 -c "
 import json, sys
 rows = {r['name']: r for r in json.load(sys.stdin)}
 sys.exit(0 if $1 else 1)"; }
-app_remote() { cloudfs remote show "$1" --json 2> /dev/null | grep -q '"Set up by the cloud-fs app"'; }
+app_remote() { fetchmount remote show "$1" --json 2> /dev/null | grep -q '"Set up by the fetchmount app"'; }
 keys() { sudo install -m600 -o remote -g remote "$@" /home/remote/.ssh/authorized_keys; }
 
 echo "== setup"
-trap 'keys /home/vagrant/.ssh/cloudfs_key.pub' EXIT   # whatever happens, the key works again
+trap 'keys /home/vagrant/.ssh/fetchmount_key.pub' EXIT   # whatever happens, the key works again
 # Leftovers of an earlier run: only what this scenario makes.
-cloudfs profile remove gui --delete-files --yes --force > /dev/null 2>&1 || true
-for r in gui SFTP-SSH SFTP-SSH-2; do app_remote $r && cloudfs remote delete $r > /dev/null; done
-keys /home/vagrant/.ssh/cloudfs_key.pub
+fetchmount profile remove gui --delete-files --yes --force > /dev/null 2>&1 || true
+for r in gui SFTP-SSH SFTP-SSH-2; do app_remote $r && fetchmount remote delete $r > /dev/null; done
+keys /home/vagrant/.ssh/fetchmount_key.pub
 $S/reset.sh || { echo "reset failed"; exit 1; }
 if [ "$desktop" = gnome ]; then
   ydotool key 1:1 1:0 > /dev/null   # Escape: the overview GNOME opens at login
@@ -62,8 +62,8 @@ if [ "$desktop" = plasma ]; then
   $T activate
   what="a left click on the icon opens the window"
 else
-  $T click "Open cloud-fs…"   # GNOME: a click only opens the menu
-  what="Open cloud-fs… opens the window"
+  $T click "Open fetchmount…"   # GNOME: a click only opens the menu
+  what="Open fetchmount… opens the window"
 fi
 eventually 10 "$what" shows button "Add Folder…"
 eventually 10 "it lists the work folder" shows label "work"
@@ -79,7 +79,7 @@ type_in Server 127.0.0.1
 press Next
 eventually 5 "sign-in page" shows text "User name"
 type_in "User name" remote
-type_in "Key file" /home/vagrant/.ssh/cloudfs_key
+type_in "Key file" /home/vagrant/.ssh/fetchmount_key
 press Next
 eventually 30 "signed in: the remote's folders are listed" shows "table cell" data
 app_remote SFTP-SSH && pass "the remote is marked as the app's" || fail "the remote is marked as the app's"
@@ -91,7 +91,7 @@ type_in "Local folder" "$LOCAL"
 press "Add Folder"
 eventually 30 "the profile is set up and running" profile_is "rows.get('gui', {}).get('state') == 'running'"
 eventually 15 "the folder shows the remote's files, cloud-only" status_is "$LOCAL/Documents/notes.txt" cloud-only
-cloudfs remote show SFTP-SSH > /dev/null 2>&1 && fail "the remote took the folder's name" || pass "the remote took the folder's name"
+fetchmount remote show SFTP-SSH > /dev/null 2>&1 && fail "the remote took the folder's name" || pass "the remote took the folder's name"
 eventually 10 "the window lists the new folder" shows label gui
 eventually 10 "the dialog closed" bash -c "! $A has $APP text 'Local folder'"
 
@@ -107,7 +107,7 @@ key 103:1 103:0; sleep 0.2; key 28:1 28:0
 eventually 5 "the remove dialog opens" shows button Remove
 press Remove
 eventually 30 "the profile is gone" profile_is "'gui' not in rows"
-eventually 5 "the app's remote is gone with it" bash -c "! cloudfs remote show gui"
+eventually 5 "the app's remote is gone with it" bash -c "! fetchmount remote show gui"
 eventually 5 "the window no longer lists it" bash -c "! $A has $APP label gui"
 [ -d "$LOCAL" ] && ! mountpoint -q "$LOCAL" && pass "the local folder is kept, unmounted" || fail "the local folder is kept, unmounted"
 profile_is "rows['work']['state'] == 'running'" && pass "work is untouched" || fail "work is untouched"
@@ -118,10 +118,10 @@ echo "== needs sign-in"
 # the daemon connect again (rclone keeps a pool).
 sudo rm -f /home/remote/.ssh/authorized_keys
 sudo pkill -u remote || true
-cloudfs refresh work > /dev/null 2>&1
+fetchmount refresh work > /dev/null 2>&1
 eventually 30 "a refused key shows as needs sign-in" shows button "Sign In Again…"
-eventually 5 "the tray asks for attention" bash -c "$T info | grep -q '^icon: cloudfs-tray-attention$'"
-keys /home/vagrant/.ssh/cloudfs_key.pub
+eventually 5 "the tray asks for attention" bash -c "$T info | grep -q '^icon: fetchmount-tray-attention$'"
+keys /home/vagrant/.ssh/fetchmount_key.pub
 $A do $APP button "Sign In Again…"
 eventually 10 "Sign In Again… opens the connection" shows text "User name"
 press Save

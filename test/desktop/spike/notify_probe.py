@@ -14,8 +14,8 @@ info = {"server": [str(x) for x in n.GetServerInformation()],
 print(json.dumps(info, indent=1), flush=True)
 actions = ["default", "Show files", "keep-mine", "Keep mine", "keep-theirs", "Keep theirs", "keep-both", "Keep both"]
 hints = {"urgency": dbus.Byte(1), "category": "transfer.error", "resident": True,
-         "desktop-entry": "org.cloudfs.Tray"}
-nid = n.Notify("cloud-fs", 0, "dialog-warning", "Sync conflict: report.txt",
+         "desktop-entry": "org.fetchmount.Tray"}
+nid = n.Notify("fetchmount", 0, "dialog-warning", "Sync conflict: report.txt",
                "report.txt was changed here and on OneDrive.", actions, hints, 0)
 info["id"] = int(nid)
 out = os.path.expanduser("~/notify-result.json")

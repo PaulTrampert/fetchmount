@@ -1,10 +1,10 @@
-// Dolphin status badges for cloud-fs mounts (PLAN.md §10.2).
+// Dolphin status badges for fetchmount mounts (PLAN.md §10.2).
 //
-// getOverlays reads the user.cloudfs.status xattr, which the daemon serves
+// getOverlays reads the user.fetchmount.status xattr, which the daemon serves
 // from its DB without touching the network. Badges are repainted when the
 // daemon's StatusChanged signal names a file Dolphin has asked about; the
 // signal is received from every profile's daemon at once.
-#include "cloudfs.h"
+#include "fetchmount.h"
 
 #include <KOverlayIconPlugin>
 
@@ -12,15 +12,15 @@
 #include <QHash>
 #include <QUrl>
 
-class CloudfsOverlay : public KOverlayIconPlugin
+class FetchmountOverlay : public KOverlayIconPlugin
 {
     Q_OBJECT
-    Q_PLUGIN_METADATA(IID "org.cloudfs.overlayiconplugin" FILE "overlay.json")
+    Q_PLUGIN_METADATA(IID "org.fetchmount.overlayiconplugin" FILE "overlay.json")
 
 public:
-    CloudfsOverlay()
+    FetchmountOverlay()
     {
-        QDBusConnection::sessionBus().connect(QString(), cloudfs::ObjectPath, cloudfs::Iface, QStringLiteral("StatusChanged"), this,
+        QDBusConnection::sessionBus().connect(QString(), fetchmount::ObjectPath, fetchmount::Iface, QStringLiteral("StatusChanged"), this,
                                               SLOT(statusChanged(QStringList)));
     }
 
@@ -30,7 +30,7 @@ public:
             return {};
         }
         const QString path = url.toLocalFile();
-        const auto mount = cloudfs::Mounts::instance().find(path);
+        const auto mount = fetchmount::Mounts::instance().find(path);
         if (!mount || path == mount->root) {
             return {};
         }
@@ -41,8 +41,8 @@ public:
             m_urls.clear();
         }
         m_urls.insert(path, url);
-        const QString e = cloudfs::emblemFor(path);
-        qCDebug(cloudfsLog) << "overlay" << path << e;
+        const QString e = fetchmount::emblemFor(path);
+        qCDebug(fetchmountLog) << "overlay" << path << e;
         return e.isEmpty() ? QStringList{} : QStringList{e};
     }
 
@@ -54,8 +54,8 @@ private Q_SLOTS:
             if (it == m_urls.cend()) {
                 continue;
             }
-            const QString e = cloudfs::emblemFor(p);
-            qCDebug(cloudfsLog) << "repaint" << p << e;
+            const QString e = fetchmount::emblemFor(p);
+            qCDebug(fetchmountLog) << "repaint" << p << e;
             Q_EMIT overlaysChanged(it.value(), e.isEmpty() ? QStringList{} : QStringList{e});
         }
     }

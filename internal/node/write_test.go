@@ -11,9 +11,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/PaulTrampert/cloud-fs/internal/remote"
-	"github.com/PaulTrampert/cloud-fs/internal/service"
-	"github.com/PaulTrampert/cloud-fs/internal/store"
+	"github.com/PaulTrampert/fetchmount/internal/remote"
+	"github.com/PaulTrampert/fetchmount/internal/service"
+	"github.com/PaulTrampert/fetchmount/internal/store"
 )
 
 // wsetup is setup plus Recover and write options (no debounce).
@@ -160,7 +160,7 @@ func TestErrors(t *testing.T) {
 	}{
 		{"create existing", func() error { _, _, err := e.m.Create(ctx, store.RootID, "a.txt", 0o644, 0); return err }(), syscall.EEXIST},
 		{"create in a file", func() error { _, _, err := e.m.Create(ctx, e.id(t, "a.txt"), "x", 0o644, 0); return err }(), syscall.ENOTDIR},
-		{"reserved name", func() error { _, err := e.m.Mkdir(ctx, store.RootID, ".cloudfs", 0o755); return err }(), syscall.EPERM},
+		{"reserved name", func() error { _, err := e.m.Mkdir(ctx, store.RootID, ".fetchmount", 0o755); return err }(), syscall.EPERM},
 		{"rmdir non-empty", e.m.Rmdir(ctx, store.RootID, "d"), syscall.ENOTEMPTY},
 		{"rmdir a file", e.m.Rmdir(ctx, store.RootID, "a.txt"), syscall.ENOTDIR},
 		{"unlink a dir", e.m.Unlink(ctx, store.RootID, "d"), syscall.EISDIR},

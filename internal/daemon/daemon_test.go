@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/PaulTrampert/cloud-fs/internal/config"
+	"github.com/PaulTrampert/fetchmount/internal/config"
 )
 
 func TestOpenDBChecksRemote(t *testing.T) {

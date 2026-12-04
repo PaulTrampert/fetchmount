@@ -6,9 +6,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/PaulTrampert/cloud-fs/internal/node"
-	"github.com/PaulTrampert/cloud-fs/internal/remote/remotetest"
-	"github.com/PaulTrampert/cloud-fs/internal/store"
+	"github.com/PaulTrampert/fetchmount/internal/node"
+	"github.com/PaulTrampert/fetchmount/internal/remote/remotetest"
+	"github.com/PaulTrampert/fetchmount/internal/store"
 )
 
 // writeFile creates or rewrites a file through the manager, as a program

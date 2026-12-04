@@ -6,7 +6,7 @@ import (
 	"path"
 	"time"
 
-	"github.com/PaulTrampert/cloud-fs/internal/store"
+	"github.com/PaulTrampert/fetchmount/internal/store"
 )
 
 // Space management (PLAN.md §8.8): pinning ("always keep on this device"),

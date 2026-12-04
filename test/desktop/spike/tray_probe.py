@@ -1,6 +1,6 @@
 #!/usr/bin/python3
 # S0 spike: is a StatusNotifierItem tray available, and does a PySide6 tray
-# icon (the planned cloudfs-tray stack, §10.3) show up and take clicks?
+# icon (the planned fetchmount-tray stack, §10.3) show up and take clicks?
 import json, os, sys, dbus
 from PySide6.QtGui import QIcon, QAction
 from PySide6.QtWidgets import QApplication, QSystemTrayIcon, QMenu
@@ -21,11 +21,11 @@ def save():
     with open(out, "w") as f: json.dump(res, f, indent=1)
 icon = QSystemTrayIcon(QIcon.fromTheme("folder-cloud", QIcon.fromTheme("weather-overcast")))
 menu = QMenu(); 
-for label in ("cloud-fs: 2 profiles synced", "Pause syncing", "Conflicts (1)…"):
+for label in ("fetchmount: 2 profiles synced", "Pause syncing", "Conflicts (1)…"):
     a = QAction(label, menu); a.triggered.connect(lambda _=False, l=label: (res.setdefault("menu", []).append(l), save())); menu.addAction(a)
 icon.setContextMenu(menu)
 icon.activated.connect(lambda r: (res.setdefault("activated", []).append(int(r.value)), save()))
-icon.setToolTip("cloud-fs spike"); icon.show()
+icon.setToolTip("fetchmount spike"); icon.show()
 def after():
     if res["watcher_owned"]:
         w = bus.get_object("org.kde.StatusNotifierWatcher", "/StatusNotifierWatcher")

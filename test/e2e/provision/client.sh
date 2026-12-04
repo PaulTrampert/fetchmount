@@ -1,5 +1,5 @@
 #!/bin/bash
-# Client: runs cloudfsd as user `vagrant` against the server, over SFTP
+# Client: runs fetchmountd as user `vagrant` against the server, over SFTP
 # (remote `srv`) or WebDAV (remote `dav`).
 set -euxo pipefail
 
@@ -16,10 +16,10 @@ nmcli con up enp0s8 > /dev/null
 # rclone (the program) plays the other client in cloud.sh.
 dnf -y install --setopt=install_weak_deps=False fuse3 vim-enhanced xdg-utils file attr python3 rclone
 
-# Binaries come from the host's bin/ (rsynced to /opt/cloudfs/bin).
-ln -sf /opt/cloudfs/bin/cloudfsd /usr/local/bin/cloudfsd
-ln -sf /opt/cloudfs/bin/cloudfs /usr/local/bin/cloudfs
-sed 's|/usr/bin/cloudfsd|/usr/local/bin/cloudfsd|' /opt/cloudfs/packaging/systemd/cloudfsd@.service > /etc/systemd/user/cloudfsd@.service
+# Binaries come from the host's bin/ (rsynced to /opt/fetchmount/bin).
+ln -sf /opt/fetchmount/bin/fetchmountd /usr/local/bin/fetchmountd
+ln -sf /opt/fetchmount/bin/fetchmount /usr/local/bin/fetchmount
+sed 's|/usr/bin/fetchmountd|/usr/local/bin/fetchmountd|' /opt/fetchmount/packaging/systemd/fetchmountd@.service > /etc/systemd/user/fetchmountd@.service
 
 # User services keep running without a login session.
 loginctl enable-linger vagrant
@@ -28,7 +28,7 @@ sudo -u vagrant bash -euo pipefail <<'SH'
 mkdir -p ~/.ssh ~/.config/rclone ~/.local/share/applications
 [ -f ~/.ssh/e2e_key ] || ssh-keygen -q -t ed25519 -N '' -f ~/.ssh/e2e_key
 # The remotes under test (srv, dav) are set up by scenario.sh with
-# `cloudfs remote add`. ~/.config/rclone/rclone.conf is only for remotes set
+# `fetchmount remote add`. ~/.config/rclone/rclone.conf is only for remotes set
 # up by hand for cloud.sh (real clouds, with OAuth tokens in them): it is
 # never written here.
 # A stand-in "application" for xdg-open: records what it was asked to open.

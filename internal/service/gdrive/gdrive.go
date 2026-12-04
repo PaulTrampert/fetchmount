@@ -21,8 +21,8 @@ import (
 
 	"google.golang.org/api/googleapi"
 
-	"github.com/PaulTrampert/cloud-fs/internal/service"
-	"github.com/PaulTrampert/cloud-fs/internal/service/rcauth"
+	"github.com/PaulTrampert/fetchmount/internal/service"
+	"github.com/PaulTrampert/fetchmount/internal/service/rcauth"
 )
 
 // Name is the service's name, and rclone's backend's.

@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=fetchmount online document
+Comment=Opens a Google Doc, Sheet, … link file in the browser
+Exec=fetchmount open-link %f
+MimeType=application/x-fetchmount-gdoc;application/x-fetchmount-gsheet;application/x-fetchmount-gslides;application/x-fetchmount-gdraw;
+NoDisplay=true

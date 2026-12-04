@@ -25,16 +25,16 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"github.com/PaulTrampert/cloud-fs/internal/backing"
-	"github.com/PaulTrampert/cloud-fs/internal/conn"
-	"github.com/PaulTrampert/cloud-fs/internal/hydrate"
-	nodemgr "github.com/PaulTrampert/cloud-fs/internal/node"
-	"github.com/PaulTrampert/cloud-fs/internal/nohydrate"
-	"github.com/PaulTrampert/cloud-fs/internal/outbox"
-	"github.com/PaulTrampert/cloud-fs/internal/remote/remotetest"
-	"github.com/PaulTrampert/cloud-fs/internal/store"
-	"github.com/PaulTrampert/cloud-fs/internal/walker"
-	"github.com/PaulTrampert/cloud-fs/internal/watch"
+	"github.com/PaulTrampert/fetchmount/internal/backing"
+	"github.com/PaulTrampert/fetchmount/internal/conn"
+	"github.com/PaulTrampert/fetchmount/internal/hydrate"
+	nodemgr "github.com/PaulTrampert/fetchmount/internal/node"
+	"github.com/PaulTrampert/fetchmount/internal/nohydrate"
+	"github.com/PaulTrampert/fetchmount/internal/outbox"
+	"github.com/PaulTrampert/fetchmount/internal/remote/remotetest"
+	"github.com/PaulTrampert/fetchmount/internal/store"
+	"github.com/PaulTrampert/fetchmount/internal/walker"
+	"github.com/PaulTrampert/fetchmount/internal/watch"
 )
 
 type env struct {
@@ -129,7 +129,7 @@ func mountWith(t *testing.T, walk bool, opt func(*Options)) *env {
 	h.Conn = e.mon
 	o := Options{
 		DB: db, Lister: e.w, Hydrator: h, Nodes: nodes, Conn: e.mon, Log: log,
-		ListWait: 2 * time.Second, FsName: "cloudfs:test",
+		ListWait: 2 * time.Second, FsName: "fetchmount:test",
 	}
 	if opt != nil {
 		opt(&o)
@@ -305,10 +305,10 @@ func TestReadHydrates(t *testing.T) {
 	}
 }
 
-const mmapHelperEnv = "CLOUDFS_TEST_MMAP"
+const mmapHelperEnv = "FETCHMOUNT_TEST_MMAP"
 
 // TestMmapHelper is run as a child process by TestReadHydrates: it maps the
-// file named by $CLOUDFS_TEST_MMAP and prints its first 20 bytes. A process
+// file named by $FETCHMOUNT_TEST_MMAP and prints its first 20 bytes. A process
 // must never fault in pages of its own FUSE mount: the page fault isn't a
 // syscall, so the Go runtime can't stop the faulting thread, and if the
 // READ handler's allocation starts a GC, stop-the-world waits for the fault
@@ -523,7 +523,7 @@ func TestStructuralChanges(t *testing.T) {
 		{os.Remove(e.p("new")), syscall.ENOTEMPTY},
 		{os.Mkdir(e.p("new"), 0o755), syscall.EEXIST},
 		{syscall.Rename(e.p("new/a.txt"), e.p("new/docs")), syscall.EISDIR}, // os.Rename checks this itself
-		{os.Mkdir(e.p(".cloudfs"), 0o755), syscall.EPERM},
+		{os.Mkdir(e.p(".fetchmount"), 0o755), syscall.EPERM},
 		{os.Link(e.p("new/a.txt"), e.p("new/b.txt")), syscall.EPERM},
 	} {
 		if !errors.Is(c.err, c.want) {

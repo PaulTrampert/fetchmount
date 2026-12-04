@@ -11,12 +11,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/PaulTrampert/cloud-fs/internal/backing"
-	"github.com/PaulTrampert/cloud-fs/internal/conn"
-	"github.com/PaulTrampert/cloud-fs/internal/node"
-	"github.com/PaulTrampert/cloud-fs/internal/pause"
-	"github.com/PaulTrampert/cloud-fs/internal/remote/remotetest"
-	"github.com/PaulTrampert/cloud-fs/internal/store"
+	"github.com/PaulTrampert/fetchmount/internal/backing"
+	"github.com/PaulTrampert/fetchmount/internal/conn"
+	"github.com/PaulTrampert/fetchmount/internal/node"
+	"github.com/PaulTrampert/fetchmount/internal/pause"
+	"github.com/PaulTrampert/fetchmount/internal/remote/remotetest"
+	"github.com/PaulTrampert/fetchmount/internal/store"
 )
 
 type env struct {

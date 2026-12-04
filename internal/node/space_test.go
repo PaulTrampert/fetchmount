@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/PaulTrampert/cloud-fs/internal/store"
+	"github.com/PaulTrampert/fetchmount/internal/store"
 )
 
 func (e *env) pinned(t *testing.T, p string) bool {

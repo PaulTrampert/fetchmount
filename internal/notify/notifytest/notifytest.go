@@ -18,7 +18,7 @@ const (
 	Iface = "org.freedesktop.Notifications"
 	// ControlIface lets a test (or the e2e scenario, with busctl) click
 	// an action: Invoke(u id, s action).
-	ControlIface = "org.cloudfs.Test.Notifications"
+	ControlIface = "org.fetchmount.Test.Notifications"
 )
 
 // Notification is one Notify call.
@@ -83,7 +83,7 @@ func (x srv) GetCapabilities() ([]string, *dbus.Error) {
 }
 
 func (x srv) GetServerInformation() (string, string, string, string, *dbus.Error) {
-	return "notifytest", "cloud-fs", "1", "1.2", nil
+	return "notifytest", "fetchmount", "1", "1.2", nil
 }
 
 func (x srv) Notify(app string, replaces uint32, icon, summary, body string, actions []string,

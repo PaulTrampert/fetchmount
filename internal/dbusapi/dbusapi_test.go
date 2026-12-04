@@ -13,11 +13,11 @@ import (
 
 	"github.com/godbus/dbus/v5"
 
-	"github.com/PaulTrampert/cloud-fs/internal/activity"
-	"github.com/PaulTrampert/cloud-fs/internal/dbustest"
-	"github.com/PaulTrampert/cloud-fs/internal/node"
-	"github.com/PaulTrampert/cloud-fs/internal/status"
-	"github.com/PaulTrampert/cloud-fs/internal/store"
+	"github.com/PaulTrampert/fetchmount/internal/activity"
+	"github.com/PaulTrampert/fetchmount/internal/dbustest"
+	"github.com/PaulTrampert/fetchmount/internal/node"
+	"github.com/PaulTrampert/fetchmount/internal/status"
+	"github.com/PaulTrampert/fetchmount/internal/store"
 )
 
 type fake struct {
@@ -116,10 +116,10 @@ func setup(t *testing.T) (*Service, *Client, *fake, *dbus.Conn) {
 
 func TestBusName(t *testing.T) {
 	for in, want := range map[string]string{
-		"work":   "org.cloudfs.Daemon.work",
-		"work-1": "org.cloudfs.Daemon.work_2d1",
-		"a.b_c":  "org.cloudfs.Daemon.a_2eb_5fc",
-		"2nd":    "org.cloudfs.Daemon._32nd",
+		"work":   "org.fetchmount.Daemon.work",
+		"work-1": "org.fetchmount.Daemon.work_2d1",
+		"a.b_c":  "org.fetchmount.Daemon.a_2eb_5fc",
+		"2nd":    "org.fetchmount.Daemon._32nd",
 	} {
 		if got := BusName(in); got != want {
 			t.Errorf("BusName(%q) = %q, want %q", in, got, want)

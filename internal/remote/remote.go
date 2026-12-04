@@ -1,5 +1,5 @@
 // Package remote adapts rclone backends (used as a library) to the small
-// interface the rest of cloud-fs needs (PLAN.md §11).
+// interface the rest of fetchmount needs (PLAN.md §11).
 package remote
 
 import (
@@ -16,8 +16,8 @@ import (
 	"github.com/rclone/rclone/fs/hash"
 	"github.com/rclone/rclone/fs/object"
 
-	"github.com/PaulTrampert/cloud-fs/internal/service"
-	"github.com/PaulTrampert/cloud-fs/internal/store"
+	"github.com/PaulTrampert/fetchmount/internal/service"
+	"github.com/PaulTrampert/fetchmount/internal/store"
 )
 
 // ErrNotFound is returned when a remote path doesn't exist.
@@ -58,7 +58,7 @@ type Remote interface {
 }
 
 // Traits are the ways a backend can differ from a POSIX file system that
-// the rest of cloud-fs adapts to. The zero value is a POSIX-like remote
+// the rest of fetchmount adapts to. The zero value is a POSIX-like remote
 // (sftp, local). They are stored in the profile's database, so they are
 // known before the daemon has connected (see Lazy).
 type Traits struct {
@@ -292,10 +292,10 @@ func (r *Rclone) List(ctx context.Context, dir string) ([]store.Entry, error) {
 	for _, e := range entries {
 		se := r.entry(ctx, e)
 		// Objects of unknown size (Google Docs not shown as links, some
-		// HTTP listings) have no bytes cloud-fs can download and check;
+		// HTTP listings) have no bytes fetchmount can download and check;
 		// they are left out.
 		if _, ok := e.(fs.Object); ok && e.Size() < 0 && se.Link == nil {
-			fs.Debugf(e, "cloudfs: skipped, size unknown")
+			fs.Debugf(e, "fetchmount: skipped, size unknown")
 			continue
 		}
 		out = append(out, se)
@@ -328,7 +328,7 @@ func (r *Rclone) duplicates(dir string, es []store.Entry) []store.Entry {
 		for _, i := range idx[1:] {
 			e := &es[i]
 			if e.Kind != store.KindFile || e.Link != nil || !byID || e.RemoteID == "" {
-				fs.Logf(nil, "cloudfs: %q has more than one %q; only one is shown: rename the others on the remote", dir, name)
+				fs.Logf(nil, "fetchmount: %q has more than one %q; only one is shown: rename the others on the remote", dir, name)
 				drop[i] = true
 				continue
 			}
@@ -574,7 +574,7 @@ func (r *Rclone) Move(ctx context.Context, from, to string, dir bool) error {
 	if same {
 		// A copy onto the same file followed by deleting the source would
 		// lose it: go through another name.
-		tmp := to + ".cloudfs-rename"
+		tmp := to + ".fetchmount-rename"
 		if err := r.Move(ctx, from, tmp, false); err != nil {
 			return err
 		}
@@ -634,7 +634,7 @@ func (r *Rclone) moveDir(ctx context.Context, from, to string) error {
 func (r *Rclone) moveTree(ctx context.Context, from, to string) error {
 	if r.sameName(from, to) && from != to {
 		// Going through another name keeps the two apart.
-		tmp := to + ".cloudfs-rename"
+		tmp := to + ".fetchmount-rename"
 		if err := r.moveTree(ctx, from, tmp); err != nil {
 			return err
 		}

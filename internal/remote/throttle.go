@@ -9,7 +9,7 @@ import (
 	"github.com/rclone/rclone/fs/fserrors"
 	"github.com/rclone/rclone/fs/fshttp"
 
-	"github.com/PaulTrampert/cloud-fs/internal/service"
+	"github.com/PaulTrampert/fetchmount/internal/service"
 )
 
 // Throttling (PLAN.md M7b). When a service answers 429 or 503, rclone
@@ -18,7 +18,7 @@ import (
 // counts every response by status code, if it's given somewhere to count
 // before its first request; that count is how the daemon notices.
 
-var responses = fshttp.NewMetrics("cloudfs")
+var responses = fshttp.NewMetrics("fetchmount")
 
 func init() {
 	// Before any rclone HTTP client exists: each transport takes

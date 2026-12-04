@@ -20,11 +20,11 @@ import (
 
 	"github.com/rclone/rclone/fs/hash"
 
-	"github.com/PaulTrampert/cloud-fs/internal/activity"
-	"github.com/PaulTrampert/cloud-fs/internal/conn"
-	"github.com/PaulTrampert/cloud-fs/internal/pause"
-	"github.com/PaulTrampert/cloud-fs/internal/remote"
-	"github.com/PaulTrampert/cloud-fs/internal/store"
+	"github.com/PaulTrampert/fetchmount/internal/activity"
+	"github.com/PaulTrampert/fetchmount/internal/conn"
+	"github.com/PaulTrampert/fetchmount/internal/pause"
+	"github.com/PaulTrampert/fetchmount/internal/remote"
+	"github.com/PaulTrampert/fetchmount/internal/store"
 )
 
 // Errors returned by Ensure (wrapped).

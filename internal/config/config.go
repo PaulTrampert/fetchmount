@@ -1,5 +1,5 @@
-// Package config loads and validates cloud-fs profile configuration
-// (~/.config/cloudfs/config.toml, PLAN.md §6).
+// Package config loads and validates fetchmount profile configuration
+// (~/.config/fetchmount/config.toml, PLAN.md §6).
 package config
 
 import (
@@ -17,8 +17,8 @@ import (
 
 	"github.com/BurntSushi/toml"
 
-	"github.com/PaulTrampert/cloud-fs/internal/nohydrate"
-	"github.com/PaulTrampert/cloud-fs/internal/service"
+	"github.com/PaulTrampert/fetchmount/internal/nohydrate"
+	"github.com/PaulTrampert/fetchmount/internal/service"
 )
 
 // Defaults for optional profile settings.
@@ -178,16 +178,16 @@ type Config struct {
 
 var profileNameRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]*$`)
 
-// DefaultPath returns $XDG_CONFIG_HOME/cloudfs/config.toml.
+// DefaultPath returns $XDG_CONFIG_HOME/fetchmount/config.toml.
 func DefaultPath() (string, error) {
 	dir, err := os.UserConfigDir()
 	if err != nil {
 		return "", err
 	}
-	return filepath.Join(dir, "cloudfs", "config.toml"), nil
+	return filepath.Join(dir, "fetchmount", "config.toml"), nil
 }
 
-// StateDir returns $XDG_STATE_HOME/cloudfs/<profile> (default ~/.local/state).
+// StateDir returns $XDG_STATE_HOME/fetchmount/<profile> (default ~/.local/state).
 func StateDir(profile string) (string, error) {
 	base := os.Getenv("XDG_STATE_HOME")
 	if base == "" {
@@ -197,7 +197,7 @@ func StateDir(profile string) (string, error) {
 		}
 		base = filepath.Join(home, ".local", "state")
 	}
-	return filepath.Join(base, "cloudfs", profile), nil
+	return filepath.Join(base, "fetchmount", profile), nil
 }
 
 // Load reads and validates the config file at path.
@@ -410,7 +410,7 @@ func (c *Config) ProfileFor(p string) (*Profile, error) {
 			return prof, nil
 		}
 	}
-	return nil, fmt.Errorf("%s is not in any cloud-fs profile's directory", p)
+	return nil, fmt.Errorf("%s is not in any fetchmount profile's directory", p)
 }
 
 // RemoveProfile removes a profile's table from the config file at path.

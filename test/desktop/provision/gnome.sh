@@ -20,7 +20,7 @@ sudo -u vagrant mkdir -p /home/vagrant/.config
 sudo -u vagrant touch /home/vagrant/.config/gnome-initial-setup-done
 mkdir -p /etc/dconf/db/local.d /etc/dconf/profile
 printf 'user-db:user\nsystem-db:local\n' > /etc/dconf/profile/user
-cat > /etc/dconf/db/local.d/00-cloudfs-test <<'INI'
+cat > /etc/dconf/db/local.d/00-fetchmount-test <<'INI'
 [org/gnome/desktop/session]
 idle-delay=uint32 0
 [org/gnome/desktop/screensaver]
@@ -45,7 +45,7 @@ dconf update
 # capture the hardware one. gnome-shell runs under the systemd user
 # manager, which reads environment.d (not /etc/environment).
 mkdir -p /etc/environment.d
-echo MUTTER_DEBUG_DISABLE_HW_CURSORS=1 > /etc/environment.d/90-cloudfs-test.conf
+echo MUTTER_DEBUG_DISABLE_HW_CURSORS=1 > /etc/environment.d/90-fetchmount-test.conf
 
 systemctl enable gdm
 systemctl isolate graphical.target || true

@@ -1,5 +1,5 @@
 // Command fakedaemon serves the daemon's D-Bus API (package dbusapi) with
-// scripted state, for testing cloudfs-tray without a mount:
+// scripted state, for testing fetchmount-tray without a mount:
 //
 //	fakedaemon -profile work -root /home/u/Cloud
 //
@@ -33,11 +33,11 @@ import (
 
 	"github.com/godbus/dbus/v5"
 
-	"github.com/PaulTrampert/cloud-fs/internal/activity"
-	"github.com/PaulTrampert/cloud-fs/internal/dbusapi"
-	"github.com/PaulTrampert/cloud-fs/internal/node"
-	"github.com/PaulTrampert/cloud-fs/internal/status"
-	"github.com/PaulTrampert/cloud-fs/internal/store"
+	"github.com/PaulTrampert/fetchmount/internal/activity"
+	"github.com/PaulTrampert/fetchmount/internal/dbusapi"
+	"github.com/PaulTrampert/fetchmount/internal/node"
+	"github.com/PaulTrampert/fetchmount/internal/status"
+	"github.com/PaulTrampert/fetchmount/internal/store"
 )
 
 type fake struct {

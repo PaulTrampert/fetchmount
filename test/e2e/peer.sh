@@ -4,7 +4,7 @@
 #
 #   peer.sh <step>
 #
-# It runs its own cloudfsd (profile `peer`, mounted at ~/Cloud) on the same
+# It runs its own fetchmountd (profile `peer`, mounted at ~/Cloud) on the same
 # remote as the client, over SFTP to localhost, and edits through that
 # mount, as a person on another computer would. Prints PASS/FAIL lines
 # like scenario.sh.
@@ -12,7 +12,7 @@ set -uo pipefail
 
 PROFILE=peer
 MNT=~/Cloud
-UNIT=cloudfsd@$PROFILE
+UNIT=fetchmountd@$PROFILE
 S=$MNT/Shared
 
 fails=0
@@ -48,19 +48,19 @@ setup)
   # this very server.
   systemctl --user stop "$UNIT" 2> /dev/null
   fusermount3 -uz "$MNT" 2> /dev/null
-  rm -rf ~/.config/cloudfs ~/.local/state/cloudfs "$MNT"
+  rm -rf ~/.config/fetchmount ~/.local/state/fetchmount "$MNT"
   mkdir -p ~/.ssh ~/.config/systemd/user
   [ -f ~/.ssh/peer_key ] || ssh-keygen -q -t ed25519 -N '' -f ~/.ssh/peer_key
   sudo grep -qF "$(cat ~/.ssh/peer_key.pub)" /home/remote/.ssh/authorized_keys ||
     sudo tee -a /home/remote/.ssh/authorized_keys < ~/.ssh/peer_key.pub > /dev/null
   ssh-keyscan -q 127.0.0.1 > ~/.ssh/known_hosts 2> /dev/null
-  check "cloudfs remote add self" /opt/cloudfs/bin/cloudfs remote add self sftp host=127.0.0.1 user=remote \
+  check "fetchmount remote add self" /opt/fetchmount/bin/fetchmount remote add self sftp host=127.0.0.1 user=remote \
     key_file=~/.ssh/peer_key shell_type=unix md5sum_command=md5sum sha1sum_command=sha1sum
-  sed 's|/usr/bin/cloudfsd|/opt/cloudfs/bin/cloudfsd|' /opt/cloudfs/packaging/systemd/cloudfsd@.service \
-    > ~/.config/systemd/user/cloudfsd@.service
+  sed 's|/usr/bin/fetchmountd|/opt/fetchmount/bin/fetchmountd|' /opt/fetchmount/packaging/systemd/fetchmountd@.service \
+    > ~/.config/systemd/user/fetchmountd@.service
   systemctl --user daemon-reload
-  check "cloudfs init" /opt/cloudfs/bin/cloudfs init "$PROFILE" --local "$MNT" --remote self:data --no-start
-  cat >> ~/.config/cloudfs/config.toml <<EOF
+  check "fetchmount init" /opt/fetchmount/bin/fetchmount init "$PROFILE" --local "$MNT" --remote self:data --no-start
+  cat >> ~/.config/fetchmount/config.toml <<EOF
 poll_interval = "5s"
 upload_delay = "1s"
 EOF
@@ -81,7 +81,7 @@ edit)
 
 after-conflict)
   # The client kept both versions; this machine sees both too.
-  /opt/cloudfs/bin/cloudfs refresh "$PROFILE" > /dev/null
+  /opt/fetchmount/bin/fetchmount refresh "$PROFILE" > /dev/null
   check "the client's version arrives as a conflict copy" eventually 30 has_copy
   check "the copy has the client's edit" is "$(copy)" "client's edit"
   check "doc.txt still has this machine's edit" is "$S/doc.txt" "peer's edit"

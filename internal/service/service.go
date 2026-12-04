@@ -1,4 +1,4 @@
-// Package service holds what cloud-fs does differently for particular cloud
+// Package service holds what fetchmount does differently for particular cloud
 // services, beyond what rclone offers for every backend (PLAN.md §11, M7b):
 // change feeds by item ID, conditional uploads, and so on.
 //

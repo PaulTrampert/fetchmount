@@ -15,23 +15,23 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/PaulTrampert/cloud-fs/internal/activity"
-	"github.com/PaulTrampert/cloud-fs/internal/backing"
-	"github.com/PaulTrampert/cloud-fs/internal/config"
-	"github.com/PaulTrampert/cloud-fs/internal/conn"
-	"github.com/PaulTrampert/cloud-fs/internal/frontend/fuse"
-	"github.com/PaulTrampert/cloud-fs/internal/hydrate"
-	"github.com/PaulTrampert/cloud-fs/internal/indexers"
-	"github.com/PaulTrampert/cloud-fs/internal/node"
-	"github.com/PaulTrampert/cloud-fs/internal/nohydrate"
-	"github.com/PaulTrampert/cloud-fs/internal/outbox"
-	"github.com/PaulTrampert/cloud-fs/internal/pause"
-	"github.com/PaulTrampert/cloud-fs/internal/remote"
-	"github.com/PaulTrampert/cloud-fs/internal/service"
-	"github.com/PaulTrampert/cloud-fs/internal/space"
-	"github.com/PaulTrampert/cloud-fs/internal/store"
-	"github.com/PaulTrampert/cloud-fs/internal/walker"
-	"github.com/PaulTrampert/cloud-fs/internal/watch"
+	"github.com/PaulTrampert/fetchmount/internal/activity"
+	"github.com/PaulTrampert/fetchmount/internal/backing"
+	"github.com/PaulTrampert/fetchmount/internal/config"
+	"github.com/PaulTrampert/fetchmount/internal/conn"
+	"github.com/PaulTrampert/fetchmount/internal/frontend/fuse"
+	"github.com/PaulTrampert/fetchmount/internal/hydrate"
+	"github.com/PaulTrampert/fetchmount/internal/indexers"
+	"github.com/PaulTrampert/fetchmount/internal/node"
+	"github.com/PaulTrampert/fetchmount/internal/nohydrate"
+	"github.com/PaulTrampert/fetchmount/internal/outbox"
+	"github.com/PaulTrampert/fetchmount/internal/pause"
+	"github.com/PaulTrampert/fetchmount/internal/remote"
+	"github.com/PaulTrampert/fetchmount/internal/service"
+	"github.com/PaulTrampert/fetchmount/internal/space"
+	"github.com/PaulTrampert/fetchmount/internal/store"
+	"github.com/PaulTrampert/fetchmount/internal/walker"
+	"github.com/PaulTrampert/fetchmount/internal/watch"
 )
 
 // MetaRemote records which remote a DB was built from.
@@ -42,7 +42,7 @@ const MetaRemote = "remote"
 const MetaTraits = "remote_traits"
 
 // TrashKeep is how long local files deleted on the remote stay in
-// .cloudfs/trash (PLAN.md §8.7).
+// .fetchmount/trash (PLAN.md §8.7).
 const TrashKeep = 7 * 24 * time.Hour
 
 // Options configures a daemon run.
@@ -141,7 +141,7 @@ func Run(ctx context.Context, o Options) error {
 	}
 	gate := pause.New(paused != "")
 	if gate.Paused() {
-		log.Info("syncing is paused (resume with: cloudfs resume)")
+		log.Info("syncing is paused (resume with: fetchmount resume)")
 	}
 	h := hydrate.New(db, r, nodes, p.HydrateTimeout.Duration, log)
 	h.Conn, h.Activity, h.Pause = mon, act, gate
@@ -188,7 +188,7 @@ func Run(ctx context.Context, o Options) error {
 
 	f, err := fuse.Mount(p.Local, fuse.Options{
 		DB: db, Lister: w, Hydrator: h, Nodes: nodes, Conn: mon, Activity: act, NoHydrate: noHydrate, Log: log,
-		FsName: "cloudfs:" + p.Name, Debug: o.FuseDebug, OnUnavailable: desk.unavailable,
+		FsName: "fetchmount:" + p.Name, Debug: o.FuseDebug, OnUnavailable: desk.unavailable,
 	})
 	if err != nil {
 		return fmt.Errorf("mount %s: %w", p.Local, err)
