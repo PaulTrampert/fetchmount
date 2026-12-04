@@ -162,6 +162,7 @@ func Run(ctx context.Context, o Options) error {
 		},
 	})
 	ob.Relist = watcher.Relist
+	h.Relist = watcher.Relist
 
 	keeper := space.New(space.Options{
 		DB: db, Nodes: nodes, Hydrator: h, Conn: mon, Pause: gate, Log: log,

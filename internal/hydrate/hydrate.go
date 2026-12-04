@@ -14,6 +14,7 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"path"
 	"sync"
 	"time"
 
@@ -71,6 +72,9 @@ type Hydrator struct {
 	refreshing map[int64]bool
 	refreshSem chan struct{} // bounds concurrent refreshes
 	wg         sync.WaitGroup
+	// Relist, if set, asks for a remote directory to be listed again
+	// (the watcher's Relist): called when a file to download is gone.
+	Relist func(dir string)
 }
 
 type call struct {
@@ -328,6 +332,16 @@ func (h *Hydrator) download(ctx context.Context, cancel context.CancelCauseFunc,
 	if err != nil {
 		if ctx.Err() == nil && !errors.Is(err, remote.ErrNotFound) {
 			h.report(err)
+		}
+		if errors.Is(err, remote.ErrNotFound) && h.Relist != nil {
+			// The file went (or moved) without the listings noticing
+			// yet: its folder is listed again, so the stale entry goes
+			// at once rather than at the next full listing.
+			dir := path.Dir(p)
+			if dir == "." {
+				dir = ""
+			}
+			h.Relist(dir)
 		}
 		return err
 	}

@@ -18,6 +18,7 @@ import (
 	"github.com/PaulTrampert/cloud-fs/internal/conn"
 	"github.com/PaulTrampert/cloud-fs/internal/node"
 	"github.com/PaulTrampert/cloud-fs/internal/pause"
+	"github.com/PaulTrampert/cloud-fs/internal/remote"
 	"github.com/PaulTrampert/cloud-fs/internal/remote/remotetest"
 	"github.com/PaulTrampert/cloud-fs/internal/store"
 )
@@ -697,5 +698,20 @@ func TestPauseStopsRefresh(t *testing.T) {
 	e.h.Wait()
 	if c, _ := e.content(id); c != "remote edit" {
 		t.Errorf("after resume %q", c)
+	}
+}
+
+// A file gone from the remote without the listings noticing yet: its
+// folder is listed again, so the stale entry goes.
+func TestGoneFileRelistsItsFolder(t *testing.T) {
+	e := setup(t, time.Minute)
+	var relisted []string
+	e.h.Relist = func(dir string) { relisted = append(relisted, dir) }
+	e.r.Remove("d/b.bin")
+	if err := e.h.Ensure(context.Background(), e.id(t, "d/b.bin")); !errors.Is(err, remote.ErrNotFound) {
+		t.Fatalf("Ensure: %v", err)
+	}
+	if len(relisted) != 1 || relisted[0] != "d" {
+		t.Errorf("relisted %q, want [d]", relisted)
 	}
 }
