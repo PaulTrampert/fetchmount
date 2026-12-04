@@ -68,6 +68,13 @@ func (w *Watcher) feedStart(ctx context.Context) (string, error) {
 	}
 	root, err := cf.RootID(ctx)
 	if err != nil {
+		// The root's ID survives renames and moves, so the one recorded
+		// last time will do when the service won't answer (throttling):
+		// a full listing isn't held up by it.
+		if n, gerr := w.o.DB.Get(ctx, store.RootID); gerr == nil && n.RemoteID != "" {
+			w.o.Log.Warn("finding the remote root's ID failed; using the one recorded", "err", err)
+			return cf.Cursor(ctx)
+		}
 		return "", err
 	}
 	if err := w.o.DB.SetRemoteID(ctx, store.RootID, root); err != nil {
