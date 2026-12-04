@@ -1,6 +1,6 @@
 # Agent notes for fetchmount
 
-On-demand sync of rclone remotes into a local directory, served through a FUSE mount (`fetchmountd`, one daemon per profile), with a CLI (`fetchmount`), a tray app and file-manager extensions. **PLAN.md is the design and the roadmap** (§14). Read the milestone you're working on before starting.
+On-demand sync of rclone remotes into a local directory, served through a FUSE mount (`fetchmountd`, one daemon per profile), with a CLI (`fetchmount`), a tray app and file-manager extensions. **The work is defined by GitHub milestones and issues**: read the issue you're working on before starting. PLAN.md is the architecture and requirements reference (how the pieces work and why). Its roadmap (§14) is historical: don't plan from it or add to it.
 
 ## Layout
 
@@ -48,8 +48,8 @@ Known hangs:
 
 ## Conventions
 
-- **Work on a branch and open a PR per milestone or fix.** Don't push to `main` unless asked.
-- **Record decisions in PLAN.md.** Each finished milestone gets an *As built* note in §14 (and in the sections it changed): what was decided, what differs from the plan, known limits.
+- **Work on a branch and open a PR per issue or fix.** Don't push to `main` unless asked.
+- **Record decisions on the issue or PR:** what was decided, what differs from the issue, known limits. Follow-up work gets its own issue. Update PLAN.md only when the architecture or requirements it describes change.
 - **No placeholder UI:** a menu or tray action is added only in the milestone whose daemon support backs it. No disabled or "coming soon" items.
 - **Status follows sync-client conventions** (OneDrive, Dropbox, …); only the branding (mark, brand colour) must be distinct. The licence isn't chosen yet, so prefer original or permissive assets.
 - **PR media:** GIFs only (no mp4s), on the orphan `pr-media` branch, linked from the PR.
