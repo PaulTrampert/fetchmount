@@ -113,7 +113,7 @@ func Open(ctx context.Context, spec string, env service.Env) (*Rclone, error) {
 	if err != nil {
 		return nil, fmt.Errorf("remote %q: %w", spec, err)
 	}
-	f, err := fs.NewFs(ctx, full)
+	f, err := newFs(ctx, full)
 	if errors.Is(err, fs.ErrorIsFile) {
 		return nil, fmt.Errorf("remote %q is a file, not a directory", spec)
 	}
@@ -126,6 +126,30 @@ func Open(ctx context.Context, spec string, env service.Env) (*Rclone, error) {
 		return nil, fmt.Errorf("remote %q: %w", spec, err)
 	}
 	return r, nil
+}
+
+// newFs opens spec. rclone's OAuth backends keep the context they are
+// opened with and renew their token with it for as long as the Fs is
+// used, so the Fs gets one that is never cancelled: opened with ctx, a
+// renewal after ctx ended (an hour later) would fail with "context
+// canceled". Waiting for it still ends with ctx; an attempt given up
+// finishes in the background and is dropped.
+func newFs(ctx context.Context, spec string) (fs.Fs, error) {
+	type result struct {
+		f   fs.Fs
+		err error
+	}
+	ch := make(chan result, 1)
+	go func() {
+		f, err := fs.NewFs(context.WithoutCancel(ctx), spec)
+		ch <- result{f, err}
+	}()
+	select {
+	case r := <-ch:
+		return r.f, r.err
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
 }
 
 // Wrap adapts an already-open fs.Fs.
