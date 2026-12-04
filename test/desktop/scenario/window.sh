@@ -100,18 +100,27 @@ echo "== remove the folder"
 # press first. Qt doesn't put the open menu on the accessibility bus, so
 # its last entry, Remove…, is chosen with Up (which wraps) and Enter.
 key() { ydotool key "$@" > /dev/null; }
-key 42:1 42:0
-$A do $APP button "More actions for gui"
-sleep 1
-key 103:1 103:0; sleep 0.2; key 28:1 28:0
-eventually 5 "the remove dialog opens" shows button Remove
+# A new folder's row is rebuilt as its status comes in, which closes an
+# open menu (or leaves the button pressed a stale one): try again until
+# the dialog is up.
+open_remove() {
+  key 42:1 42:0
+  $A do $APP button "More actions for gui" || return 1
+  sleep 1
+  key 103:1 103:0; sleep 0.2; key 28:1 28:0
+  for _ in $(seq 10); do shows button Remove && return 0; sleep 0.3; done
+  key 1:1 1:0   # Escape: a menu left open
+  return 1
+}
+eventually 20 "the remove dialog opens" open_remove
 press Remove
 eventually 30 "the profile is gone" profile_is "'gui' not in rows"
 eventually 5 "the app's remote is gone with it" bash -c "! fetchmount remote show gui"
 eventually 5 "the window no longer lists it" bash -c "! $A has $APP label gui"
 [ -d "$LOCAL" ] && ! mountpoint -q "$LOCAL" && pass "the local folder is kept, unmounted" || fail "the local folder is kept, unmounted"
 profile_is "rows['work']['state'] == 'running'" && pass "work is untouched" || fail "work is untouched"
-rm -rf "$LOCAL"
+# Never through a mount: the daemon would delete the remote's files too.
+mountpoint -q "$LOCAL" || rm -rf "$LOCAL"
 
 echo "== needs sign-in"
 # The key is refused from now on; dropping the open SSH connections makes

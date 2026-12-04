@@ -7,6 +7,7 @@ the running daemons' state comes over D-Bus (daemons.py), as for the tray.
 from __future__ import annotations
 
 import json
+import logging
 import subprocess
 
 from PySide6.QtCore import QPoint, QSize, Qt, QTimer, QUrl
@@ -19,6 +20,33 @@ from . import cli, providers, state
 from .conflicts import ConflictWindow
 from .daemons import Daemons
 from .state import Folder, Problem
+
+log = logging.getLogger("fetchmount-tray")
+
+
+def _changes(old: list[str], new: list[str]) -> str:
+    """What differs between two render shapes, for the debug log."""
+    if len(old) != len(new):
+        return f"{len(old)} -> {len(new)} entries"
+    out = []
+
+    def walk(a, b, path):
+        if isinstance(a, dict) and isinstance(b, dict):
+            for k in sorted(set(a) | set(b)):
+                walk(a.get(k), b.get(k), f"{path}.{k}")
+        elif isinstance(a, list) and isinstance(b, list) and len(a) == len(b):
+            for i, (x, y) in enumerate(zip(a, b)):
+                walk(x, y, f"{path}[{i}]")
+        elif a != b:
+            out.append(f"{path}: {a!r} -> {b!r}")
+
+    for i, (o, n) in enumerate(zip(old, new)):
+        if o != n:
+            try:
+                walk(json.loads(o), json.loads(n), f"#{i}")
+            except ValueError:
+                out.append(f"#{i}: {o} -> {n}")
+    return "; ".join(out)
 
 # How often the profile list is read again while the window is shown: unit
 # states (failed, restarting) change without a D-Bus signal we watch.
@@ -330,9 +358,12 @@ class MainWindow(QWidget):
         # open menu.
         shape = [(f.row, f.status(), f.usage(), [(p.kind, p.text, p.actions) for p in f.problems()],
                   f.live and (f.live.paused, f.live.offline), f.name in self.busy) for f in fs]
-        shape = json.dumps(shape, sort_keys=True, default=str) + str(self.loaded)
+        shape = [json.dumps(r, sort_keys=True, default=str) for r in shape] + [str(self.loaded)]
         if shape == self._shape:
             return
+        if log.isEnabledFor(logging.DEBUG) and self._shape:
+            # What changed: a rebuild closes an open menu.
+            log.debug("rows rebuilt: %s", _changes(self._shape, shape))
         self._shape = shape
         box = QWidget()
         lay = QVBoxLayout(box)
