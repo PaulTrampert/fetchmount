@@ -51,6 +51,6 @@ Known hangs:
 - **Work on a branch and open a PR per issue or fix.** Don't push to `main` unless asked.
 - **Record decisions on the issue or PR:** what was decided, what differs from the issue, known limits. Follow-up work gets its own issue. Update PLAN.md only when the architecture or requirements it describes change.
 - **No placeholder UI:** a menu or tray action is added only in the milestone whose daemon support backs it. No disabled or "coming soon" items.
-- **Status follows sync-client conventions** (OneDrive, Dropbox, …); only the branding (mark, brand colour) must be distinct. The licence isn't chosen yet, so prefer original or permissive assets.
+- **Status follows sync-client conventions** (OneDrive, Dropbox, …); only the branding (mark, brand colour) must be distinct. The project is MIT-licensed, so assets must be original or under a licence compatible with MIT.
 - **PR media:** GIFs only (no mp4s), on the orphan `pr-media` branch, linked from the PR.
 - **Comments and docs:** explain why. Keep the existing style: plain sentences, no marketing tone.
