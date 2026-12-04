@@ -418,21 +418,22 @@ func (m *Manager) reconcileFile(ctx context.Context, k *store.Node, rel string, 
 // edited records that file k (backing attributes st) changed locally and
 // queues its upload.
 func (m *Manager) edited(ctx context.Context, k *store.Node, st *unix.Stat_t) error {
-	if k.Link != nil {
-		// Never uploaded over the document it links to: it goes back to
-		// its generated content.
+	if k.Link != nil || k.Duplicate() {
+		// Never uploaded: over the document a link stands for, or (by
+		// path) over the other file of a duplicate's name. A link goes
+		// back to its generated content, a duplicate to cloud-only.
 		rel, err := m.db.LocalPath(ctx, k.ID)
 		if err != nil {
 			return err
 		}
-		m.log.Warn("a link file was changed in the local folder; restoring it", "path", rel)
+		m.log.Warn("a read-only file was changed in the local folder; restoring it", "path", rel)
 		if err := m.db.MarkStub(ctx, k.ID); err != nil {
 			return err
 		}
 		if err := m.back.MakeStub(rel); err != nil {
 			return err
 		}
-		if m.OnStale != nil {
+		if m.OnStale != nil && k.Link != nil {
 			m.OnStale(k.ID)
 		}
 		return nil

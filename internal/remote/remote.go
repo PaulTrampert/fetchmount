@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"path"
+	"sort"
 	"strings"
 	"time"
 
@@ -132,6 +133,13 @@ type ConditionalRemote interface {
 	PutIf(ctx context.Context, u service.Upload) (store.Entry, error)
 }
 
+// IDReader is implemented by remotes that can read a file by its item ID
+// (service.IDOpener): duplicates are read that way.
+type IDReader interface {
+	// OpenID opens file id; ErrNotSupported (service's) if it can't.
+	OpenID(ctx context.Context, id string) (io.ReadCloser, error)
+}
+
 // QuotaReporter is implemented by remotes that can tell a full account
 // apart (service.QuotaReporter).
 type QuotaReporter interface {
@@ -153,7 +161,17 @@ var (
 
 	_ ConditionalRemote = (*Rclone)(nil)
 	_ QuotaReporter     = (*Rclone)(nil)
+	_ IDReader          = (*Rclone)(nil)
 )
+
+// OpenID implements IDReader.
+func (r *Rclone) OpenID(ctx context.Context, id string) (io.ReadCloser, error) {
+	o, ok := r.svc.(service.IDOpener)
+	if !ok {
+		return nil, service.ErrNotSupported
+	}
+	return o.OpenID(ctx, id)
+}
 
 // QuotaFull implements QuotaReporter.
 func (r *Rclone) QuotaFull(err error) bool {
@@ -282,7 +300,66 @@ func (r *Rclone) List(ctx context.Context, dir string) ([]store.Entry, error) {
 		}
 		out = append(out, se)
 	}
-	return out, nil
+	return r.duplicates(dir, out), nil
+}
+
+// duplicates gives entries that share a name (Drive allows that) names
+// of their own, as PLAN.md §6 says: the first, by item ID, keeps it, and
+// the others become "name (2).ext", "name (3).ext", … A path reaches
+// only one of them, so the others are files read by ID and kept
+// read-only (store.Node.Duplicate). Folders can't be listed by ID, and
+// files can't be read by ID without the service's help: those are left
+// out, with a warning.
+func (r *Rclone) duplicates(dir string, es []store.Entry) []store.Entry {
+	byName := map[string][]int{}
+	taken := map[string]bool{}
+	for i, e := range es {
+		byName[e.Local()] = append(byName[e.Local()], i)
+		taken[e.Local()] = true
+	}
+	_, byID := r.svc.(service.IDOpener)
+	drop := map[int]bool{}
+	for name, idx := range byName {
+		if len(idx) < 2 {
+			continue
+		}
+		sort.Slice(idx, func(a, b int) bool { return es[idx[a]].RemoteID < es[idx[b]].RemoteID })
+		n := 2
+		for _, i := range idx[1:] {
+			e := &es[i]
+			if e.Kind != store.KindFile || e.Link != nil || !byID || e.RemoteID == "" {
+				fs.Logf(nil, "cloudfs: %q has more than one %q; only one is shown: rename the others on the remote", dir, name)
+				drop[i] = true
+				continue
+			}
+			for ; ; n++ {
+				if s := suffixed(name, n); !taken[s] {
+					e.LocalName = s
+					taken[s] = true
+					break
+				}
+			}
+		}
+	}
+	if len(drop) == 0 {
+		return es
+	}
+	out := es[:0]
+	for i, e := range es {
+		if !drop[i] {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+// suffixed is name with " (n)" before its extension.
+func suffixed(name string, n int) string {
+	ext := path.Ext(name)
+	if ext == name {
+		ext = "" // ".bashrc"
+	}
+	return fmt.Sprintf("%s (%d)%s", strings.TrimSuffix(name, ext), n, ext)
 }
 
 func (r *Rclone) entry(ctx context.Context, e fs.DirEntry) store.Entry {

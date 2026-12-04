@@ -348,3 +348,30 @@ func (s *Service) QuotaFull(err error) bool {
 	}
 	return false
 }
+
+var _ service.IDOpener = (*Service)(nil)
+
+// OpenID implements service.IDOpener: a file's content by its ID, for
+// duplicate names, which rclone's paths can't tell apart.
+func (s *Service) OpenID(ctx context.Context, id string) (io.ReadCloser, error) {
+	u := s.api + "/files/" + url.PathEscape(id) + "?alt=media&supportsAllDrives=true"
+	for attempt := 0; ; attempt++ {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+		if err != nil {
+			return nil, err
+		}
+		resp, err := s.client.Do(req)
+		if err != nil {
+			return nil, err
+		}
+		if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+			return resp.Body, nil
+		}
+		err = decode(resp, nil)
+		if resp.StatusCode == http.StatusUnauthorized && attempt == 0 {
+			s.invalidate()
+			continue
+		}
+		return nil, err
+	}
+}

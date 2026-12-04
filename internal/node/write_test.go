@@ -558,3 +558,34 @@ func TestRemoteRefusesName(t *testing.T) {
 		t.Errorf("rename d to e (e/1234567890 is 12 long): %v", err)
 	}
 }
+
+// A duplicate name (PLAN.md §6) can't be changed here: by path, it would
+// change the other file.
+func TestDuplicateIsReadOnly(t *testing.T) {
+	e := wsetup(t)
+	ctx := context.Background()
+	a, _ := e.db.Lookup(ctx, store.RootID, "a.txt")
+	if err := e.db.ApplyListing(ctx, store.RootID, []store.Entry{
+		{Name: "a.txt", Kind: store.KindFile, Size: 5, MTime: a.MTime},
+		{Name: "d", Kind: store.KindDir, MTime: a.MTime},
+		{Name: "a.txt", LocalName: "a (2).txt", Kind: store.KindFile, RemoteID: "dup", Size: 3},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	id := e.id(t, "a (2).txt")
+	if err := e.m.Truncate(ctx, id, 0); !errors.Is(err, syscall.EACCES) {
+		t.Errorf("truncate: %v", err)
+	}
+	if err := e.m.Unlink(ctx, store.RootID, "a (2).txt"); !errors.Is(err, syscall.EPERM) {
+		t.Errorf("unlink: %v", err)
+	}
+	if err := e.m.Rename(ctx, store.RootID, "a (2).txt", store.RootID, "c.txt", false); !errors.Is(err, syscall.EPERM) {
+		t.Errorf("rename: %v", err)
+	}
+	if err := e.m.Rename(ctx, store.RootID, "a.txt", store.RootID, "a (2).txt", false); !errors.Is(err, syscall.EPERM) {
+		t.Errorf("rename over it: %v", err)
+	}
+	if got := e.ops(t); got != "" {
+		t.Errorf("queued: %s", got)
+	}
+}

@@ -19,6 +19,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"sort"
 	"strings"
@@ -104,6 +105,13 @@ func HasNameRules(svc string) bool {
 	mu.Lock()
 	defer mu.Unlock()
 	return services[svc].CheckName != nil
+}
+
+// IDOpener is implemented by services that can read a file by its item
+// ID (the ID listings give): for duplicates, which a path can't tell
+// apart (PLAN.md §6).
+type IDOpener interface {
+	OpenID(ctx context.Context, id string) (io.ReadCloser, error)
 }
 
 // QuotaReporter is implemented by services that can tell a full account

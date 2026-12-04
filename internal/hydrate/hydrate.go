@@ -334,7 +334,7 @@ func (h *Hydrator) download(ctx context.Context, cancel context.CancelCauseFunc,
 	slow := h.slowTimer()
 	defer slow.Stop()
 
-	rc, entry, err := h.r.Open(ctx, p)
+	rc, entry, err := h.open(ctx, n, p)
 	slow.Reset(h.slowAfter())
 	if err != nil {
 		if ctx.Err() == nil && !errors.Is(err, remote.ErrNotFound) {
@@ -412,6 +412,25 @@ func (h *Hydrator) download(ctx context.Context, cancel context.CancelCauseFunc,
 	}
 	committed = true
 	return commit(context.WithoutCancel(ctx), tmp, tmpRel, v)
+}
+
+// open opens node n's content at remote path p. A duplicate name (PLAN.md
+// §6) is read by its item ID, which the path can't reach; its listed
+// version stands for the entry, and the hash check catches a mix-up.
+func (h *Hydrator) open(ctx context.Context, n *store.Node, p string) (io.ReadCloser, store.Entry, error) {
+	if !n.Duplicate() {
+		return h.r.Open(ctx, p)
+	}
+	ir, ok := h.r.(remote.IDReader)
+	if !ok {
+		return nil, store.Entry{}, fmt.Errorf("hydrate: %s is a duplicate name, and the remote can't read by ID", p)
+	}
+	rc, err := ir.OpenID(ctx, n.RemoteID)
+	if err != nil {
+		return nil, store.Entry{}, err
+	}
+	return rc, store.Entry{Name: n.RemoteName, Kind: store.KindFile, Size: n.Remote.Size, MTime: n.Remote.MTime,
+		Hash: n.Remote.Hash, RemoteID: n.RemoteID}, nil
 }
 
 func (h *Hydrator) slowAfter() time.Duration {

@@ -254,6 +254,19 @@ func (l *Lazy) Put(ctx context.Context, p string, in io.Reader, size int64, mtim
 	return r.Put(ctx, p, in, size, mtime)
 }
 
+// OpenID implements IDReader.
+func (l *Lazy) OpenID(ctx context.Context, id string) (io.ReadCloser, error) {
+	r, err := l.get(ctx)
+	if err != nil {
+		return nil, err
+	}
+	ir, ok := r.(IDReader)
+	if !ok {
+		return nil, service.ErrNotSupported
+	}
+	return ir.OpenID(ctx, id)
+}
+
 // QuotaFull implements QuotaReporter; false until the remote is open.
 func (l *Lazy) QuotaFull(err error) bool {
 	l.mu.Lock()

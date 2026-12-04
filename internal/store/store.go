@@ -132,6 +132,14 @@ type Node struct {
 	LinkExt string
 }
 
+// Duplicate reports whether n is a file shown under a suffixed name
+// because its folder on the remote has another of the same name (Drive
+// allows that; PLAN.md §6). It's read by item ID, and can't be changed
+// here: anything done by path would reach the other one.
+func (n *Node) Duplicate() bool {
+	return n.Kind == KindFile && n.RemoteName != "" && n.LinkExt == ""
+}
+
 // RemoteNameFor returns the remote name node n would have with local
 // name name. A link file's local and remote names differ only in their
 // ends (Plan.gdoc and Plan.docx), and so does the new pair; name must end
@@ -574,7 +582,8 @@ const upsertEntry = `
 	  mtime = CASE WHEN nodes.state IN ('stub') OR nodes.kind = 'dir' THEN excluded.mtime ELSE nodes.mtime END
 	WHERE nodes.kind = excluded.kind AND (nodes.link IS NULL) = (excluded.link IS NULL)`
 
-// LinkMode is a link file's permission bits: it can't be written.
+// LinkMode is the permission bits of a link file or a duplicate: neither
+// can be written.
 const LinkMode uint32 = 0o444
 
 func entryArgs(dir int64, e Entry) []any {
@@ -582,7 +591,7 @@ func entryArgs(dir int64, e Entry) []any {
 	switch {
 	case e.Kind == KindDir:
 		state, mode = StateClean, DefaultDirMode
-	case e.Link != nil:
+	case e.Link != nil, e.LocalName != "":
 		mode = LinkMode
 	}
 	remoteName := ""

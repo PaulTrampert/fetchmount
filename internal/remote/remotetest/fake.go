@@ -65,6 +65,9 @@ type Fake struct {
 	Conditional bool
 	// Full makes uploads fail with ErrFull, which QuotaFull recognises.
 	Full atomic.Bool
+	// ByID is content only reachable by item ID (OpenID): a duplicate
+	// name, which the fake's paths can't hold.
+	ByID map[string]string
 
 	calls    map[string]int
 	watchers []func(p string, dir bool)
@@ -83,7 +86,28 @@ var (
 
 	_ remote.ConditionalRemote = (*Fake)(nil)
 	_ remote.QuotaReporter     = (*Fake)(nil)
+	_ remote.IDReader          = (*Fake)(nil)
 )
+
+// OpenID implements remote.IDReader, from ByID, then the files' IDs.
+func (f *Fake) OpenID(ctx context.Context, id string) (io.ReadCloser, error) {
+	if err := f.fault(ctx, OpOpen, "id:"+id); err != nil {
+		return nil, err
+	}
+	f.mu.Lock()
+	c, ok := f.ByID[id]
+	f.mu.Unlock()
+	if !ok {
+		p, found := f.PathOf(id)
+		if !found {
+			return nil, fmt.Errorf("%w: id %s", remote.ErrNotFound, id)
+		}
+		f.mu.Lock()
+		c = string(f.files[p])
+		f.mu.Unlock()
+	}
+	return io.NopCloser(strings.NewReader(c)), nil
+}
 
 // ErrFull is the fake's upload error while Full is set.
 var ErrFull = errors.New("fake: the account is full")

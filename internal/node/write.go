@@ -304,6 +304,11 @@ func (m *Manager) Unlink(ctx context.Context, parent int64, name string) error {
 		if n.IsDir() {
 			return journal{}, syscall.EISDIR
 		}
+		if n.Duplicate() {
+			// Deleting by path would delete the other one.
+			m.log.Warn("refused: a duplicate name can only be changed on the remote", "name", name)
+			return journal{}, syscall.EPERM
+		}
 		rel, err := tx.LocalPath(n.ID)
 		if err != nil {
 			return journal{}, err
@@ -446,6 +451,12 @@ func (m *Manager) Rename(ctx context.Context, parent int64, name string, newPare
 			return journal{}, syscall.EPERM
 		}
 		if dst != nil && dst.ID != src.ID && dst.Link != nil {
+			return journal{}, syscall.EPERM
+		}
+		// A duplicate name (PLAN.md §6) is reached only by its item ID:
+		// moving it, or over it, would act on the other one.
+		if src.Duplicate() || (dst != nil && dst.ID != src.ID && dst.Duplicate()) {
+			m.log.Warn("refused: a duplicate name can only be changed on the remote", "name", name, "to", newName)
 			return journal{}, syscall.EPERM
 		}
 		if dst != nil {
@@ -627,8 +638,8 @@ func (m *Manager) MarkDirty(ctx context.Context, id int64) error {
 		if err != nil || n.LocalOnly {
 			return err
 		}
-		if n.Link != nil {
-			return syscall.EACCES // a link file is generated, not written
+		if n.Link != nil || n.Duplicate() {
+			return syscall.EACCES // a link file is generated, a duplicate read-only
 		}
 		if n.State != store.StateDirty {
 			if became, err = tx.LocalPath(id); err != nil {
@@ -708,7 +719,7 @@ func (m *Manager) Truncate(ctx context.Context, id int64, size int64) error {
 	if n.IsDir() {
 		return syscall.EISDIR
 	}
-	if n.Link != nil {
+	if n.Link != nil || n.Duplicate() {
 		return syscall.EACCES
 	}
 	if n.State == store.StateStub {
@@ -814,7 +825,7 @@ func (m *Manager) Chmod(ctx context.Context, id int64, mode uint32) error {
 		if err != nil {
 			return err
 		}
-		if n.Link != nil {
+		if n.Link != nil || n.Duplicate() {
 			return syscall.EPERM // stays read-only
 		}
 		if n.IsDir() || n.State != store.StateStub {
