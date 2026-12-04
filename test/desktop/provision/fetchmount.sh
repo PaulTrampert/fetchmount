@@ -33,6 +33,8 @@ fi
 make -C /fetchmount install PREFIX=/usr
 if [ "$desktop" = plasma ]; then
   make -C /fetchmount install-dolphin PREFIX=/usr
+  # The plugins' unit tests need KF6, which only the VM has.
+  QT_QPA_PLATFORM=offscreen ctest --test-dir /fetchmount/desktop/dolphin/build --output-on-failure
 fi
 gtk-update-icon-cache -f -q /usr/share/icons/hicolor || true
 
