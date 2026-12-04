@@ -455,6 +455,7 @@ Google-native files have no downloadable bytes; they only exist in Google's web 
 | Tray | Qt6 (PySide6 for v1) | |
 | Dolphin plugin | C++ / KF6 | Packaged separately |
 | Nautilus/Nemo/Caja | Python extensions, shared core | |
+| Licence | **MIT** | Chosen 2026-12-04 (#30). The linked Go modules are MIT, BSD, ISC, Apache-2.0, MPL-2.0, CC0 and one LGPL-3.0 (`cloudsoda/sddl`, from rclone's SMB backend), and the file-manager plugins load into GPL hosts: MIT is compatible with all of them. Release packages must still carry the dependencies' notices (licence texts, Apache NOTICE files) and, for the statically linked LGPL module, point to the source |
 | Packaging | systemd user units; AUR PKGBUILD first (Arch), then deb/rpm; Flatpak not suitable for the daemon (FUSE + host paths) | M8 |
 
 ---
