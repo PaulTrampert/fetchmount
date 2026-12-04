@@ -1,11 +1,11 @@
 import unittest
 
-from cloudfs_tray import state
-from cloudfs_tray.state import Event, Profile
+from fetchmount_tray import state
+from fetchmount_tray.state import Event, Profile
 
 
 def prof(**kw):
-    p = Profile(bus_name="org.cloudfs.Daemon.work", name="work", local="/home/u/Cloud")
+    p = Profile(bus_name="org.fetchmount.Daemon.work", name="work", local="/home/u/Cloud")
     for k, v in kw.items():
         setattr(p, k, v)
     return p

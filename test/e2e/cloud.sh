@@ -7,7 +7,10 @@
 #   cloud.sh <remote:folder> later    # once the daemon has run past its token's expiry
 #   cloud.sh <remote:folder> stop
 #
-# Everything happens in <remote:folder>/cloudfs-check, which `run` empties
+# The sandbox folders on the user's clouds kept their names from before the
+# project was renamed: use those, never a new folder at the top.
+#
+# Everything happens in <remote:folder>/fetchmount-check, which `run` empties
 # first; nothing else in the remote is touched. The profile is named after
 # the remote (cloud-<name>) and mounted at ~/Cloud-<name>.
 # No pipefail: checks pipe into `grep -q`, which exits at the first match,
@@ -17,14 +20,14 @@ set -u
 SPEC=${1:?remote:folder}
 STEP=${2:?run|later|stop}
 NAME=${SPEC%%:*}
-REMOTE=$SPEC/cloudfs-check
+REMOTE=$SPEC/fetchmount-check
 PROFILE=cloud-$NAME
 MNT=$HOME/Cloud-$NAME
-UNIT=cloudfsd@$PROFILE
+UNIT=fetchmountd@$PROFILE
 WORK=$HOME/cloud-work/$NAME
 # The daemon's copy of the remote (imported from rclone's, which the rclone
 # program here keeps using): the one whose token the daemon refreshes.
-CONF=$HOME/.config/cloudfs/remotes.conf
+CONF=$HOME/.config/fetchmount/remotes.conf
 mkdir -p "$WORK"
 
 fails=0
@@ -51,10 +54,10 @@ r_names() { rclone lsf "$REMOTE/$1" 2> /dev/null | sort | tr '\n' ' '; }
 l_is() { [ "$(cat "$MNT/$1" 2> /dev/null)" = "$2" ]; }
 l_has() { [ -e "$MNT/$1" ]; }
 l_gone() { [ ! -e "$MNT/$1" ]; }
-status_of() { cloudfs status "$MNT/$1" 2> /dev/null | awk '{print $1}'; }
+status_of() { fetchmount status "$MNT/$1" 2> /dev/null | awk '{print $1}'; }
 no_conflict_copy() { ! ls "$MNT/$1" 2> /dev/null | grep -q 'conflict'; }
 has_conflict_copy() { ls "$MNT/$1" 2> /dev/null | grep -q '(conflict '; }
-mounted() { findmnt -n -o FSTYPE "$MNT" | grep -qx 'fuse.cloudfs'; }
+mounted() { findmnt -n -o FSTYPE "$MNT" | grep -qx 'fuse.fetchmount'; }
 # The remote's OAuth token is a secret: these never print it, only its
 # expiry time and a digest of the access token (to see that it changed).
 token_info() { # token_info expiry|digest
@@ -85,10 +88,10 @@ has_feed() { journalctl --user -u "$UNIT" --since "$journal_since" --no-pager -o
 case_insensitive() { journalctl --user -u "$UNIT" --no-pager | grep -q 'remote traits.*case_insensitive=true'; }
 
 remove_profile() {
-  cloudfs profile remove "$PROFILE" --force --delete-files --yes > /dev/null 2>&1
+  fetchmount profile remove "$PROFILE" --force --delete-files --yes > /dev/null 2>&1
   systemctl --user stop "$UNIT" 2> /dev/null
   fusermount3 -uz "$MNT" 2> /dev/null
-  rm -rf "$HOME/.local/state/cloudfs/$PROFILE" "$MNT"
+  rm -rf "$HOME/.local/state/fetchmount/$PROFILE" "$MNT"
 }
 
 echo "== $SPEC: $STEP"
@@ -109,12 +112,12 @@ run)
     rclone copyto '$WORK/big.bin' '$REMOTE/big.bin'"
   journal_since=$(date '+%Y-%m-%d %H:%M:%S')
 
-  # The remote was set up by hand with rclone (README.md): cloud-fs gets a
+  # The remote was set up by hand with rclone (README.md): fetchmount gets a
   # copy of its own, the first time.
-  cloudfs remote show "$NAME" > /dev/null 2>&1 ||
-    check "cloudfs remote import $NAME" cloudfs remote import "$NAME"
-  check "cloudfs init" cloudfs init "$PROFILE" --local "$MNT" --remote "$REMOTE" --no-start
-  cat >> ~/.config/cloudfs/config.toml << EOF
+  fetchmount remote show "$NAME" > /dev/null 2>&1 ||
+    check "fetchmount remote import $NAME" fetchmount remote import "$NAME"
+  check "fetchmount init" fetchmount init "$PROFILE" --local "$MNT" --remote "$REMOTE" --no-start
+  cat >> ~/.config/fetchmount/config.toml << EOF
 poll_interval = "20s"
 upload_delay = "1s"
 EOF
@@ -154,9 +157,9 @@ EOF
   rm "$MNT/new.txt"
   rmdir "$MNT/Photos"
   took "deletes on the cloud" 60 sh -c "! rclone lsf '$REMOTE' | grep -qxE 'new.txt|Photos/'"
-  check "nothing pending" test -z "$(cloudfs status "$MNT" | awk '$1 == "pending-upload"')"
+  check "nothing pending" test -z "$(fetchmount status "$MNT" | awk '$1 == "pending-upload"')"
 
-  # --- the other client changes the cloud (no `cloudfs refresh`: change
+  # --- the other client changes the cloud (no `fetchmount refresh`: change
   # notifications or polling every 20 s)
   echo "from the cloud" | rclone rcat "$REMOTE/remote-new.txt"
   took "file added on the cloud appears" 120 l_has remote-new.txt
@@ -214,17 +217,17 @@ EOF
       "$WORK/plan.txt" "$REMOTE/Quarterly Plan.txt"
     check "  ... (it is a Doc there)" gdoc_has "Quarterly Plan"
     took "Google Doc appears as a link file" 120 l_has "Quarterly Plan.gdoc"
-    check "  ... it is a cloud-fs link" test "$(head -1 "$MNT/Quarterly Plan.gdoc")" = "[CloudFS Link]"
-    check "  ... that opens the document" sh -c "cloudfs open-link --print '$MNT/Quarterly Plan.gdoc' | grep -q '^https://docs.google.com/document/d/.*/edit$'"
+    check "  ... it is a fetchmount link" test "$(head -1 "$MNT/Quarterly Plan.gdoc")" = "[fetchmount Link]"
+    check "  ... that opens the document" sh -c "fetchmount open-link --print '$MNT/Quarterly Plan.gdoc' | grep -q '^https://docs.google.com/document/d/.*/edit$'"
     check "  ... it is available offline" test "$(status_of 'Quarterly Plan.gdoc')" = local
     check "  ... and read-only" sh -c "! (echo x >> '$MNT/Quarterly Plan.gdoc') 2> /dev/null"
     check "  ... and isn't sniffed as a .desktop file" sh -c "file -b --mime-type '$MNT/Quarterly Plan.gdoc' | grep -qx text/plain"
     # The MIME types the package installs (desktop/links), for this user.
-    if [ -f /opt/cloudfs/links/cloudfs-links.xml ]; then
+    if [ -f /opt/fetchmount/links/fetchmount-links.xml ]; then
       mkdir -p ~/.local/share/mime/packages
-      cp /opt/cloudfs/links/cloudfs-links.xml ~/.local/share/mime/packages/
+      cp /opt/fetchmount/links/fetchmount-links.xml ~/.local/share/mime/packages/
       update-mime-database ~/.local/share/mime
-      check "  ... its type is a Google Doc link" sh -c "gio info -a standard::content-type '$MNT/Quarterly Plan.gdoc' | grep -q 'application/x-cloudfs-gdoc'"
+      check "  ... its type is a Google Doc link" sh -c "gio info -a standard::content-type '$MNT/Quarterly Plan.gdoc' | grep -q 'application/x-fetchmount-gdoc'"
       cp "$MNT/Quarterly Plan.gdoc" "$WORK/plan-copy"
       check "  ... a copy without the extension is plain text" sh -c "gio info -a standard::content-type '$WORK/plan-copy' | grep -q 'text/plain'"
     fi
@@ -285,13 +288,13 @@ EOF
   # --- conflict: both sides change the same file while syncing is paused
   echo base > "$MNT/both.txt"
   took "both.txt uploaded" 60 r_is both.txt base
-  check "pause" cloudfs pause "$PROFILE"
+  check "pause" fetchmount pause "$PROFILE"
   echo "mine" > "$MNT/both.txt"
   echo "theirs" | rclone rcat "$REMOTE/both.txt"
-  check "resume" cloudfs resume "$PROFILE"
+  check "resume" fetchmount resume "$PROFILE"
   took "conflict copy appears" 120 has_conflict_copy .
   check "  ... the cloud's version stays at both.txt" l_is both.txt theirs
-  check "  ... cloudfs conflicts lists it" sh -c "cloudfs conflicts '$MNT' | grep -q both.txt"
+  check "  ... fetchmount conflicts lists it" sh -c "fetchmount conflicts '$MNT' | grep -q both.txt"
   took "  ... the copy reaches the cloud" 60 sh -c "rclone lsf '$REMOTE' | grep -q 'both (conflict '"
 
   # --- token refresh (OAuth remotes): a start with an expired token
@@ -301,7 +304,7 @@ EOF
     old=$(token_info digest)
     expire_token
     check "daemon restarts with an expired token" systemctl --user start "$UNIT"
-    check "  ... and works" cloudfs refresh "$PROFILE"
+    check "  ... and works" fetchmount refresh "$PROFILE"
     check "  ... a new token is saved" test "$(token_info digest)" != "$old"
     check "  ... that expires later" python3 -c "
 import datetime, sys
@@ -317,7 +320,7 @@ sys.exit(not e > datetime.datetime.now(datetime.timezone.utc))" "$(token_info ex
 later)
   # The daemon has run past the expiry of the token it started with.
   check "daemon still running" systemctl --user is-active -q "$UNIT"
-  check "refresh works" cloudfs refresh "$PROFILE"
+  check "refresh works" fetchmount refresh "$PROFILE"
   check "token was renewed while running" test "$(token_info expiry)" != "$(cat "$WORK/expiry-at-start")"
   echo "later $(date +%s)" > "$MNT/later.txt"
   took "a new file still uploads" 60 r_is later.txt "$(cat "$MNT/later.txt")"

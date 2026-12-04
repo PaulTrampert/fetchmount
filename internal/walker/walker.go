@@ -15,8 +15,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/PaulTrampert/cloud-fs/internal/remote"
-	"github.com/PaulTrampert/cloud-fs/internal/store"
+	"github.com/PaulTrampert/fetchmount/internal/remote"
+	"github.com/PaulTrampert/fetchmount/internal/store"
 )
 
 // MetaWalkDone is the meta key set when the initial walk has completed.

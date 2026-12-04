@@ -1,10 +1,10 @@
-# Agent notes for cloud-fs
+# Agent notes for fetchmount
 
-On-demand sync of rclone remotes into a local directory, served through a FUSE mount (`cloudfsd`, one daemon per profile), with a CLI (`cloudfs`), a tray app and file-manager extensions. **PLAN.md is the design and the roadmap** (§14). Read the milestone you're working on before starting.
+On-demand sync of rclone remotes into a local directory, served through a FUSE mount (`fetchmountd`, one daemon per profile), with a CLI (`fetchmount`), a tray app and file-manager extensions. **PLAN.md is the design and the roadmap** (§14). Read the milestone you're working on before starting.
 
 ## Layout
 
-- `cmd/cloudfsd`, `cmd/cloudfs`: daemon and CLI.
+- `cmd/fetchmountd`, `cmd/fetchmount`: daemon and CLI.
 - `internal/`: `frontend/fuse` (the mount), `node` (local tree, state machine), `store` (SQLite), `outbox` (changes going to the remote), `watch`/`walker` (remote listings), `hydrate` (downloads), `remote` (rclone adapter; `remotetest` is an in-memory fake with fault injection), `conn` (connectivity monitor), `dbusapi`, `daemon` (wires it together).
 - `desktop/`: tray (PySide6), Dolphin plugins (C++/KF6), Nautilus/Nemo/Caja extensions (Python), icons.
 - `test/e2e/`: VM tests of the daemon (SFTP and WebDAV). `test/desktop/`: Plasma and GNOME VM scenarios.
@@ -12,7 +12,7 @@ On-demand sync of rclone remotes into a local directory, served through a FUSE m
 ## Commands
 
 ```sh
-make build            # bin/cloudfsd, bin/cloudfs (stripped; every rclone backend is linked in)
+make build            # bin/fetchmountd, bin/fetchmount (stripped; every rclone backend is linked in)
 make vet              # go vet, with and without -tags fuse
 make test             # unit tests: no FUSE mounts, no network; safe on the host
 make test-tray        # tray tests on a private session bus
@@ -42,9 +42,9 @@ Known hangs:
 
 ## Credentials
 
-- **Real cloud remotes** (e.g. `od`, `gd` for `test/e2e/cloud.sh`) exist only in the e2e client VM: set up by hand in `~/.config/rclone/rclone.conf`, and copied by `cloud.sh` into cloud-fs's own `~/.config/cloudfs/remotes.conf`. Both hold OAuth access and refresh tokens. **Never read, print, copy out of the VM or commit either file or any token.** That includes `cat`, `grep` without redaction, logs, PR text and memory notes.
+- **Real cloud remotes** (e.g. `od`, `gd` for `test/e2e/cloud.sh`) exist only in the e2e client VM: set up by hand in `~/.config/rclone/rclone.conf`, and copied by `cloud.sh` into fetchmount's own `~/.config/fetchmount/remotes.conf`. Both hold OAuth access and refresh tokens. **Never read, print, copy out of the VM or commit either file or any token.** That includes `cat`, `grep` without redaction, logs, PR text and memory notes.
 - To check a remote's settings, list only the section names (`grep '^\['`), or redact (`sed -E 's/(token|client_secret|pass|key) = .*/\1 = <redacted>/'`).
-- Test scripts touch only the remotes they create (`srv`, `dav`, `self`), through `cloudfs remote add|edit|delete`, which keep every other section and the file owner-only. Never `rm` either file or `~/.config/cloudfs` as a whole in the client VM. Keep it that way. `cloud.sh` works with a token's expiry time and a digest of it, never the token itself.
+- Test scripts touch only the remotes they create (`srv`, `dav`, `self`), through `fetchmount remote add|edit|delete`, which keep every other section and the file owner-only. Never `rm` either file or `~/.config/fetchmount` as a whole in the client VM. Keep it that way. `cloud.sh` works with a token's expiry time and a digest of it, never the token itself.
 
 ## Conventions
 

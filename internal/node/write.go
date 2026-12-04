@@ -13,10 +13,10 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"github.com/PaulTrampert/cloud-fs/internal/backing"
-	"github.com/PaulTrampert/cloud-fs/internal/remote"
-	"github.com/PaulTrampert/cloud-fs/internal/service"
-	"github.com/PaulTrampert/cloud-fs/internal/store"
+	"github.com/PaulTrampert/fetchmount/internal/backing"
+	"github.com/PaulTrampert/fetchmount/internal/remote"
+	"github.com/PaulTrampert/fetchmount/internal/service"
+	"github.com/PaulTrampert/fetchmount/internal/store"
 )
 
 // Write-side settings (PLAN.md §8.5). Set before use.

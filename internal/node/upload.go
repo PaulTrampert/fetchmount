@@ -9,9 +9,9 @@ import (
 
 	"github.com/rclone/rclone/fs/hash"
 
-	"github.com/PaulTrampert/cloud-fs/internal/backing"
-	"github.com/PaulTrampert/cloud-fs/internal/remote"
-	"github.com/PaulTrampert/cloud-fs/internal/store"
+	"github.com/PaulTrampert/fetchmount/internal/backing"
+	"github.com/PaulTrampert/fetchmount/internal/remote"
+	"github.com/PaulTrampert/fetchmount/internal/store"
 )
 
 // Snapshot is a frozen copy of a file's content, taken for an upload.

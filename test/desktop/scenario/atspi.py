@@ -11,7 +11,7 @@
     atspi.py focus <app> <role> <name>     give it the keyboard focus
     atspi.py settext <app> <role> <name> <text>  replace an editable element's text
 
-<app> is the accessible application name (dolphin, cloudfs-tray, plasmashell…);
+<app> is the accessible application name (dolphin, fetchmount-tray, plasmashell…);
 <role> is a role name as printed by dump ("menu item", "push button", …), or
 "*" for any. <name> matches exactly, or as a prefix when it ends with "…*".
 """

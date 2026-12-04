@@ -5,7 +5,7 @@ import (
 	"strings"
 	"unicode/utf16"
 
-	"github.com/PaulTrampert/cloud-fs/internal/service"
+	"github.com/PaulTrampert/fetchmount/internal/service"
 )
 
 // Names OneDrive refuses (PLAN.md M7b). rclone encodes the characters

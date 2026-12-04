@@ -10,7 +10,7 @@ set -uo pipefail
 
 PROFILE=e2e
 MNT=~/Cloud
-UNIT=cloudfsd@$PROFILE
+UNIT=fetchmountd@$PROFILE
 WORK=~/e2e-work
 HYDRATE_TIMEOUT=10
 PROBE_TIMEOUT=3
@@ -40,19 +40,19 @@ now() { date +%s.%N; }
 elapsed() { awk -v a="$(now)" -v b="$1" 'BEGIN { printf "%.2f", a - b }'; }
 lt() { awk -v a="$1" -v b="$2" 'BEGIN { exit !(a < b) }'; }
 
-status_of() { cloudfs status "$MNT/$1" 2>/dev/null | awk '{print $1}'; }
+status_of() { fetchmount status "$MNT/$1" 2>/dev/null | awk '{print $1}'; }
 # For `eventually`: these re-read every time they're tried (a "$(...)" in
 # the arguments would be expanded once, before the first try).
 status_is() { [ "$(status_of "$1")" = "$2" ]; }   # status_is <relpath> <status>
 file_is() { [ "$(cat "$1" 2>/dev/null)" = "$2" ]; } # file_is <path> <content>
-connectivity() { getfattr -n user.cloudfs.connectivity --only-values "$MNT" 2>/dev/null; }
+connectivity() { getfattr -n user.fetchmount.connectivity --only-values "$MNT" 2>/dev/null; }
 sha_ok() { # sha_ok <relpath>: content matches the server manifest
   local want got
   want=$(awk -v p="$1" '{h=$1; sub(/^[^ ]+  /, ""); if ($0 == p) print h}' "$WORK/manifest.sha256")
   got=$(sha256sum < "$MNT/$1" | cut -d' ' -f1)
   [ -n "$want" ] && [ "$want" = "$got" ]
 }
-mounted() { findmnt -n -o FSTYPE "$MNT" | grep -qx 'fuse.cloudfs'; }
+mounted() { findmnt -n -o FSTYPE "$MNT" | grep -qx 'fuse.fetchmount'; }
 # Space/ (M7a). space_ok <path under Space/>: content matches the server.
 space_ok() {
   local want got
@@ -60,11 +60,11 @@ space_ok() {
   got=$(sha256sum < "$MNT/Space/$1" | cut -d' ' -f1)
   [ -n "$want" ] && [ "$want" = "$got" ]
 }
-is_pinned() { [ "$(getfattr -n user.cloudfs.pinned --only-values "$MNT/$1" 2>/dev/null)" = 1 ]; }
-info_of() { cloudfs info "$PROFILE" 2>/dev/null | awk -F': *' -v k="$1" '$1 == k {print $2}'; }
+is_pinned() { [ "$(getfattr -n user.fetchmount.pinned --only-values "$MNT/$1" 2>/dev/null)" = 1 ]; }
+info_of() { fetchmount info "$PROFILE" 2>/dev/null | awk -F': *' -v k="$1" '$1 == k {print $2}'; }
 local_size() { info_of "local size"; }
 # all_status <dir> <status>: every file below dir (relative to the mount) has status.
-all_status() { [ -z "$(cd "$MNT" && find "$1" -type f -exec cloudfs status {} + | grep -v "^$2 ")" ]; }
+all_status() { [ -z "$(cd "$MNT" && find "$1" -type f -exec fetchmount status {} + | grep -v "^$2 ")" ]; }
 blocks_of() { stat -c %b "$MNT/$1"; } # disk blocks in use (0 when cloud-only)
 same_as_remote() { # same_as_remote <relpath>: the local file's content is the server's
   [ "$(sha256sum < "$MNT/$1" | cut -d' ' -f1)" = "$(remote sha256sum "$(printf %q "data/$1")" | cut -d' ' -f1)" ]
@@ -187,7 +187,7 @@ case $phase in
 
 fuse-tests)
   # The FUSE frontend's mount tests (go test -tags fuse), against an in-memory remote.
-  cd "$WORK" && /opt/cloudfs/bin/fuse.test -test.v -test.count=1 2>&1 | grep -E '^(=== RUN|--- |PASS|FAIL|ok)'
+  cd "$WORK" && /opt/fetchmount/bin/fuse.test -test.v -test.count=1 2>&1 | grep -E '^(=== RUN|--- |PASS|FAIL|ok)'
   check "go FUSE mount tests" test "${PIPESTATUS[0]}" = 0
   ;;
 
@@ -197,19 +197,19 @@ setup)
   check "fetched server manifest ($(wc -l < "$WORK/manifest.sha256") files)" test -s "$WORK/manifest.sha256"
   systemctl --user stop "$UNIT" 2> /dev/null
   fusermount3 -uz "$MNT" 2> /dev/null
-  # Not all of ~/.config/cloudfs: remotes.conf may hold remotes set up by
+  # Not all of ~/.config/fetchmount: remotes.conf may hold remotes set up by
   # hand (cloud.sh's), with tokens in them.
-  rm -rf ~/.config/cloudfs/config.toml ~/.local/state/cloudfs "$MNT"
+  rm -rf ~/.config/fetchmount/config.toml ~/.local/state/fetchmount "$MNT"
   # The remotes under test, set up the way a user would (PLAN.md §14, M5).
-  cloudfs remote delete srv > /dev/null 2>&1
-  cloudfs remote delete dav > /dev/null 2>&1
-  check "cloudfs remote add srv (sftp)" cloudfs remote add srv sftp host="$SERVER_IP" user=remote \
+  fetchmount remote delete srv > /dev/null 2>&1
+  fetchmount remote delete dav > /dev/null 2>&1
+  check "fetchmount remote add srv (sftp)" fetchmount remote add srv sftp host="$SERVER_IP" user=remote \
     key_file=~/.ssh/e2e_key shell_type=unix md5sum_command=md5sum sha1sum_command=sha1sum
-  check "cloudfs remote add dav (webdav)" cloudfs remote add dav webdav url="http://$SERVER_IP:8080" vendor=other
-  check "remotes are in cloud-fs's own file, owner-only" \
-    test "$(stat -c %a ~/.config/cloudfs/remotes.conf)" = 600
-  check "cloudfs init" cloudfs init "$PROFILE" --local "$MNT" --remote "$REMOTE" --no-start
-  cat >> ~/.config/cloudfs/config.toml <<EOF
+  check "fetchmount remote add dav (webdav)" fetchmount remote add dav webdav url="http://$SERVER_IP:8080" vendor=other
+  check "remotes are in fetchmount's own file, owner-only" \
+    test "$(stat -c %a ~/.config/fetchmount/remotes.conf)" = 600
+  check "fetchmount init" fetchmount init "$PROFILE" --local "$MNT" --remote "$REMOTE" --no-start
+  cat >> ~/.config/fetchmount/config.toml <<EOF
 hydrate_timeout = "${HYDRATE_TIMEOUT}s"
 probe_timeout = "${PROBE_TIMEOUT}s"
 upload_delay = "${UPLOAD_DELAY}s"
@@ -223,12 +223,12 @@ EOF
 [Service]
 Type=dbus
 BusName=org.freedesktop.Notifications
-ExecStart=/opt/cloudfs/bin/fakenotifyd $NOTES
+ExecStart=/opt/fetchmount/bin/fakenotifyd $NOTES
 EOF
   systemctl --user daemon-reload
   check "notification server runs" systemctl --user restart fakenotifyd
-  check "cloudfs start: returns once mounted (Type=notify)" cloudfs start "$PROFILE"
-  check "mounted as fuse.cloudfs" mounted
+  check "fetchmount start: returns once mounted (Type=notify)" fetchmount start "$PROFILE"
+  check "mounted as fuse.fetchmount" mounted
   ;;
 
 online)
@@ -240,7 +240,7 @@ online)
   check "files start cloud-only" test "$(status_of hello.txt)" = cloud-only
   check "stubs use no disk blocks (du < 1 MiB)" test "$(du -sk "$MNT" | cut -f1)" -lt 1024
   check "getfattr shows the status xattr" \
-    sh -c "getfattr -n user.cloudfs.status --only-values '$MNT/Media/big.bin' | grep -qx cloud-only"
+    sh -c "getfattr -n user.fetchmount.status --only-values '$MNT/Media/big.bin' | grep -qx cloud-only"
   check "getfattr shows connectivity on the root" test "$(connectivity)" = online
 
   python3 -c "open('$MNT/Documents/notes.md').close()"
@@ -260,7 +260,7 @@ online)
   # set, so pretend there is one. MIME detection and handler lookup are real.
   DISPLAY=:e2e xdg-open "$MNT/Documents/Plans/2027 plan.txt" > "$WORK/xdg.log" 2>&1
   check "xdg-open launches the handler with the real content" \
-    cmp -s ~/viewer-out/"2027 plan.txt" <(printf 'Plan for 2027:\n- ship cloud-fs\n')
+    cmp -s ~/viewer-out/"2027 plan.txt" <(printf 'Plan for 2027:\n- ship fetchmount\n')
   check "unicode name hydrates" sha_ok "Documents/Ünïcödé — file.txt"
 
   t0=$(now)
@@ -445,7 +445,7 @@ final-tree)
   # No loss or duplication: the remote ends up exactly like the local Work/.
   check "remote Work/ matches local Work/" eventually 30 work_trees_match
   diff <(work_tree "$MNT") <(remote_work_tree) | head -20
-  check "nothing left pending" test -z "$(cd "$MNT" && find Work -type f -exec cloudfs status {} + | grep -v -e '^local ' -e '^cloud-only ')"
+  check "nothing left pending" test -z "$(cd "$MNT" && find Work -type f -exec fetchmount status {} + | grep -v -e '^local ' -e '^cloud-only ')"
   ;;
 
 remote-changes)
@@ -470,47 +470,47 @@ remote-changes)
   check "a stub deleted on the remote goes" eventually 3 test ! -e "$S/stub-gone.txt"
   check "a rename on the remote shows" sh -c "[ ! -e '$S/renamed.txt' ] && [ \"\$(cat '$S/renamed2.txt')\" = 'original renamed' ]"
   check "a changed stub stays cloud-only with the new size" \
-    sh -c "[ \"\$(stat -c %s '$S/stub-changed.txt')\" = 27 ] && [ \"\$(cloudfs status '$S/stub-changed.txt' | cut -d' ' -f1)\" = cloud-only ]"
-  # cloudfs refresh: no waiting for the poll.
+    sh -c "[ \"\$(stat -c %s '$S/stub-changed.txt')\" = 27 ] && [ \"\$(fetchmount status '$S/stub-changed.txt' | cut -d' ' -f1)\" = cloud-only ]"
+  # fetchmount refresh: no waiting for the poll.
   remote 'printf "right now\n" > data/Shared/instant.txt'
-  check "cloudfs refresh returns once changes are applied" cloudfs refresh "$PROFILE"
+  check "fetchmount refresh returns once changes are applied" fetchmount refresh "$PROFILE"
   check "the change is there at once" test "$(cat "$S/instant.txt")" = "right now"
-  cloudfs info "$PROFILE" > "$WORK/info"
-  check "cloudfs info: polling, online, no conflicts" \
+  fetchmount info "$PROFILE" > "$WORK/info"
+  check "fetchmount info: polling, online, no conflicts" \
     sh -c "grep -q 'watching: *poll' '$WORK/info' && grep -q 'connectivity: *online' '$WORK/info' && grep -q 'conflicts: *0' '$WORK/info'"
-  check "cloudfs hydrate downloads a directory" cloudfs hydrate "$S/new"
+  check "fetchmount hydrate downloads a directory" fetchmount hydrate "$S/new"
   check "now local" test "$(status_of Shared/new/deep/new.txt)" = local
   ;;
 
 pin)
   # M7a: "Always keep on this device".
   S=$MNT/Space/Pinned
-  check "cloudfs pin a folder" cloudfs pin "$S"
+  check "fetchmount pin a folder" fetchmount pin "$S"
   check "pinning is inherited (xattr)" is_pinned Space/Pinned/sub/c.bin
   check "... and only below the folder" eval '! is_pinned hello.txt'
   check "the whole folder downloads without being opened" eventually 30 all_status Space/Pinned pinned
   check "with the right content" eval 'space_ok Pinned/a.bin && space_ok Pinned/sub/c.bin'
   remote 'head -c 1M /dev/urandom > data/Space/Pinned/sub/new.bin'
-  check "cloudfs refresh" cloudfs refresh "$PROFILE"
+  check "fetchmount refresh" fetchmount refresh "$PROFILE"
   check "a file added on the remote arrives, unopened" eventually 30 status_is Space/Pinned/sub/new.bin pinned
   check "with the remote's content" same_as_remote Space/Pinned/sub/new.bin
-  out=$(cloudfs free "$S" 2>&1)
+  out=$(fetchmount free "$S" 2>&1)
   check "free refuses pinned files without --unpin" grep -q 'is pinned' <<< "$out"
   check "... and leaves them" status_is Space/Pinned/a.bin pinned
   # Kept across a restart; a file added while the daemon is down arrives
   # with the start-up listing.
   systemctl --user stop "$UNIT"
   remote 'head -c 1M /dev/urandom > data/Space/Pinned/while-down.bin'
-  check "daemon restarts" cloudfs start "$PROFILE"
+  check "daemon restarts" fetchmount start "$PROFILE"
   check "still pinned after the restart" is_pinned Space/Pinned/sub
   check "pinned files still downloaded" all_status Space/Pinned/sub pinned
   check "a file added while the daemon was down arrives" eventually 30 status_is Space/Pinned/while-down.bin pinned
   # Unpinning a file in the pinned folder: it stays downloaded (until
   # freed); the rest stays pinned.
-  check "cloudfs unpin a file in the folder" cloudfs unpin "$S/b.bin"
+  check "fetchmount unpin a file in the folder" fetchmount unpin "$S/b.bin"
   check "it shows as local, not pinned" status_is Space/Pinned/b.bin local
   check "the others stay pinned" status_is Space/Pinned/a.bin pinned
-  check "cloudfs pin it again" cloudfs pin "$S/b.bin"
+  check "fetchmount pin it again" fetchmount pin "$S/b.bin"
   check "pinned again" status_is Space/Pinned/b.bin pinned
   ;;
 
@@ -519,12 +519,12 @@ free)
   # remote is untouched, and changed or open files are kept.
   F=$MNT/Space/Free
   check "files downloaded" eval 'space_ok Free/keep.bin && space_ok Free/open.bin && space_ok Free/sub/deep.bin && cat "$F/change.txt" > /dev/null'
-  check "pause (so a change stays unsent)" cloudfs pause "$PROFILE"
+  check "pause (so a change stays unsent)" fetchmount pause "$PROFILE"
   printf 'changed here\n' >> "$F/change.txt"
   check "the change is pending" status_is Space/Free/change.txt pending-upload
   exec 3< "$F/open.bin"
   before=$(local_size)
-  out=$(cloudfs free "$F" 2>&1)
+  out=$(fetchmount free "$F" 2>&1)
   rc=$?
   echo "$out" | sed 's/^/  | /'
   check "free reports what it kept (exit status 1)" test "$rc" = 1
@@ -540,12 +540,12 @@ free)
   check "the open file still reads" open_ok
   exec 3<&-
   # (eventually: the kernel tells the daemon of the close just after it)
-  check "once closed, it can be freed" eventually 5 cloudfs free "$F/open.bin"
+  check "once closed, it can be freed" eventually 5 fetchmount free "$F/open.bin"
   check "it is cloud-only" status_is Space/Free/open.bin cloud-only
   check "a freed file downloads again when read" space_ok Free/keep.bin
-  check "resume" cloudfs resume "$PROFILE"
+  check "resume" fetchmount resume "$PROFILE"
   check "the kept change is uploaded" eventually 30 remote_is Space/Free/change.txt "$(printf 'original change\nchanged here')"
-  check "then it can be freed" eventually 10 cloudfs free "$F/change.txt"
+  check "then it can be freed" eventually 10 fetchmount free "$F/change.txt"
   check "and reads back from the remote" file_is "$F/change.txt" "$(printf 'original change\nchanged here')"
   ;;
 
@@ -556,8 +556,8 @@ lru)
   # (grep without -q below: -q stops at the first match, journalctl then
   # dies of SIGPIPE, and pipefail fails the check.)
   t0=$(date '+%Y-%m-%d %H:%M:%S')
-  printf 'cache.max_size = "10M"\ncache.keep_recent = "5s"\n' >> ~/.config/cloudfs/config.toml
-  check "restart with a 10 MiB limit" cloudfs restart "$PROFILE"
+  printf 'cache.max_size = "10M"\ncache.keep_recent = "5s"\n' >> ~/.config/fetchmount/config.toml
+  check "restart with a 10 MiB limit" fetchmount restart "$PROFILE"
   echo "  local usage before: $(local_size) bytes"
   bad=0
   for f in $(seq -w 1 15); do
@@ -575,8 +575,8 @@ lru)
   exec 4<&-
   # Back to no limit for the rest of the suite; the stop phase reads
   # Work/vim-me.txt from the plain directory, so it is downloaded again.
-  sed -i '/^cache\./d' ~/.config/cloudfs/config.toml
-  check "restart without the limit" cloudfs restart "$PROFILE"
+  sed -i '/^cache\./d' ~/.config/fetchmount/config.toml
+  check "restart without the limit" fetchmount restart "$PROFILE"
   check "Work/vim-me.txt downloaded again" file_is "$MNT/Work/vim-me.txt" "edited offline vim-me"
   ;;
 
@@ -610,7 +610,7 @@ conflict)
   check "both versions are on the remote" eventually 30 remote_is "Shared/$(basename "$CP")" "client's edit"
   check "doc.txt on the remote is the other machine's" remote_is Shared/doc.txt "peer's edit"
   check "status: both are in conflict" \
-    sh -c "[ \"\$(cloudfs status '$S/doc.txt' | cut -d' ' -f1)\" = conflict ] && [ \"\$(cloudfs status '$CP' | cut -d' ' -f1)\" = conflict ]"
+    sh -c "[ \"\$(fetchmount status '$S/doc.txt' | cut -d' ' -f1)\" = conflict ] && [ \"\$(fetchmount status '$CP' | cut -d' ' -f1)\" = conflict ]"
   check "a change beats a delete on the remote: keep.txt uploaded again" \
     eventually 30 remote_is Shared/keep.txt "client's keep"
   check "a delete loses to a remote change: plan.txt is back" \
@@ -620,9 +620,9 @@ conflict)
     eventually 10 grep -q '"Summary":"Sync conflict: doc.txt"' "$NOTES"
   check "with Keep mine / Keep theirs / Keep both" \
     grep -q '"keep-local","Keep mine","keep-remote","Keep theirs","keep-both","Keep both"' "$NOTES"
-  cloudfs conflicts "$MNT" > "$WORK/conflicts" 2>&1
+  fetchmount conflicts "$MNT" > "$WORK/conflicts" 2>&1
   cat "$WORK/conflicts"
-  check "cloudfs conflicts lists all three" \
+  check "fetchmount conflicts lists all three" \
     sh -c "grep -q both-changed '$WORK/conflicts' && grep -q remote-deleted '$WORK/conflicts' && grep -q local-deleted '$WORK/conflicts'"
   ;;
 
@@ -635,15 +635,15 @@ for l in open(sys.argv[1]):
     n = json.loads(l)
     if n["Summary"] == "Sync conflict: doc.txt": print(n["ID"])' "$NOTES" | tail -1)
   check "clicking Keep mine in the notification" busctl --user call org.freedesktop.Notifications \
-    /org/freedesktop/Notifications org.cloudfs.Test.Notifications Invoke us "$id" keep-local
+    /org/freedesktop/Notifications org.fetchmount.Test.Notifications Invoke us "$id" keep-local
   check "puts the client's version in place" eventually 15 file_is "$S/doc.txt" "client's edit"
   check "and removes the copy" test ! -e "$CP"
   check "the remote has the client's version" eventually 30 remote_is Shared/doc.txt "client's edit"
   check "and no copy" eventually 30 remote_gone "Shared/$(basename "$CP")"
   check "doc.txt is no longer in conflict" eventually 10 status_is Shared/doc.txt local
-  check "cloudfs resolve --keep remote" cloudfs resolve "$S/plan.txt" --keep remote
-  check "cloudfs resolve --keep both" cloudfs resolve "$S/keep.txt" --keep both
-  check "no conflicts left" sh -c "cloudfs conflicts '$MNT' | grep -qx 'No conflicts.'"
+  check "fetchmount resolve --keep remote" fetchmount resolve "$S/plan.txt" --keep remote
+  check "fetchmount resolve --keep both" fetchmount resolve "$S/keep.txt" --keep both
+  check "no conflicts left" sh -c "fetchmount conflicts '$MNT' | grep -qx 'No conflicts.'"
   check "plan.txt and keep.txt are as they were" \
     sh -c "[ \"\$(cat '$S/plan.txt')\" = \"peer's plan\" ] && [ \"\$(cat '$S/keep.txt')\" = \"client's keep\" ]"
   ;;
@@ -660,60 +660,60 @@ profile-remove)
   # It has a remote folder of its own, so the rest of the suite's data is
   # left alone.
   P=e2e-rm M=~/CloudRm
-  rm_status_is() { [ "$(cloudfs status "$M/$1" 2> /dev/null | awk '{print $1}')" = "$2" ]; }
+  rm_status_is() { [ "$(fetchmount status "$M/$1" 2> /dev/null | awk '{print $1}')" = "$2" ]; }
   on_server() { remote test -e "$1"; }
   says() { grep -q "$1" <<< "$2"; }
   ssh -q -i ~/.ssh/e2e_key "remote@$SERVER_IP" \
     'rm -rf rmtest && mkdir -p rmtest/sub && echo kept > rmtest/kept.txt && echo cloud > rmtest/sub/cloud.txt'
-  systemctl --user disable --now "cloudfsd@$P" 2> /dev/null
+  systemctl --user disable --now "fetchmountd@$P" 2> /dev/null
   fusermount3 -uz "$M" 2> /dev/null
-  cloudfs profile remove "$P" --force --delete-files --yes > /dev/null 2>&1
+  fetchmount profile remove "$P" --force --delete-files --yes > /dev/null 2>&1
   rm -rf "$M"
-  check "cloudfs init $P starts it" cloudfs init "$P" --local "$M" --remote srv:rmtest
-  check "... mounted, and enabled for login" sh -c "mountpoint -q '$M' && systemctl --user -q is-enabled 'cloudfsd@$P'"
-  echo 'upload_delay = "1s"' >> ~/.config/cloudfs/config.toml
-  check "cloudfs restart (new settings)" cloudfs restart "$P"
-  check "profile list shows it running, at login" sh -c "cloudfs profile list | grep -E '^$P +' | grep -qE 'running +yes'"
-  check "cloudfs stop" cloudfs stop "$P"
-  check "... unmounted and disabled" sh -c "! mountpoint -q '$M' && ! systemctl --user -q is-enabled 'cloudfsd@$P'"
-  check "profile list shows it stopped" sh -c "cloudfs profile list | grep -E '^$P +' | grep -qE 'stopped +no'"
+  check "fetchmount init $P starts it" fetchmount init "$P" --local "$M" --remote srv:rmtest
+  check "... mounted, and enabled for login" sh -c "mountpoint -q '$M' && systemctl --user -q is-enabled 'fetchmountd@$P'"
+  echo 'upload_delay = "1s"' >> ~/.config/fetchmount/config.toml
+  check "fetchmount restart (new settings)" fetchmount restart "$P"
+  check "profile list shows it running, at login" sh -c "fetchmount profile list | grep -E '^$P +' | grep -qE 'running +yes'"
+  check "fetchmount stop" fetchmount stop "$P"
+  check "... unmounted and disabled" sh -c "! mountpoint -q '$M' && ! systemctl --user -q is-enabled 'fetchmountd@$P'"
+  check "profile list shows it stopped" sh -c "fetchmount profile list | grep -E '^$P +' | grep -qE 'stopped +no'"
   # A start that fails says why. The profile names a remote that isn't
-  # set up, so cloudfsd exits at start-up (and systemd keeps retrying it).
-  sed -i "s|srv:rmtest|nosuch:rmtest|" ~/.config/cloudfs/config.toml
-  out=$(cloudfs start "$P" 2>&1)
+  # set up, so fetchmountd exits at start-up (and systemd keeps retrying it).
+  sed -i "s|srv:rmtest|nosuch:rmtest|" ~/.config/fetchmount/config.toml
+  out=$(fetchmount start "$P" 2>&1)
   check "a failed start says so, with the daemon's log" says 'is not set up' "$out"
-  out=$(cloudfs info "$P" 2>&1)
-  check "cloudfs info explains the failing daemon" says 'restarting\|failed' "$out"
-  check "profile list shows it failing" sh -c "cloudfs profile list | grep -E '^$P +' | grep -qE 'restarting|failed'"
-  check "cloudfs stop ends the retries" cloudfs stop "$P"
-  sed -i "s|nosuch:rmtest|srv:rmtest|" ~/.config/cloudfs/config.toml
-  check "cloudfs start" cloudfs start "$P"
+  out=$(fetchmount info "$P" 2>&1)
+  check "fetchmount info explains the failing daemon" says 'restarting\|failed' "$out"
+  check "profile list shows it failing" sh -c "fetchmount profile list | grep -E '^$P +' | grep -qE 'restarting|failed'"
+  check "fetchmount stop ends the retries" fetchmount stop "$P"
+  sed -i "s|nosuch:rmtest|srv:rmtest|" ~/.config/fetchmount/config.toml
+  check "fetchmount start" fetchmount start "$P"
   check "a file is downloaded" eventually 20 file_is "$M/kept.txt" kept
-  check "pause" cloudfs pause "$P"
+  check "pause" fetchmount pause "$P"
   echo local > "$M/new.txt"
   check "a new file waits (paused)" eventually 10 rm_status_is new.txt pending-upload
-  out=$(cloudfs profile remove "$P" 2>&1)
+  out=$(fetchmount profile remove "$P" 2>&1)
   check "remove refuses with a change not uploaded" says 'not yet sent' "$out"
-  check "... and leaves it running" sh -c "mountpoint -q '$M' && systemctl --user -q is-active 'cloudfsd@$P'"
-  check "resume" cloudfs resume "$P"
+  check "... and leaves it running" sh -c "mountpoint -q '$M' && systemctl --user -q is-active 'fetchmountd@$P'"
+  check "resume" fetchmount resume "$P"
   check "the change is uploaded" eventually 20 on_server rmtest/new.txt
   # A daemon that died left a mount nothing serves (as when it was killed
   # before unmounting): kill -9, then stop the unit before systemd starts
   # it again (which would clear the mount itself).
-  systemctl --user kill -s KILL "cloudfsd@$P"
+  systemctl --user kill -s KILL "fetchmountd@$P"
   sleep 1
-  systemctl --user stop "cloudfsd@$P"
+  systemctl --user stop "fetchmountd@$P"
   check "a dead mount is left behind" sh -c "ls '$M' 2>&1 | grep -q 'not connected'"
-  check "cloudfs profile remove (clears the dead mount)" cloudfs profile remove "$P"
-  check "the unit is stopped and disabled" sh -c "! systemctl --user -q is-active 'cloudfsd@$P' && ! systemctl --user -q is-enabled 'cloudfsd@$P'"
+  check "fetchmount profile remove (clears the dead mount)" fetchmount profile remove "$P"
+  check "the unit is stopped and disabled" sh -c "! systemctl --user -q is-active 'fetchmountd@$P' && ! systemctl --user -q is-enabled 'fetchmountd@$P'"
   check "unmounted" sh -c "! findmnt '$M' > /dev/null"
   check "the downloaded file is a plain file" file_is "$M/kept.txt" kept
   check "so is the uploaded one" file_is "$M/new.txt" local
   check "cloud-only files are gone (and their folder)" test ! -e "$M/sub"
-  check "no .cloudfs left" test ! -e "$M/.cloudfs"
-  check "its state is gone" test ! -e ~/.local/state/cloudfs/$P
-  check "the profile is gone" sh -c "! grep -q 'profiles.$P' ~/.config/cloudfs/config.toml"
-  check "the other profile is untouched" sh -c "cloudfs profile list | grep -qE '^$PROFILE +'"
+  check "no .fetchmount left" test ! -e "$M/.fetchmount"
+  check "its state is gone" test ! -e ~/.local/state/fetchmount/$P
+  check "the profile is gone" sh -c "! grep -q 'profiles.$P' ~/.config/fetchmount/config.toml"
+  check "the other profile is untouched" sh -c "fetchmount profile list | grep -qE '^$PROFILE +'"
   check "the remote is untouched" on_server rmtest/sub/cloud.txt
   rm -rf "$M"
   ;;

@@ -8,7 +8,7 @@ import (
 	"path"
 	"time"
 
-	"github.com/PaulTrampert/cloud-fs/internal/store"
+	"github.com/PaulTrampert/fetchmount/internal/store"
 )
 
 // Change describes a local change that other components (the FUSE frontend

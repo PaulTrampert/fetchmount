@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- fetchmount link files (PLAN.md §11.1): Google Docs, Sheets, … have no
+     content to download, so they appear as small files with these
+     extensions. Each has its own type, so file managers hand it to
+     fetchmount-open-link.desktop (`fetchmount open-link`) rather than a text
+     editor, and show a document icon. They are text underneath. -->
+<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
+  <mime-type type="application/x-fetchmount-gdoc">
+    <comment>Online document (Google Docs)</comment>
+    <sub-class-of type="text/plain"/>
+    <generic-icon name="x-office-document"/>
+    <glob pattern="*.gdoc"/>
+  </mime-type>
+  <mime-type type="application/x-fetchmount-gsheet">
+    <comment>Online spreadsheet (Google Sheets)</comment>
+    <sub-class-of type="text/plain"/>
+    <generic-icon name="x-office-spreadsheet"/>
+    <glob pattern="*.gsheet"/>
+  </mime-type>
+  <mime-type type="application/x-fetchmount-gslides">
+    <comment>Online presentation (Google Slides)</comment>
+    <sub-class-of type="text/plain"/>
+    <generic-icon name="x-office-presentation"/>
+    <glob pattern="*.gslides"/>
+  </mime-type>
+  <mime-type type="application/x-fetchmount-gdraw">
+    <comment>Online drawing (Google Drawings)</comment>
+    <sub-class-of type="text/plain"/>
+    <generic-icon name="x-office-drawing"/>
+    <glob pattern="*.gdraw"/>
+  </mime-type>
+</mime-info>

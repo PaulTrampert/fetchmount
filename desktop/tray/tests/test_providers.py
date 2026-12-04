@@ -1,7 +1,7 @@
 import unittest
 
-from cloudfs_tray import providers, state
-from cloudfs_tray.state import Folder, Profile
+from fetchmount_tray import providers, state
+from fetchmount_tray.state import Folder, Profile
 
 
 class ProvidersTest(unittest.TestCase):

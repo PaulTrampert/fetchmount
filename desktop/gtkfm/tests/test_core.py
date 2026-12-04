@@ -1,4 +1,4 @@
-"""The file manager extensions' shared core (cloudfs_fm): pure logic, then
+"""The file manager extensions' shared core (fetchmount_fm): pure logic, then
 against the fake daemon (test/desktop/fakedaemon) on a private session bus.
 Run through run_tests.sh."""
 
@@ -10,7 +10,7 @@ import unittest
 
 from gi.repository import Gio, GLib
 
-import cloudfs_fm
+import fetchmount_fm
 
 FAKE = os.environ.get("FAKEDAEMON", "fakedaemon")
 ROOT = "/tmp/Cloud"
@@ -20,15 +20,15 @@ class Pure(unittest.TestCase):
     def test_mountinfo(self):
         text = (
             "22 1 0:21 / /proc rw - proc proc rw\n"
-            "90 30 0:50 / /home/u/My\\040Cloud rw,nosuid shared:1 - fuse.cloudfs cloudfs:work rw,user_id=1000\n"
+            "90 30 0:50 / /home/u/My\\040Cloud rw,nosuid shared:1 - fuse.fetchmount fetchmount:work rw,user_id=1000\n"
             "91 30 0:51 / /home/u/Other rw - fuse.rclone remote: rw\n"
-            "92 30 0:52 / /home/u/Two rw - fuse.cloudfs cloudfs:two\\040words rw\n"
+            "92 30 0:52 / /home/u/Two rw - fuse.fetchmount fetchmount:two\\040words rw\n"
         )
-        self.assertEqual(cloudfs_fm.parse_mountinfo(text),
+        self.assertEqual(fetchmount_fm.parse_mountinfo(text),
                          [("/home/u/My Cloud", "work"), ("/home/u/Two", "two words")])
 
     def test_mounts_find(self):
-        m = cloudfs_fm.Mounts("/nonexistent")
+        m = fetchmount_fm.Mounts("/nonexistent")
         m.read_at, m.mounts = time.monotonic(), [("/home/u/Cloud", "work")]
         self.assertEqual(m.find("/home/u/Cloud"), ("/home/u/Cloud", "work"))
         self.assertEqual(m.find("/home/u/Cloud/a/b"), ("/home/u/Cloud", "work"))
@@ -37,27 +37,27 @@ class Pure(unittest.TestCase):
 
     def test_bus_name(self):
         # Must match dbusapi.BusName (internal/dbusapi).
-        self.assertEqual(cloudfs_fm.bus_name("work"), "org.cloudfs.Daemon.work")
-        self.assertEqual(cloudfs_fm.bus_name("1a-b"), "org.cloudfs.Daemon._31a_2db")
-        self.assertEqual(cloudfs_fm.bus_name("ä"), "org.cloudfs.Daemon._c3_a4")
+        self.assertEqual(fetchmount_fm.bus_name("work"), "org.fetchmount.Daemon.work")
+        self.assertEqual(fetchmount_fm.bus_name("1a-b"), "org.fetchmount.Daemon._31a_2db")
+        self.assertEqual(fetchmount_fm.bus_name("ä"), "org.fetchmount.Daemon._c3_a4")
 
     def test_emblem(self):
-        self.assertEqual(cloudfs_fm.emblem("cloud-only"), "emblem-cloudfs-cloud-only")
-        self.assertEqual(cloudfs_fm.emblem("pinned"), "emblem-cloudfs-pinned")
-        self.assertEqual(cloudfs_fm.emblem("dir"), "")
-        self.assertEqual(cloudfs_fm.emblem("dir", True), "emblem-cloudfs-pinned")
-        self.assertEqual(cloudfs_fm.emblem(""), "")
+        self.assertEqual(fetchmount_fm.emblem("cloud-only"), "emblem-fetchmount-cloud-only")
+        self.assertEqual(fetchmount_fm.emblem("pinned"), "emblem-fetchmount-pinned")
+        self.assertEqual(fetchmount_fm.emblem("dir"), "")
+        self.assertEqual(fetchmount_fm.emblem("dir", True), "emblem-fetchmount-pinned")
+        self.assertEqual(fetchmount_fm.emblem(""), "")
 
     def test_kept_text(self):
         kept = [("/m/a.txt", "open"), ("/m/d/b.txt", "changed")]
-        self.assertEqual(cloudfs_fm.kept_text(kept),
+        self.assertEqual(fetchmount_fm.kept_text(kept),
                          "a.txt is open in a program\nb.txt has changes not uploaded yet")
-        self.assertTrue(cloudfs_fm.kept_text(kept * 4).endswith("and 3 more"))
+        self.assertTrue(fetchmount_fm.kept_text(kept * 4).endswith("and 3 more"))
 
     def test_choices(self):
-        self.assertEqual([k for k, _ in cloudfs_fm.choices_for("both-changed")], ["local", "remote", "both"])
-        self.assertEqual(cloudfs_fm.choices_for("local-deleted")[0], ("remote", "Keep It"))
-        self.assertEqual(cloudfs_fm.choices_for("unknown"), [])
+        self.assertEqual([k for k, _ in fetchmount_fm.choices_for("both-changed")], ["local", "remote", "both"])
+        self.assertEqual(fetchmount_fm.choices_for("local-deleted")[0], ("remote", "Keep It"))
+        self.assertEqual(fetchmount_fm.choices_for("unknown"), [])
 
 
 # A stand-in for the file manager's GI module and its file objects.
@@ -151,7 +151,7 @@ class WithDaemon(unittest.TestCase):
         self.addCleanup(self.fake.stop)
         self.statuses = {}
         self.pins = set()
-        self.core = cloudfs_fm.Core(FM, "Test")
+        self.core = fetchmount_fm.Core(FM, "Test")
         self.core.status = lambda p: self.statuses.get(p, "")
         self.core.pinned = lambda p: p in self.pins
         self.core.mounts.read_at = time.monotonic() + 3600
@@ -170,7 +170,7 @@ class WithDaemon(unittest.TestCase):
         a, other, root = FileInfo(ROOT + "/a.txt"), FileInfo("/tmp/elsewhere"), FileInfo(ROOT)
         for fi in (a, other, root):
             self.core.update_file_info(fi)
-        self.assertEqual(a.emblems, ["emblem-cloudfs-cloud-only"])
+        self.assertEqual(a.emblems, ["emblem-fetchmount-cloud-only"])
         self.assertEqual(other.emblems, [])
         self.assertEqual(root.emblems, [])
         self.core.update_file_info(FileInfo("x", scheme="trash"))
@@ -180,7 +180,7 @@ class WithDaemon(unittest.TestCase):
         self.assertEqual(other.invalidated, 0)
         # Asked again after the invalidation, it gets the new badge.
         self.core.update_file_info(a)
-        self.assertEqual(a.emblems[-1], "emblem-cloudfs-local")
+        self.assertEqual(a.emblems[-1], "emblem-fetchmount-local")
 
     def labels(self, items):
         out = []
@@ -214,7 +214,7 @@ class WithDaemon(unittest.TestCase):
         # A pinned folder has the pinned emblem.
         d = FileInfo(ROOT + "/d")
         self.core.update_file_info(d)
-        self.assertEqual(d.emblems, ["emblem-cloudfs-pinned"])
+        self.assertEqual(d.emblems, ["emblem-fetchmount-pinned"])
         # Cloud-only: nothing to free yet.
         items = self.core.menu_items([FileInfo(ROOT + "/a.txt")])
         self.assertEqual(self.labels(items), ["Download Now", "Always Keep on This Device"])

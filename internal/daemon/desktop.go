@@ -9,18 +9,18 @@ import (
 
 	"github.com/godbus/dbus/v5"
 
-	"github.com/PaulTrampert/cloud-fs/internal/activity"
-	"github.com/PaulTrampert/cloud-fs/internal/config"
-	"github.com/PaulTrampert/cloud-fs/internal/conn"
-	"github.com/PaulTrampert/cloud-fs/internal/dbusapi"
-	"github.com/PaulTrampert/cloud-fs/internal/hydrate"
-	"github.com/PaulTrampert/cloud-fs/internal/node"
-	"github.com/PaulTrampert/cloud-fs/internal/notify"
-	"github.com/PaulTrampert/cloud-fs/internal/pause"
-	"github.com/PaulTrampert/cloud-fs/internal/space"
-	"github.com/PaulTrampert/cloud-fs/internal/status"
-	"github.com/PaulTrampert/cloud-fs/internal/store"
-	"github.com/PaulTrampert/cloud-fs/internal/watch"
+	"github.com/PaulTrampert/fetchmount/internal/activity"
+	"github.com/PaulTrampert/fetchmount/internal/config"
+	"github.com/PaulTrampert/fetchmount/internal/conn"
+	"github.com/PaulTrampert/fetchmount/internal/dbusapi"
+	"github.com/PaulTrampert/fetchmount/internal/hydrate"
+	"github.com/PaulTrampert/fetchmount/internal/node"
+	"github.com/PaulTrampert/fetchmount/internal/notify"
+	"github.com/PaulTrampert/fetchmount/internal/pause"
+	"github.com/PaulTrampert/fetchmount/internal/space"
+	"github.com/PaulTrampert/fetchmount/internal/status"
+	"github.com/PaulTrampert/fetchmount/internal/store"
+	"github.com/PaulTrampert/fetchmount/internal/watch"
 )
 
 // desktop connects the daemon to the session bus: the D-Bus API (PLAN.md
@@ -226,7 +226,7 @@ func (d *desktop) Resolve(ctx context.Context, id int64, keep string) error {
 	return d.nodes.Resolve(ctx, id, keep)
 }
 
-// Refresh implements dbusapi.Backend (Sync Now, cloudfs refresh). Offline,
+// Refresh implements dbusapi.Backend (Sync Now, fetchmount refresh). Offline,
 // it also checks at once whether the remote is back; and changes waiting
 // after a failure, or for space, are tried again at once.
 func (d *desktop) Refresh(ctx context.Context) error {

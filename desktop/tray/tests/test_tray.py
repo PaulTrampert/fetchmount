@@ -15,10 +15,10 @@ dbus.mainloop.glib.DBusGMainLoop(set_as_default=True)
 from PySide6.QtCore import QEventLoop, QTimer  # noqa: E402
 from PySide6.QtWidgets import QApplication, QPushButton  # noqa: E402
 
-from cloudfs_tray import state  # noqa: E402
-from cloudfs_tray.conflicts import ConflictWindow  # noqa: E402
-from cloudfs_tray.daemons import Daemons  # noqa: E402
-from cloudfs_tray.tray import Tray  # noqa: E402
+from fetchmount_tray import state  # noqa: E402
+from fetchmount_tray.conflicts import ConflictWindow  # noqa: E402
+from fetchmount_tray.daemons import Daemons  # noqa: E402
+from fetchmount_tray.tray import Tray  # noqa: E402
 
 FAKE = os.environ.get("FAKEDAEMON", "fakedaemon")
 app = QApplication.instance() or QApplication(sys.argv[:1])

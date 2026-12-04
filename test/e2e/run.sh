@@ -17,7 +17,7 @@ OUT=artifacts/$PROTO
 mkdir -p "$OUT"
 : > "$OUT/e2e.log"
 
-CLIENT_VM=cloudfs-e2e-client
+CLIENT_VM=fetchmount-e2e-client
 CLIENT_IP=192.168.77.11
 
 vagrant up server client || exit 1
@@ -96,9 +96,9 @@ peer stop
 phase profile-remove    # M5: removing a profile while it runs
 phase stop
 
-vagrant ssh client -c 'journalctl --user -u cloudfsd@e2e --no-pager -o short-precise' \
+vagrant ssh client -c 'journalctl --user -u fetchmountd@e2e --no-pager -o short-precise' \
   > "$OUT/daemon.log" 2> /dev/null
-vagrant ssh server -c 'journalctl --user -u cloudfsd@peer --no-pager -o short-precise' \
+vagrant ssh server -c 'journalctl --user -u fetchmountd@peer --no-pager -o short-precise' \
   > "$OUT/peer-daemon.log" 2> /dev/null
 
 echo

@@ -1,4 +1,4 @@
-// Package units starts, stops and inspects the cloudfsd@<profile> user
+// Package units starts, stops and inspects the fetchmountd@<profile> user
 // units through the systemd user manager's D-Bus API (PLAN.md §14, M5).
 // The CLI uses it, and the app's window through the CLI (M6). Talking to systemd
 // over D-Bus, rather than running systemctl, gives each job's result: a
@@ -19,11 +19,11 @@ import (
 // to: the daemon may still be run by hand.
 var ErrNoSystemd = errors.New("no systemd user manager")
 
-// ErrNotInstalled is returned when the cloudfsd@.service unit isn't installed.
-var ErrNotInstalled = errors.New("the cloudfsd@.service user unit isn't installed")
+// ErrNotInstalled is returned when the fetchmountd@.service unit isn't installed.
+var ErrNotInstalled = errors.New("the fetchmountd@.service user unit isn't installed")
 
 // Name returns the unit of a profile.
-func Name(profile string) string { return "cloudfsd@" + profile + ".service" }
+func Name(profile string) string { return "fetchmountd@" + profile + ".service" }
 
 // State is what systemd says about a profile's unit.
 type State struct {

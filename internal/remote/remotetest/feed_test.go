@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/PaulTrampert/cloud-fs/internal/service/servicetest"
+	"github.com/PaulTrampert/fetchmount/internal/service/servicetest"
 )
 
 // The fake's feed passes the conformance tests real feeds pass, so the

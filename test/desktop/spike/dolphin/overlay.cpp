@@ -1,7 +1,7 @@
 // S0 spike: minimal Dolphin KOverlayIconPlugin (KF6).
 // Status comes from ~/spike-status.json (basename -> state). A
 // QFileSystemWatcher emits overlaysChanged() for changed entries, the same
-// path cloudfsd's StatusChanged D-Bus signal will drive.
+// path fetchmountd's StatusChanged D-Bus signal will drive.
 #include <KOverlayIconPlugin>
 #include <QDir>
 #include <QFile>
@@ -20,11 +20,11 @@ static void spikeLog(const QString &s) {
         QTextStream(&f) << QDateTime::currentDateTime().toString(Qt::ISODate) << ' ' << s << '\n';
 }
 
-class CloudfsSpikeOverlay : public KOverlayIconPlugin {
+class FetchmountSpikeOverlay : public KOverlayIconPlugin {
     Q_OBJECT
-    Q_PLUGIN_METADATA(IID "org.cloudfs.spike.overlayiconplugin" FILE "overlay.json")
+    Q_PLUGIN_METADATA(IID "org.fetchmount.spike.overlayiconplugin" FILE "overlay.json")
 public:
-    CloudfsSpikeOverlay() {
+    FetchmountSpikeOverlay() {
         m_path = QDir::homePath() + QStringLiteral("/spike-status.json");
         reload();
         m_watch.addPath(m_path);
@@ -56,11 +56,11 @@ public:
 private:
     QStringList overlaysFor(const QString &name) const {
         static const QHash<QString, QString> map{
-            {QStringLiteral("cloud"), QStringLiteral("emblem-cloudfs-cloud")},
+            {QStringLiteral("cloud"), QStringLiteral("emblem-fetchmount-cloud")},
             {QStringLiteral("local"), QStringLiteral("emblem-default")},
             {QStringLiteral("syncing"), QStringLiteral("emblem-synchronizing")},
             {QStringLiteral("conflict"), QStringLiteral("emblem-important")},
-            {QStringLiteral("online-doc"), QStringLiteral("emblem-cloudfs-online")}};
+            {QStringLiteral("online-doc"), QStringLiteral("emblem-fetchmount-online")}};
         const QString e = map.value(m_status.value(name));
         return e.isEmpty() ? QStringList{} : QStringList{e};
     }

@@ -11,9 +11,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/PaulTrampert/cloud-fs/internal/backing"
-	"github.com/PaulTrampert/cloud-fs/internal/node"
-	"github.com/PaulTrampert/cloud-fs/internal/store"
+	"github.com/PaulTrampert/fetchmount/internal/backing"
+	"github.com/PaulTrampert/fetchmount/internal/node"
+	"github.com/PaulTrampert/fetchmount/internal/store"
 )
 
 var mt = time.Unix(1700000000, 0)

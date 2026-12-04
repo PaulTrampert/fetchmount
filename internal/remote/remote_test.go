@@ -14,7 +14,7 @@ import (
 	"github.com/rclone/rclone/fs/hash"
 	"golang.org/x/net/webdav"
 
-	"github.com/PaulTrampert/cloud-fs/internal/store"
+	"github.com/PaulTrampert/fetchmount/internal/store"
 )
 
 func TestRcloneLocal(t *testing.T) {

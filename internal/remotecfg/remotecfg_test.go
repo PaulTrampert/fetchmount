@@ -95,7 +95,7 @@ func value(name, key string) string {
 func TestDefaultPath(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", "/cfg")
 	t.Setenv(EnvPath, "")
-	if p, _ := DefaultPath(""); p != "/cfg/cloudfs/remotes.conf" {
+	if p, _ := DefaultPath(""); p != "/cfg/fetchmount/remotes.conf" {
 		t.Errorf("default = %q", p)
 	}
 	t.Setenv(EnvPath, "/elsewhere.conf")
@@ -418,7 +418,7 @@ func TestDriveDefaults(t *testing.T) {
 func TestExplainAuthorize(t *testing.T) {
 	ri, _ := fs.Find("onedrive")
 	o := explain(ri, &fs.Option{Name: "config_token", Help: "Execute:\n\trclone authorize \"onedrive\"\nThen paste"})
-	if !strings.Contains(o.Help, `cloudfs remote authorize "onedrive"`) {
+	if !strings.Contains(o.Help, `fetchmount remote authorize "onedrive"`) {
 		t.Errorf("help = %q", o.Help)
 	}
 }

@@ -1,12 +1,12 @@
 // Package status names a node's sync state as users see it: in the
-// user.cloudfs.status xattr, over D-Bus, and in the CLI (PLAN.md §10).
+// user.fetchmount.status xattr, over D-Bus, and in the CLI (PLAN.md §10).
 package status
 
 import (
 	"context"
 
-	"github.com/PaulTrampert/cloud-fs/internal/activity"
-	"github.com/PaulTrampert/cloud-fs/internal/store"
+	"github.com/PaulTrampert/fetchmount/internal/activity"
+	"github.com/PaulTrampert/fetchmount/internal/store"
 )
 
 // Status values. A pinned file shows Pinned once downloaded; until then

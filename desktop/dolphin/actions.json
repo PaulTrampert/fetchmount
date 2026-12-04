@@ -1,9 +1,9 @@
 {
     "KPlugin": {
-        "Id": "cloudfsactions",
-        "Name": "cloud-fs",
-        "Description": "Download files now and resolve sync conflicts in cloud-fs folders",
-        "Icon": "cloudfs",
+        "Id": "fetchmountactions",
+        "Name": "fetchmount",
+        "Description": "Download files now and resolve sync conflicts in fetchmount folders",
+        "Icon": "fetchmount",
         "MimeTypes": ["application/octet-stream", "inode/directory"],
         "EnabledByDefault": true
     }

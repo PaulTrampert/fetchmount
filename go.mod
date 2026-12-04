@@ -1,4 +1,4 @@
-module github.com/PaulTrampert/cloud-fs
+module github.com/PaulTrampert/fetchmount
 
 go 1.27.4
 

@@ -5,7 +5,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/PaulTrampert/cloud-fs/internal/store"
+	"github.com/PaulTrampert/fetchmount/internal/store"
 )
 
 func TestOf(t *testing.T) {
@@ -42,7 +42,7 @@ func TestOf(t *testing.T) {
 // Every status a file can have has a badge in the icon set (PLAN.md §10.2).
 func TestEveryStatusHasAnEmblem(t *testing.T) {
 	for _, s := range All {
-		p := filepath.Join("..", "..", "desktop", "icons", "hicolor", "scalable", "emblems", "emblem-cloudfs-"+s+".svg")
+		p := filepath.Join("..", "..", "desktop", "icons", "hicolor", "scalable", "emblems", "emblem-fetchmount-"+s+".svg")
 		if _, err := os.Stat(p); err != nil {
 			t.Errorf("status %s: %v", s, err)
 		}

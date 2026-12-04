@@ -10,7 +10,7 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/PaulTrampert/cloud-fs/internal/service"
+	"github.com/PaulTrampert/fetchmount/internal/service"
 )
 
 // FeedHarness drives a ChangeFeed's service the way another client (a

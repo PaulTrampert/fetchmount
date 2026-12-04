@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/PaulTrampert/cloud-fs/internal/service"
+	"github.com/PaulTrampert/fetchmount/internal/service"
 )
 
 func TestParseDefaultsAndExpansion(t *testing.T) {
@@ -144,7 +144,7 @@ func TestAddProfileKeepsExistingContent(t *testing.T) {
 func TestStateDir(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", "/st")
 	d, err := StateDir("p")
-	if err != nil || d != "/st/cloudfs/p" {
+	if err != nil || d != "/st/fetchmount/p" {
 		t.Errorf("StateDir = %q, %v", d, err)
 	}
 }

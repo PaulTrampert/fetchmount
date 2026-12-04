@@ -9,7 +9,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/PaulTrampert/cloud-fs/internal/store"
+	"github.com/PaulTrampert/fetchmount/internal/store"
 )
 
 // Errors returned by conflict handling.

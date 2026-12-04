@@ -1,3 +1,3 @@
 package all
 
-import _ "github.com/PaulTrampert/cloud-fs/internal/service/gdrive"
+import _ "github.com/PaulTrampert/fetchmount/internal/service/gdrive"

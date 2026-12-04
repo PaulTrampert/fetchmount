@@ -7,7 +7,7 @@ import (
 
 	"github.com/rclone/rclone/fs"
 
-	"github.com/PaulTrampert/cloud-fs/internal/service"
+	"github.com/PaulTrampert/fetchmount/internal/service"
 )
 
 // object is the part of a listed Drive object Link looks at.
@@ -51,7 +51,7 @@ func TestLink(t *testing.T) {
 			continue
 		}
 		title := strings.TrimSuffix(c.name, l.Ext)
-		want := "[CloudFS Link]\nName=" + title + "\nURL=" + c.url + "\nRemoteId=X1\n"
+		want := "[fetchmount Link]\nName=" + title + "\nURL=" + c.url + "\nRemoteId=X1\n"
 		if string(l.Content) != want {
 			t.Errorf("%s: content %q", c.remote, l.Content)
 		}

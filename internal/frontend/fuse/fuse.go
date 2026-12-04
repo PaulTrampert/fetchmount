@@ -28,25 +28,25 @@ import (
 	"github.com/hanwen/go-fuse/v2/fs"
 	"github.com/hanwen/go-fuse/v2/fuse"
 
-	"github.com/PaulTrampert/cloud-fs/internal/activity"
-	"github.com/PaulTrampert/cloud-fs/internal/conn"
-	nodemgr "github.com/PaulTrampert/cloud-fs/internal/node"
-	"github.com/PaulTrampert/cloud-fs/internal/nohydrate"
-	"github.com/PaulTrampert/cloud-fs/internal/status"
-	"github.com/PaulTrampert/cloud-fs/internal/store"
+	"github.com/PaulTrampert/fetchmount/internal/activity"
+	"github.com/PaulTrampert/fetchmount/internal/conn"
+	nodemgr "github.com/PaulTrampert/fetchmount/internal/node"
+	"github.com/PaulTrampert/fetchmount/internal/nohydrate"
+	"github.com/PaulTrampert/fetchmount/internal/status"
+	"github.com/PaulTrampert/fetchmount/internal/store"
 )
 
 // StatusXattr exposes a node's sync state (PLAN.md §10.1).
-const StatusXattr = "user.cloudfs.status"
+const StatusXattr = "user.fetchmount.status"
 
 // PinnedXattr says whether a node is always kept on this device: "1" if
 // it is pinned, explicitly or through a folder above it, else "0"
 // (PLAN.md §8.8). File managers check their menu item with it.
-const PinnedXattr = "user.cloudfs.pinned"
+const PinnedXattr = "user.fetchmount.pinned"
 
 // ConnectivityXattr, on the mount root only, exposes the connectivity
 // monitor's state: online, degraded or offline.
-const ConnectivityXattr = "user.cloudfs.connectivity"
+const ConnectivityXattr = "user.fetchmount.connectivity"
 
 // Status values reported through StatusXattr (see package status).
 const (
@@ -91,12 +91,12 @@ type Options struct {
 	// OnUnavailable, if set, is called when a read of a stub fails because
 	// the remote is offline (for a "not available offline" notification).
 	OnUnavailable func(id int64)
-	// FsName is shown as the mount source (e.g. "cloudfs:work").
+	// FsName is shown as the mount source (e.g. "fetchmount:work").
 	FsName string
 	Debug  bool
 }
 
-// FS is a mounted cloud-fs filesystem.
+// FS is a mounted fetchmount filesystem.
 type FS struct {
 	opts   Options
 	server *fuse.Server
@@ -193,7 +193,7 @@ func Mount(dir string, o Options) (*FS, error) {
 	srv, err := fs.Mount(dir, root, &fs.Options{
 		MountOptions: fuse.MountOptions{
 			FsName:  o.FsName,
-			Name:    "cloudfs",
+			Name:    "fetchmount",
 			Options: []string{"default_permissions"},
 			// Max readahead/write are left at go-fuse defaults for M0.
 			Debug: o.Debug,

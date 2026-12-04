@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=fetchmount
+GenericName=Synced Folders
+Comment=Set up and watch the folders synced with cloud services and servers
+Exec=fetchmount-tray --show
+Icon=fetchmount
+Categories=Utility;Network;FileTransfer;
+Keywords=sync;cloud;onedrive;google drive;nextcloud;sftp;webdav;smb;
+StartupNotify=false
+SingleMainWindow=true
