@@ -15,7 +15,7 @@ rm -rf data && mkdir data && cd data
 printf 'Hello from the remote\n' > hello.txt
 mkdir -p Documents/Plans Media Projects empty-dir Work Shared
 printf '# Notes\n\nline one\nline two\n' > Documents/notes.md
-printf 'Plan for 2027:\n- ship cloud-fs\n' > 'Documents/Plans/2027 plan.txt'
+printf 'Plan for 2027:\n- ship fetchmount\n' > 'Documents/Plans/2027 plan.txt'
 printf 'unicode name\n' > 'Documents/Ünïcödé — file.txt'
 head -c 64M /dev/urandom > Media/big.bin
 head -c 32M /dev/urandom > Media/big2.bin

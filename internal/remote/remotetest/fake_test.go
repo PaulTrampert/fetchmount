@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/PaulTrampert/cloud-fs/internal/remote"
+	"github.com/PaulTrampert/fetchmount/internal/remote"
 )
 
 func TestFakeStat(t *testing.T) {

@@ -23,7 +23,7 @@ import (
 	"github.com/rclone/rclone/fs/hash"
 	"github.com/rclone/rclone/fstest/mockobject"
 
-	"github.com/PaulTrampert/cloud-fs/internal/service"
+	"github.com/PaulTrampert/fetchmount/internal/service"
 )
 
 // fakeUploads is the part of Graph conditional uploads use: one folder's
@@ -338,12 +338,13 @@ func TestCheckName(t *testing.T) {
 			t.Errorf("checkName(%q) = %v", name, err)
 		}
 	}
-	s := &Service{rootPath: "cloud-fs-sandbox"}
-	if got := s.MaxPath(); got != 364-17 {
+	s := &Service{rootPath: "fetchmount-sandbox"}
+	below := len(s.rootPath) + 1 // the root folder and its slash
+	if got := s.MaxPath(); got != 364-below {
 		t.Errorf("MaxPath = %d", got)
 	}
 	s.driveType = "business"
-	if got := s.MaxPath(); got != 400-17 {
+	if got := s.MaxPath(); got != 400-below {
 		t.Errorf("business MaxPath = %d", got)
 	}
 }

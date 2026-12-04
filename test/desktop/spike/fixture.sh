@@ -1,6 +1,6 @@
 #!/bin/bash
 # S0 fixture: a fake "remote" served through throwaway rclone FUSE mounts.
-#   ~/Cloud      fuse.rclone, files 0644 (what cloudfsd would report by default)
+#   ~/Cloud      fuse.rclone, files 0644 (what fetchmountd would report by default)
 #   ~/CloudExec  fuse.rclone, files 0755 (exec bit on everything)
 #   ~/LocalCtl   plain directory with the same content (non-FUSE control)
 set -eu
@@ -18,7 +18,7 @@ Type=Link
 Name=${1%%.*}
 URL=$2
 Icon=$3
-X-CloudFS-RemoteId=spike-${RANDOM}
+X-fetchmount-RemoteId=spike-${RANDOM}
 INI
 }
 link "Quarterly Plan.gdoc.desktop"  "https://example.org/document/d/quarterly/edit" x-office-document

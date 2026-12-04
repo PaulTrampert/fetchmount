@@ -1,6 +1,0 @@
-[Desktop Entry]
-Type=Application
-Name=cloud-fs online document
-Exec=/vagrant/spike/link-mime/cloudfs-open-link %f
-MimeType=application/x-cloudfs-gdoc;application/x-cloudfs-gsheet;
-NoDisplay=true

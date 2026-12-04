@@ -23,7 +23,7 @@ start)
     i=0
     while [ ! -f "$frames/stop" ]; do
       f=$(printf '%05d' $i)
-      VBoxManage controlvm "cloudfs-$vm" screenshotpng "$frames/$f.png" 2> /dev/null &&
+      VBoxManage controlvm "fetchmount-$vm" screenshotpng "$frames/$f.png" 2> /dev/null &&
         date +%s.%N > "$frames/$f.t"
       i=$((i + 1))
     done

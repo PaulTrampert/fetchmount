@@ -8,9 +8,9 @@ import (
 
 	"github.com/godbus/dbus/v5"
 
-	"github.com/PaulTrampert/cloud-fs/internal/dbustest"
-	"github.com/PaulTrampert/cloud-fs/internal/notify/notifytest"
-	"github.com/PaulTrampert/cloud-fs/internal/store"
+	"github.com/PaulTrampert/fetchmount/internal/dbustest"
+	"github.com/PaulTrampert/fetchmount/internal/notify/notifytest"
+	"github.com/PaulTrampert/fetchmount/internal/store"
 )
 
 type resolved struct {
@@ -143,7 +143,7 @@ func TestClosedWhenResolvedElsewhere(t *testing.T) {
 	}
 }
 
-// trayStub stands in for cloudfs-tray's D-Bus service.
+// trayStub stands in for fetchmount-tray's D-Bus service.
 type trayStub struct {
 	mu    sync.Mutex
 	shown int
@@ -162,7 +162,7 @@ func TestDefaultActionOpensTray(t *testing.T) {
 	n, srv, _, addr := setupBus(t, func(u []string) { mu.Lock(); files = u; mu.Unlock() })
 	tc := dbustest.Conn(t, addr)
 	stub := &trayStub{}
-	tc.Export(stub, "/org/cloudfs/Tray", TrayName)
+	tc.Export(stub, "/org/fetchmount/Tray", TrayName)
 	if r, err := tc.RequestName(TrayName, 0); err != nil || r != dbus.RequestNameReplyPrimaryOwner {
 		t.Fatal(r, err)
 	}
@@ -235,7 +235,7 @@ func TestAuthFailed(t *testing.T) {
 	n, srv, _, addr := setupBus(t)
 	tc := dbustest.Conn(t, addr)
 	stub := &trayStub{}
-	tc.Export(stub, "/org/cloudfs/Tray", TrayName)
+	tc.Export(stub, "/org/fetchmount/Tray", TrayName)
 	if r, err := tc.RequestName(TrayName, 0); err != nil || r != dbus.RequestNameReplyPrimaryOwner {
 		t.Fatal(r, err)
 	}
@@ -243,7 +243,7 @@ func TestAuthFailed(t *testing.T) {
 	n.AuthFailed()
 	n.Wait()
 	notes := srv.Notes()
-	if len(notes) != 1 || notes[0].Summary != "Sign in to work again" || !strings.Contains(notes[0].Body, "Open cloud-fs") {
+	if len(notes) != 1 || notes[0].Summary != "Sign in to work again" || !strings.Contains(notes[0].Body, "Open fetchmount") {
 		t.Fatalf("notes %+v", notes)
 	}
 	if got := strings.Join(notes[0].Actions, "|"); got != "default|Sign in again" {

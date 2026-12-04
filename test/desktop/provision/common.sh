@@ -40,6 +40,6 @@ rm -f /etc/xdg/autostart/vboxclient.desktop
 
 # setroubleshoot's tray applet (Plasma image) leaks a pidfd per D-Bus client
 # it looks up; the scenarios start hundreds (every atspi.py, traymenu.py and
-# cloudfs call), so it reaches its file limit and spins at 100% CPU. Denials
+# fetchmount call), so it reaches its file limit and spins at 100% CPU. Denials
 # are still logged by auditd (ausearch -m AVC,USER_AVC).
 rm -f /etc/xdg/autostart/sealertauto.desktop

@@ -5,8 +5,8 @@ import (
 	"io"
 	"testing"
 
-	"github.com/PaulTrampert/cloud-fs/internal/service"
-	"github.com/PaulTrampert/cloud-fs/internal/store"
+	"github.com/PaulTrampert/fetchmount/internal/service"
+	"github.com/PaulTrampert/fetchmount/internal/store"
 )
 
 type idOpener struct{ service.Service }

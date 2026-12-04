@@ -423,7 +423,7 @@ func (m *Monitor) probe(ctx context.Context) {
 		return
 	}
 	if err != nil && m.o.IsAuth != nil && m.o.IsAuth(err) {
-		m.o.Log.Warn("the remote refused the credentials: sign in again (cloudfs remote reconnect)", "err", err)
+		m.o.Log.Warn("the remote refused the credentials: sign in again (fetchmount remote reconnect)", "err", err)
 		m.mu.Lock()
 		m.authErr = err.Error()
 		m.mu.Unlock()

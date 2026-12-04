@@ -2,7 +2,7 @@
 """Drive a tray icon's menu over D-Bus (StatusNotifierItem + dbusmenu), as
 the panel would. Run with insession.
 
-    traymenu.py info                 the cloudfs-tray item's icon and tooltip
+    traymenu.py info                 the fetchmount-tray item's icon and tooltip
     traymenu.py labels               its menu entries, submenus indented
     traymenu.py click <label>        activate an entry ("Parent > Child" for submenus)
     traymenu.py wait <label> [s]     wait until an entry exists (default 10 s)
@@ -23,7 +23,7 @@ MENU = "com.canonical.dbusmenu"
 
 
 def our_item():
-    """(bus name, object path) of cloudfs-tray's item."""
+    """(bus name, object path) of fetchmount-tray's item."""
     w = bus.get_object(*WATCHER)
     items = w.Get("org.kde.StatusNotifierWatcher", "RegisteredStatusNotifierItems",
                   dbus_interface=dbus.PROPERTIES_IFACE)
@@ -46,7 +46,7 @@ def our_item():
             cmd = open(f"/proc/{pid}/cmdline", "rb").read().replace(b"\0", b" ").decode()
         except OSError:
             cmd = ""
-        if "cloudfs_tray" in cmd or "cloudfs-tray" in cmd or str(props.get("Id", "")).startswith("cloudfs"):
+        if "fetchmount_tray" in cmd or "fetchmount-tray" in cmd or str(props.get("Id", "")).startswith("fetchmount"):
             return name, path, props
     return None
 
@@ -89,7 +89,7 @@ def main(argv):
     global m
     found = our_item()
     if found is None:
-        print("cloudfs-tray has no registered tray item", file=sys.stderr)
+        print("fetchmount-tray has no registered tray item", file=sys.stderr)
         return 1
     name, path, props = found
     cmd = argv[1]

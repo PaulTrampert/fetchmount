@@ -8,7 +8,7 @@ import (
 	"github.com/rclone/rclone/fs"
 	"github.com/rclone/rclone/fs/config/configmap"
 
-	"github.com/PaulTrampert/cloud-fs/internal/service"
+	"github.com/PaulTrampert/fetchmount/internal/service"
 )
 
 // openedWith is the context the ctxprobe backend was last opened with.

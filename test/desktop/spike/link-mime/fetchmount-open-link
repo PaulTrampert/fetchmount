@@ -1,0 +1,4 @@
+#!/bin/bash
+# S0 spike: open the URL= line of a fetchmount link file in the default browser.
+url=$(sed -n 's/^URL=//p' "$1" | head -1)
+[ -n "$url" ] && exec xdg-open "$url"

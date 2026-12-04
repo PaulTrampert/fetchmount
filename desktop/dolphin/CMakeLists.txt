@@ -1,8 +1,8 @@
-# Dolphin plugins for cloud-fs (PLAN.md §10.2): status badges and context
+# Dolphin plugins for fetchmount (PLAN.md §10.2): status badges and context
 # menu actions. Build and install:
 #   cmake -B build -DCMAKE_INSTALL_PREFIX=/usr && cmake --build build && sudo cmake --install build
 cmake_minimum_required(VERSION 3.20)
-project(cloudfs-dolphin CXX)
+project(fetchmount-dolphin CXX)
 
 find_package(ECM REQUIRED NO_MODULE)
 set(CMAKE_MODULE_PATH ${ECM_MODULE_PATH})
@@ -17,17 +17,17 @@ include(KDECompilerSettings NO_POLICY_SCOPE)
 include(ECMAddTests)
 find_package(KF6 REQUIRED COMPONENTS KIO CoreAddons I18n)
 
-add_definitions(-DTRANSLATION_DOMAIN="cloudfs")
+add_definitions(-DTRANSLATION_DOMAIN="fetchmount")
 # kcoreaddons_add_plugin needs it; KDECMakeSettings leaves it unset here.
 set(CMAKE_LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
 
-add_library(cloudfsoverlay MODULE overlay.cpp)
-target_link_libraries(cloudfsoverlay KF6::KIOWidgets KF6::CoreAddons Qt6::DBus)
-install(TARGETS cloudfsoverlay DESTINATION ${KDE_INSTALL_PLUGINDIR}/kf6/overlayicon)
+add_library(fetchmountoverlay MODULE overlay.cpp)
+target_link_libraries(fetchmountoverlay KF6::KIOWidgets KF6::CoreAddons Qt6::DBus)
+install(TARGETS fetchmountoverlay DESTINATION ${KDE_INSTALL_PLUGINDIR}/kf6/overlayicon)
 
-kcoreaddons_add_plugin(cloudfsactions SOURCES actions.cpp INSTALL_NAMESPACE "kf6/kfileitemaction")
-target_link_libraries(cloudfsactions KF6::KIOWidgets KF6::CoreAddons KF6::I18n Qt6::DBus Qt6::Widgets)
+kcoreaddons_add_plugin(fetchmountactions SOURCES actions.cpp INSTALL_NAMESPACE "kf6/kfileitemaction")
+target_link_libraries(fetchmountactions KF6::KIOWidgets KF6::CoreAddons KF6::I18n Qt6::DBus Qt6::Widgets)
 
 if(BUILD_TESTING)
-    ecm_add_test(cloudfs_test.cpp TEST_NAME cloudfs_test LINK_LIBRARIES Qt6::Test Qt6::DBus)
+    ecm_add_test(fetchmount_test.cpp TEST_NAME fetchmount_test LINK_LIBRARIES Qt6::Test Qt6::DBus)
 endif()

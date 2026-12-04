@@ -11,7 +11,7 @@ import (
 	"github.com/rclone/rclone/fs/fserrors"
 	"github.com/rclone/rclone/fs/fshttp"
 
-	"github.com/PaulTrampert/cloud-fs/internal/service"
+	"github.com/PaulTrampert/fetchmount/internal/service"
 )
 
 // rclone's HTTP clients count the responses that ask to slow down.

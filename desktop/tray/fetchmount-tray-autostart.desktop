@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=fetchmount
+Comment=Sync status and conflicts of your fetchmount folders
+Exec=fetchmount-tray
+Icon=fetchmount
+NoDisplay=true
+StartupNotify=false
+X-GNOME-Autostart-enabled=true
+X-KDE-autostart-phase=2

@@ -8,8 +8,8 @@ import (
 
 	"github.com/rclone/rclone/fs/hash"
 
-	"github.com/PaulTrampert/cloud-fs/internal/service"
-	"github.com/PaulTrampert/cloud-fs/internal/store"
+	"github.com/PaulTrampert/fetchmount/internal/service"
+	"github.com/PaulTrampert/fetchmount/internal/store"
 )
 
 // Lazy is a Remote that connects on first use, so the daemon can start and

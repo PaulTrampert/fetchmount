@@ -1,3 +1,3 @@
 package all
 
-import _ "github.com/PaulTrampert/cloud-fs/internal/service/onedrive"
+import _ "github.com/PaulTrampert/fetchmount/internal/service/onedrive"

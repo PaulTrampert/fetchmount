@@ -1,9 +1,9 @@
-// Dolphin context menu actions for cloud-fs mounts (PLAN.md §10.2).
+// Dolphin context menu actions for fetchmount mounts (PLAN.md §10.2).
 //
 // Download Now (Hydrate), Always Keep on This Device (Pin, checkable),
 // Free Up Space (Free) and, on a file in conflict, the conflict's choices
 // (Resolve).
-#include "cloudfs.h"
+#include "fetchmount.h"
 
 #include <KAbstractFileItemActionPlugin>
 #include <KFileItemListProperties>
@@ -123,12 +123,12 @@ QVector<Choice> choicesFor(const QString &kind)
 Q_DECLARE_METATYPE(Conflict)
 Q_DECLARE_METATYPE(Kept)
 
-class CloudfsActions : public KAbstractFileItemActionPlugin
+class FetchmountActions : public KAbstractFileItemActionPlugin
 {
     Q_OBJECT
 
 public:
-    CloudfsActions(QObject *parent, const QVariantList &)
+    FetchmountActions(QObject *parent, const QVariantList &)
         : KAbstractFileItemActionPlugin(parent)
     {
         qDBusRegisterMetaType<Conflict>();
@@ -148,14 +148,14 @@ public:
                 return {};
             }
             const QString p = url.toLocalFile();
-            const auto mount = cloudfs::Mounts::instance().find(p);
+            const auto mount = fetchmount::Mounts::instance().find(p);
             // Everything selected must be in the same mount: one daemon.
             if (!mount || (!profile.isEmpty() && mount->profile != profile)) {
                 return {};
             }
             profile = mount->profile;
             paths << p;
-            const QString st = cloudfs::status(p);
+            const QString st = fetchmount::status(p);
             // An error hides whether the file is downloaded; Hydrate
             // does nothing for one that is.
             if (st == QLatin1String("cloud-only") || st == QLatin1String("dir") || st == QLatin1String("error")) {
@@ -168,7 +168,7 @@ public:
             if (st.isEmpty() || st == QLatin1String("local-only") || st == QLatin1String("conflict")) {
                 pinnable = false;
             }
-            allPinned = allPinned && cloudfs::pinned(p);
+            allPinned = allPinned && fetchmount::pinned(p);
             onlyStatus = st;
         }
         if (paths.isEmpty()) {
@@ -177,34 +177,34 @@ public:
 
         QList<QAction *> out;
         if (download) {
-            auto *a = new QAction(QIcon::fromTheme(QStringLiteral("emblem-cloudfs-local")), i18n("Download Now"), parentWidget);
+            auto *a = new QAction(QIcon::fromTheme(QStringLiteral("emblem-fetchmount-local")), i18n("Download Now"), parentWidget);
             connect(a, &QAction::triggered, this, [this, profile, paths] {
-                qCDebug(cloudfsLog) << "download" << paths;
-                QDBusMessage m = cloudfs::call(profile, QStringLiteral("Hydrate"));
+                qCDebug(fetchmountLog) << "download" << paths;
+                QDBusMessage m = fetchmount::call(profile, QStringLiteral("Hydrate"));
                 m << paths;
                 send(m, i18n("Downloading failed"));
             });
             out << a;
         }
         if (pinnable) {
-            auto *a = new QAction(QIcon::fromTheme(QStringLiteral("emblem-cloudfs-pinned")), i18n("Always Keep on This Device"), parentWidget);
+            auto *a = new QAction(QIcon::fromTheme(QStringLiteral("emblem-fetchmount-pinned")), i18n("Always Keep on This Device"), parentWidget);
             a->setCheckable(true);
             a->setChecked(allPinned);
             connect(a, &QAction::triggered, this, [this, profile, paths, allPinned] {
-                qCDebug(cloudfsLog) << "pin" << paths << !allPinned;
-                QDBusMessage m = cloudfs::call(profile, QStringLiteral("Pin"));
+                qCDebug(fetchmountLog) << "pin" << paths << !allPinned;
+                QDBusMessage m = fetchmount::call(profile, QStringLiteral("Pin"));
                 m << paths << !allPinned;
                 send(m, i18n("Changing what is kept on this device failed"));
             });
             out << a;
         }
         if (freeable) {
-            auto *a = new QAction(QIcon::fromTheme(QStringLiteral("emblem-cloudfs-cloud-only")), i18n("Free Up Space"), parentWidget);
+            auto *a = new QAction(QIcon::fromTheme(QStringLiteral("emblem-fetchmount-cloud-only")), i18n("Free Up Space"), parentWidget);
             connect(a, &QAction::triggered, this, [this, profile, paths] {
-                qCDebug(cloudfsLog) << "free" << paths;
+                qCDebug(fetchmountLog) << "free" << paths;
                 // From a menu, freeing a pinned file unpins it (as in other
                 // sync clients); the CLI asks for --unpin.
-                QDBusMessage m = cloudfs::call(profile, QStringLiteral("Free"));
+                QDBusMessage m = fetchmount::call(profile, QStringLiteral("Free"));
                 m << paths << true;
                 send(m, i18n("Freeing up space failed"), [this](const QDBusMessage &reply) {
                     if (reply.arguments().size() < 2) {
@@ -212,7 +212,7 @@ public:
                     }
                     const auto kept = qdbus_cast<QList<Kept>>(reply.arguments().at(1));
                     if (!kept.isEmpty()) {
-                        qCDebug(cloudfsLog) << "kept" << kept.size();
+                        qCDebug(fetchmountLog) << "kept" << kept.size();
                         Q_EMIT error(i18n("Some files were kept on this device: %1", keptText(kept)));
                     }
                 });
@@ -224,7 +224,7 @@ public:
                 out << a;
             }
         }
-        if (cloudfsLog().isDebugEnabled()) {
+        if (fetchmountLog().isDebugEnabled()) {
             QStringList names;
             for (const QAction *a : std::as_const(out)) {
                 names << a->text() + (a->isChecked() ? QStringLiteral(" (checked)") : QString());
@@ -234,7 +234,7 @@ public:
                     }
                 }
             }
-            qCDebug(cloudfsLog) << "actions" << paths << names;
+            qCDebug(fetchmountLog) << "actions" << paths << names;
         }
         return out;
     }
@@ -244,7 +244,7 @@ private:
     QAction *conflictMenu(const QString &profile, const QString &path, QWidget *parentWidget)
     {
         // The menu is being built: a short blocking call to a local daemon.
-        const QDBusMessage reply = QDBusConnection::sessionBus().call(cloudfs::call(profile, QStringLiteral("ListConflicts")), QDBus::Block, 2000);
+        const QDBusMessage reply = QDBusConnection::sessionBus().call(fetchmount::call(profile, QStringLiteral("ListConflicts")), QDBus::Block, 2000);
         if (reply.type() != QDBusMessage::ReplyMessage || reply.arguments().isEmpty()) {
             return nullptr;
         }
@@ -258,12 +258,12 @@ private:
                 return nullptr;
             }
             auto *menu = new QMenu(i18n("Resolve Conflict"), parentWidget);
-            menu->setIcon(QIcon::fromTheme(QStringLiteral("emblem-cloudfs-conflict")));
+            menu->setIcon(QIcon::fromTheme(QStringLiteral("emblem-fetchmount-conflict")));
             for (const Choice &ch : choices) {
                 QAction *a = menu->addAction(ch.label);
                 connect(a, &QAction::triggered, this, [this, profile, path, keep = ch.keep] {
-                    qCDebug(cloudfsLog) << "resolve" << path << keep;
-                    QDBusMessage m = cloudfs::call(profile, QStringLiteral("Resolve"));
+                    qCDebug(fetchmountLog) << "resolve" << path << keep;
+                    QDBusMessage m = fetchmount::call(profile, QStringLiteral("Resolve"));
                     m << path << keep;
                     send(m, i18n("Resolving the conflict failed"));
                 });
@@ -277,12 +277,12 @@ private:
     // long, so there's no timeout. Failures are reported through error().
     void send(const QDBusMessage &m, const QString &what, std::function<void(const QDBusMessage &)> then = {})
     {
-        QPointer<CloudfsActions> self(this);
+        QPointer<FetchmountActions> self(this);
         auto *w = new QDBusPendingCallWatcher(QDBusConnection::sessionBus().asyncCall(m, INT_MAX), qApp);
         connect(w, &QDBusPendingCallWatcher::finished, qApp, [self, what, then](QDBusPendingCallWatcher *w) {
             w->deleteLater();
             if (w->isError()) {
-                qCWarning(cloudfsLog) << what << w->error().message();
+                qCWarning(fetchmountLog) << what << w->error().message();
             }
             if (w->isError() && self) {
                 Q_EMIT self->error(what + QStringLiteral(": ") + w->error().message());
@@ -294,6 +294,6 @@ private:
     }
 };
 
-K_PLUGIN_CLASS_WITH_JSON(CloudfsActions, "actions.json")
+K_PLUGIN_CLASS_WITH_JSON(FetchmountActions, "actions.json")
 
 #include "actions.moc"

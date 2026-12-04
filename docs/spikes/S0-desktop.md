@@ -3,7 +3,7 @@
 Status: **done** · 2026-12-01 · branch `spike/s0-desktop`
 
 The S0 spike (PLAN.md §14) checks the riskiest desktop-integration assumptions before M3/M4.
-It was run in the §13.1 test VMs, with a throwaway `rclone mount` standing in for `cloudfsd`.
+It was run in the §13.1 test VMs, with a throwaway `rclone mount` standing in for `fetchmountd`.
 
 ## TL;DR
 
@@ -37,7 +37,7 @@ To re-run: `cd test/desktop && vagrant up`, then use the scripts in `test/deskto
 
 ### 1. Status badges work on FUSE in both file managers
 
-**Nautilus** (`spike/nautilus/cloudfs_spike.py`): `InfoProvider.update_file_info` → `add_emblem()` works on the FUSE mount.
+**Nautilus** (`spike/nautilus/fetchmount_spike.py`): `InfoProvider.update_file_info` → `add_emblem()` works on the FUSE mount.
 Grid view shows the emblem as a small badge at the icon's top-right corner. List view shows it after the filename.
 A custom SVG emblem installed in `~/.local/share/icons/hicolor/scalable/emblems/` renders like the stock ones.
 Calling `invalidate_extension_info()` on a kept `NautilusFileInfo` re-runs `update_file_info` and repaints within about 1 s,
@@ -68,8 +68,8 @@ Notes:
 
 Breeze (the Plasma default) has `emblem-important`, `emblem-checked`, `emblem-success` and others, but **not** `emblem-default` or `emblem-synchronizing`.
 Dolphin quietly showed no overlay for those states (`report.txt` and `uploading.txt` in the first Dolphin screenshot), and
-Adwaita's copies are not picked up as a fallback. Our custom `emblem-cloudfs-*` SVGs in `hicolor` rendered in both desktops.
-**Decision:** ship a full `emblem-cloudfs-*` set in `hicolor` for every badge state and use only those names (see the PLAN §10.2 update).
+Adwaita's copies are not picked up as a fallback. Our custom `emblem-fetchmount-*` SVGs in `hicolor` rendered in both desktops.
+**Decision:** ship a full `emblem-fetchmount-*` set in `hicolor` for every badge state and use only those names (see the PLAN §10.2 update).
 The tray icon has the same problem: `folder-cloud` is in Breeze but not in Adwaita, so GNOME showed a plain folder icon.
 
 ### 3. `.desktop` link files: do not use them for Google-native documents
@@ -95,8 +95,8 @@ and Nautilus shows them as plain text documents. So the "file managers show `Nam
 ![Nautilus opens the link in Text Editor](s0/fedora-gnome-05-nautilus-open-link-0644.webp)
 
 **Alternative tested: MIME-typed link files** (`spike/link-mime/`): `Quarterly Plan.gdoc` / `Budget.gsheet`, same INI-style content (`URL=` line),
-a shared-mime-info package giving `*.gdoc` → `application/x-cloudfs-gdoc` (with `generic-icon` set to `x-office-document`, and so on),
-and a `NoDisplay` handler, `cloudfs-open-link.desktop`, which reads `URL=` and calls `xdg-open`. Results:
+a shared-mime-info package giving `*.gdoc` → `application/x-fetchmount-gdoc` (with `generic-icon` set to `x-office-document`, and so on),
+and a `NoDisplay` handler, `fetchmount-open-link.desktop`, which reads `URL=` and calls `xdg-open`. Results:
 
 | Opener | GNOME | Plasma |
 |---|---|---|
@@ -112,7 +112,7 @@ The files also get proper document and spreadsheet icons and a clean name in bot
 ![Dolphin: both link styles](s0/plasma-12-dolphin-link-styles.webp)
 
 This matches what Google's own client does on Windows (`.gdoc`/`.gsheet` plus a registered handler). **Adopted in PLAN §11.1.**
-Cost: the package installs a MIME XML and a handler `.desktop` file, which it ships anyway. A link file copied to a machine without cloud-fs is
+Cost: the package installs a MIME XML and a handler `.desktop` file, which it ships anyway. A link file copied to a machine without fetchmount is
 a small text file whose `URL=` line still shows the link.
 
 ### 4. Notification actions (conflict alert, §9)
@@ -139,7 +139,7 @@ Notes for M2/M3:
 
 ### 5. SNI tray
 
-`spike/tray_probe.py` uses PySide6 `QSystemTrayIcon`, the planned `cloudfs-tray` stack.
+`spike/tray_probe.py` uses PySide6 `QSystemTrayIcon`, the planned `fetchmount-tray` stack.
 
 | | GNOME 49 (no extension) | GNOME 49 + AppIndicator ext | Plasma 6.7 |
 |---|---|---|---|
@@ -154,7 +154,7 @@ Notes for M2/M3:
 
 Fedora packages `gnome-shell-extension-appindicator`, but it is not enabled by default; once enabled, it works without logging out.
 Ubuntu enables it by default. So on GNOME: (a) every function must work through notifications, the CLI and the file manager alone, as §10.3 already says;
-(b) every tray action must be in the menu, because left-click never reaches the app; (c) `cloudfs-tray` should check `isSystemTrayAvailable()`
+(b) every tray action must be in the menu, because left-click never reaches the app; (c) `fetchmount-tray` should check `isSystemTrayAvailable()`
 and, if it's false, show a one-time notification suggesting the extension.
 
 ## Test-harness lessons (fed back into `test/desktop/`)
@@ -171,7 +171,7 @@ and, if it's false, show a one-time notification suggesting the extension.
 
 ## Changes made to PLAN.md
 
-* §10.2: ship our own `emblem-cloudfs-*` icons for every state; Nautilus 49 emblem support confirmed (caveat removed); Dolphin plugin install-path note.
+* §10.2: ship our own `emblem-fetchmount-*` icons for every state; Nautilus 49 emblem support confirmed (caveat removed); Dolphin plugin install-path note.
 * §10.3: GNOME tray behaviour (extension needed, left-click opens the menu, all actions in the menu, fallback hint); notification notes (hover-only buttons, close after action).
 * §11.1: Google-native documents become MIME-typed link files (`<title>.gdoc` …) with a registered handler, not `.desktop` files.
 * §13.1: VM base box and harness notes. §14: S0 marked done. §15.4/§15.5: resolved items updated.

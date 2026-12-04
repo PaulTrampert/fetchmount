@@ -2,7 +2,7 @@
 <project version="4">
   <component name="ProjectModuleManager">
     <modules>
-      <module fileurl="file://$PROJECT_DIR$/.idea/cloud-fs.iml" filepath="$PROJECT_DIR$/.idea/cloud-fs.iml" />
+      <module fileurl="file://$PROJECT_DIR$/.idea/fetchmount.iml" filepath="$PROJECT_DIR$/.idea/fetchmount.iml" />
     </modules>
   </component>
 </project>

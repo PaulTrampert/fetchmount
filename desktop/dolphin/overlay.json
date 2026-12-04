@@ -1,7 +1,7 @@
 {
     "KPlugin": {
-        "Id": "cloudfsoverlay",
-        "Name": "cloud-fs sync status",
-        "Description": "Shows the sync state of files in cloud-fs folders"
+        "Id": "fetchmountoverlay",
+        "Name": "fetchmount sync status",
+        "Description": "Shows the sync state of files in fetchmount folders"
     }
 }

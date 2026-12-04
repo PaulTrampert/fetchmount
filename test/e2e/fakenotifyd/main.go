@@ -4,7 +4,7 @@
 // A button click is simulated with:
 //
 //	busctl --user call org.freedesktop.Notifications /org/freedesktop/Notifications \
-//	    org.cloudfs.Test.Notifications Invoke us <id> <action>
+//	    org.fetchmount.Test.Notifications Invoke us <id> <action>
 package main
 
 import (
@@ -14,7 +14,7 @@ import (
 
 	"github.com/godbus/dbus/v5"
 
-	"github.com/PaulTrampert/cloud-fs/internal/notify/notifytest"
+	"github.com/PaulTrampert/fetchmount/internal/notify/notifytest"
 )
 
 func main() {

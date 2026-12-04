@@ -1,0 +1,188 @@
+// Shared helpers for the Dolphin plugins (PLAN.md §10.2): which paths are
+// in a fetchmount mount, their status, and how to reach their daemon.
+#pragma once
+
+#include <QDBusMessage>
+#include <QElapsedTimer>
+#include <QFile>
+#include <QHash>
+#include <QLoggingCategory>
+#include <QString>
+#include <QStringList>
+#include <QVector>
+
+#include <sys/xattr.h>
+
+#include <optional>
+
+// Off by default; QT_LOGGING_RULES="fetchmount.dolphin.debug=true" turns it on
+// (the desktop test scenarios assert on it).
+inline const QLoggingCategory &fetchmountLog()
+{
+    static const QLoggingCategory category("fetchmount.dolphin", QtWarningMsg);
+    return category;
+}
+
+namespace fetchmount
+{
+
+inline const QString Iface = QStringLiteral("org.fetchmount.Daemon");
+inline const QString ObjectPath = QStringLiteral("/org/fetchmount/Daemon");
+
+struct Mount {
+    QString root;    // mount point
+    QString profile; // from the source "fetchmount:<profile>"
+};
+
+// unescape decodes the octal escapes of /proc/self/mountinfo (\040 …).
+inline QString unescape(const QByteArray &s)
+{
+    QByteArray out;
+    for (int i = 0; i < s.size(); ++i) {
+        if (s[i] == '\\' && i + 3 < s.size()) {
+            bool ok = false;
+            const int c = s.mid(i + 1, 3).toInt(&ok, 8);
+            if (ok) {
+                out.append(char(c));
+                i += 3;
+                continue;
+            }
+        }
+        out.append(s[i]);
+    }
+    return QString::fromUtf8(out);
+}
+
+// parseMountinfo returns the fetchmount mounts listed in mountinfo text.
+inline QVector<Mount> parseMountinfo(const QByteArray &text)
+{
+    QVector<Mount> out;
+    for (const QByteArray &line : text.split('\n')) {
+        // id parent dev root mountpoint opts [optional…] - fstype source superopts
+        const int sep = line.indexOf(" - ");
+        if (sep < 0) {
+            continue;
+        }
+        const QList<QByteArray> left = line.left(sep).split(' ');
+        const QList<QByteArray> right = line.mid(sep + 3).split(' ');
+        if (left.size() < 5 || right.size() < 2 || right[0] != "fuse.fetchmount") {
+            continue;
+        }
+        const QString source = unescape(right[1]);
+        const QLatin1String prefix("fetchmount:");
+        if (!source.startsWith(prefix)) {
+            continue;
+        }
+        out.append({unescape(left[4]), source.mid(prefix.size())});
+    }
+    return out;
+}
+
+// Mounts caches the fetchmount mounts of this process's mount namespace.
+class Mounts
+{
+public:
+    static Mounts &instance()
+    {
+        static Mounts m;
+        return m;
+    }
+
+    // find returns the mount path is in (or is the root of).
+    std::optional<Mount> find(const QString &path)
+    {
+        if (!m_age.isValid() || m_age.elapsed() > 2000) {
+            reload();
+        }
+        for (const Mount &m : std::as_const(m_mounts)) {
+            if (path == m.root || path.startsWith(m.root + QLatin1Char('/'))) {
+                return m;
+            }
+        }
+        return std::nullopt;
+    }
+
+private:
+    void reload()
+    {
+        QFile f(QStringLiteral("/proc/self/mountinfo"));
+        if (f.open(QIODevice::ReadOnly)) {
+            m_mounts = parseMountinfo(f.readAll());
+        }
+        m_age.start();
+    }
+    QVector<Mount> m_mounts;
+    QElapsedTimer m_age;
+};
+
+// status returns path's user.fetchmount.status xattr ("" if none).
+inline QString status(const QString &path)
+{
+    char buf[64];
+    const QByteArray p = QFile::encodeName(path);
+    const ssize_t n = getxattr(p.constData(), "user.fetchmount.status", buf, sizeof buf);
+    return n > 0 ? QString::fromLatin1(buf, int(n)) : QString();
+}
+
+// pinned reports whether path is always kept on this device (the
+// user.fetchmount.pinned xattr: pinned itself or through a folder above it).
+inline bool pinned(const QString &path)
+{
+    char buf[8];
+    const QByteArray p = QFile::encodeName(path);
+    const ssize_t n = getxattr(p.constData(), "user.fetchmount.pinned", buf, sizeof buf);
+    return n == 1 && buf[0] == '1';
+}
+
+// emblem returns the overlay icon for a status, or "" for none. A folder
+// ("dir") has none unless it is pinned.
+inline QString emblem(const QString &status, bool isPinned = false)
+{
+    if (status == QLatin1String("dir") && isPinned) {
+        return QStringLiteral("emblem-fetchmount-pinned");
+    }
+    static const QStringList shown{
+        QStringLiteral("cloud-only"),
+        QStringLiteral("local"),
+        QStringLiteral("pinned"),
+        QStringLiteral("pending-upload"),
+        QStringLiteral("syncing"),
+        QStringLiteral("conflict"),
+        QStringLiteral("error"),
+        QStringLiteral("local-only"),
+    };
+    return shown.contains(status) ? QStringLiteral("emblem-fetchmount-") + status : QString();
+}
+
+// busName is the daemon's bus name for a profile; it must match
+// dbusapi.BusName in the Go daemon.
+inline QString busName(const QString &profile)
+{
+    const QByteArray p = profile.toUtf8();
+    QString out = Iface + QLatin1Char('.');
+    for (int i = 0; i < p.size(); ++i) {
+        const char c = p[i];
+        const bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9' && i > 0);
+        if (ok) {
+            out.append(QLatin1Char(c));
+        } else {
+            out.append(QStringLiteral("_%1").arg(uint(uchar(c)), 2, 16, QLatin1Char('0')));
+        }
+    }
+    return out;
+}
+
+// call builds a method call to profile's daemon.
+inline QDBusMessage call(const QString &profile, const QString &method)
+{
+    return QDBusMessage::createMethodCall(busName(profile), ObjectPath, Iface, method);
+}
+
+// emblemFor returns path's overlay icon.
+inline QString emblemFor(const QString &path)
+{
+    const QString st = status(path);
+    return emblem(st, st == QLatin1String("dir") && pinned(path));
+}
+
+} // namespace fetchmount

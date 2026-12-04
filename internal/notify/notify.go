@@ -27,7 +27,7 @@ import (
 
 	"github.com/godbus/dbus/v5"
 
-	"github.com/PaulTrampert/cloud-fs/internal/store"
+	"github.com/PaulTrampert/fetchmount/internal/store"
 )
 
 const (
@@ -160,7 +160,7 @@ func (n *Notifier) AuthFailed() {
 	n.mu.Unlock()
 	n.send("Sign in to "+n.o.Profile+" again",
 		fmt.Sprintf("%s no longer accepts the saved sign-in, so nothing syncs. Downloaded files still open. "+
-			"Open cloud-fs to sign in again.", n.o.Profile),
+			"Open fetchmount to sign in again.", n.o.Profile),
 		"dialog-password", []string{ActionDefault, "Sign in again"}, true, func(id uint32) {
 			n.mu.Lock()
 			wanted := n.authWanted
@@ -206,7 +206,7 @@ func (n *Notifier) send(summary, body, icon string, actions []string, resident b
 		defer cancel()
 		var id uint32
 		err := n.o.Conn.Object(busName, objPath).CallWithContext(ctx, iface+".Notify", 0,
-			"cloud-fs", uint32(0), icon, summary, body, actions, hints, timeout).Store(&id)
+			"fetchmount", uint32(0), icon, summary, body, actions, hints, timeout).Store(&id)
 		if err != nil {
 			n.o.Log.Warn("desktop notification not shown", "summary", summary, "err", err)
 			return
@@ -317,8 +317,8 @@ func (n *Notifier) close(id uint32) {
 
 // The tray app's D-Bus service (desktop/tray).
 const (
-	TrayName = "org.cloudfs.Tray"
-	trayPath = dbus.ObjectPath("/org/cloudfs/Tray")
+	TrayName = "org.fetchmount.Tray"
+	trayPath = dbus.ObjectPath("/org/fetchmount/Tray")
 )
 
 // showTray opens the tray's conflict view, and reports whether it could.
@@ -340,7 +340,7 @@ func (n *Notifier) showWindow() {
 	defer cancel()
 	err := n.o.Conn.Object(TrayName, trayPath).CallWithContext(ctx, TrayName+".ShowWindow", 0).Err
 	if err != nil {
-		n.o.Log.Warn("opening the cloud-fs window", "err", err)
+		n.o.Log.Warn("opening the fetchmount window", "err", err)
 	}
 }
 

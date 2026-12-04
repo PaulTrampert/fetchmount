@@ -7,9 +7,9 @@
 // files under the mount rather than the mount itself. If the daemon or the
 // mount is down, the user still has a normal directory with every
 // downloaded file in it. Stubs are empty files with mode 000 (and the
-// user.cloudfs.stub xattr), so they can't be mistaken for empty files.
+// user.fetchmount.stub xattr), so they can't be mistaken for empty files.
 //
-// The store's own files live in .cloudfs/ at the root: tmp/ for downloads
+// The store's own files live in .fetchmount/ at the root: tmp/ for downloads
 // in progress and upload/ for upload snapshots.
 package backing
 
@@ -31,19 +31,19 @@ import (
 
 // Names inside the store.
 const (
-	InternalDir = ".cloudfs"
+	InternalDir = ".fetchmount"
 	TmpDir      = InternalDir + "/tmp"
 	UploadDir   = InternalDir + "/upload"
 	// TrashDir keeps local files that were deleted on the remote, for a
 	// while (PLAN.md §8.7). Names are "<unix nanoseconds>-<name>".
 	TrashDir = InternalDir + "/trash"
 	// StubXattr marks stub files (informational; IsStub decides).
-	StubXattr = "user.cloudfs.stub"
+	StubXattr = "user.fetchmount.stub"
 )
 
 // ErrNotEmpty is returned by Open for a directory that has content but
-// isn't a cloud-fs store.
-var ErrNotEmpty = errors.New("backing: directory is not empty and is not a cloud-fs directory")
+// isn't a fetchmount store.
+var ErrNotEmpty = errors.New("backing: directory is not empty and is not a fetchmount directory")
 
 // Dir is an open backing store.
 type Dir struct {
@@ -286,7 +286,7 @@ func (d *Dir) readDir(rel string) ([]string, error) {
 // Statfs returns the numbers of the filesystem holding the store.
 func (d *Dir) Statfs(st *syscall.Statfs_t) error { return syscall.Fstatfs(d.fd, st) }
 
-// CreateTemp creates a file in .cloudfs/tmp for downloading node id's
+// CreateTemp creates a file in .fetchmount/tmp for downloading node id's
 // content, returning it and its path relative to the store.
 func (d *Dir) CreateTemp(id int64) (*os.File, string, error) {
 	return d.createIn(TmpDir, strconv.FormatInt(id, 10))
@@ -406,7 +406,7 @@ func (d *Dir) CleanTrash(cutoff time.Time) error {
 	return nil
 }
 
-// CleanTemp empties .cloudfs/tmp and .cloudfs/upload.
+// CleanTemp empties .fetchmount/tmp and .fetchmount/upload.
 func (d *Dir) CleanTemp() error {
 	for _, dir := range []string{TmpDir, UploadDir} {
 		names, err := d.readDir(dir)

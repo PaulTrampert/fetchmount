@@ -21,12 +21,12 @@ func TestSummary(t *testing.T) {
 }
 
 func TestJobError(t *testing.T) {
-	e := &JobError{Unit: "cloudfsd@p.service", What: "start", Result: "timeout"}
-	if e.Error() != "start of cloudfsd@p.service timed out" {
+	e := &JobError{Unit: "fetchmountd@p.service", What: "start", Result: "timeout"}
+	if e.Error() != "start of fetchmountd@p.service timed out" {
 		t.Error(e.Error())
 	}
 	e.Result = "skipped"
-	if e.Error() != "start of cloudfsd@p.service ended with skipped" {
+	if e.Error() != "start of fetchmountd@p.service ended with skipped" {
 		t.Error(e.Error())
 	}
 }

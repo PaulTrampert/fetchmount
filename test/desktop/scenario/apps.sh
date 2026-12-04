@@ -4,8 +4,8 @@
 #   apps.sh [folder]
 # Kept in a file: `pkill -f` inside `vagrant ssh -c '…'` matches the remote
 # shell's own command line and kills it (S0 report).
-desktop=$(cat /etc/cloudfs-test-desktop)
-pkill -f 'cloudfs_tray|cloudfs-tray' || true
+desktop=$(cat /etc/fetchmount-test-desktop)
+pkill -f 'fetchmount_tray|fetchmount-tray' || true
 # Viewers a failed run may have left open (a stray Enter in the file
 # manager): Loupe reads the photos next to the one it shows.
 pkill -x loupe || true
@@ -39,15 +39,15 @@ for pid in $(pgrep -u "$USER"); do
 done
 sleep 1
 rm -f ~/logs/nautilus-ext.log
-/vagrant/scenario/launch.sh tray cloudfs-tray -v
+/vagrant/scenario/launch.sh tray fetchmount-tray -v
 if [ "$fm" = dolphin ]; then
-  QT_LOGGING_RULES="cloudfs.dolphin.debug=true" /vagrant/scenario/launch.sh dolphin dolphin --new-window "${1:-$HOME/Cloud}"
+  QT_LOGGING_RULES="fetchmount.dolphin.debug=true" /vagrant/scenario/launch.sh dolphin dolphin --new-window "${1:-$HOME/Cloud}"
 else
-  # The extension logs to its own file (cloudfs_fm).
-  CLOUDFS_FM_LOG=$HOME/logs/nautilus-ext.log /vagrant/scenario/launch.sh nautilus nautilus --new-window "${1:-$HOME/Cloud}"
+  # The extension logs to its own file (fetchmount_fm).
+  FETCHMOUNT_FM_LOG=$HOME/logs/nautilus-ext.log /vagrant/scenario/launch.sh nautilus nautilus --new-window "${1:-$HOME/Cloud}"
 fi
 for _ in $(seq 50); do
-  pgrep -x $fm > /dev/null && pgrep -f cloudfs-tray > /dev/null && exit 0
+  pgrep -x $fm > /dev/null && pgrep -f fetchmount-tray > /dev/null && exit 0
   sleep 0.2
 done
 echo "apps did not start" >&2

@@ -26,9 +26,9 @@ eventually() {
   done
   fail "$what"; return 1
 }
-status_is() { [ "$(getfattr --only-values -n user.cloudfs.status "$1" 2> /dev/null)" = "$2" ]; }
-info_is() { cloudfs info | grep -q "^$1: *$2\$"; }
-icon_is() { $T info | grep -q "^icon: cloudfs-tray-$1\$"; }
+status_is() { [ "$(getfattr --only-values -n user.fetchmount.status "$1" 2> /dev/null)" = "$2" ]; }
+info_is() { fetchmount info | grep -q "^$1: *$2\$"; }
+icon_is() { $T info | grep -q "^icon: fetchmount-tray-$1\$"; }
 logged() { grep -q -- "$1" "$log"; }
 menu_has() { $T labels | sed 's/^ *//' | grep -qx -- "$1"; }
 key() { ydotool key "$@" > /dev/null; }
@@ -36,8 +36,8 @@ escape() { key 1:1 1:0; }
 # up <n>, then Enter: in a context menu, Up wraps to the last entry,
 # Properties; our actions sit just above it, in order.
 choose_up() { for _ in $(seq "$1"); do key 103:1 103:0; sleep 0.2; done; key 28:1 28:0; }
-pinned_is() { [ "$(getfattr --only-values -n user.cloudfs.pinned "$1" 2> /dev/null)" = "$2" ]; }
-daemon_log() { journalctl --user -u cloudfsd@work --no-pager -o cat --since "$1"; }
+pinned_is() { [ "$(getfattr --only-values -n user.fetchmount.pinned "$1" 2> /dev/null)" = "$2" ]; }
+daemon_log() { journalctl --user -u fetchmountd@work --no-pager -o cat --since "$1"; }
 
 echo "== setup"
 escape
@@ -48,26 +48,26 @@ eventually 15 "Dolphin on the accessibility bus" $A has dolphin "list item" phot
 start=$(date '+%Y-%m-%d %H:%M:%S')
 
 echo "== badges"
-eventually 10 "cloud-only badges on every photo" bash -c "[ \$(grep -c 'overlay \".*/photo-.*emblem-cloudfs-cloud-only' $log) -ge 6 ]"
+eventually 10 "cloud-only badges on every photo" bash -c "[ \$(grep -c 'overlay \".*/photo-.*emblem-fetchmount-cloud-only' $log) -ge 6 ]"
 sleep 3   # give the thumbnailer its chance
-eventually 5 "thumbnailer refused (no_hydrate)" bash -c "journalctl --user -u cloudfsd@work -o cat --since '$start' | grep -q 'no_hydrate.*thumbnail.so'"
+eventually 5 "thumbnailer refused (no_hydrate)" bash -c "journalctl --user -u fetchmountd@work -o cat --since '$start' | grep -q 'no_hydrate.*thumbnail.so'"
 for i in 1 2 3 4 5 6; do status_is $C/Photos/photo-$i.jpg cloud-only || fail "photo-$i.jpg was downloaded by browsing"; done
 pass "browsing downloads nothing"
 
 echo "== live badges"
 cat $C/Photos/photo-1.jpg > /dev/null
-eventually 5 "download repaints the badge as local" logged 'repaint ".*/photo-1.jpg" "emblem-cloudfs-local"'
+eventually 5 "download repaints the badge as local" logged 'repaint ".*/photo-1.jpg" "emblem-fetchmount-local"'
 cat $C/Photos/photo-2.jpg > /dev/null
 echo "edit" >> $C/Photos/photo-2.jpg
-eventually 5 "local edit repaints as pending-upload" logged 'repaint ".*/photo-2.jpg" "emblem-cloudfs-pending-upload"'
-eventually 10 "upload repaints back to local" bash -c "grep 'repaint \".*/photo-2.jpg\"' $log | tail -1 | grep -q emblem-cloudfs-local"
+eventually 5 "local edit repaints as pending-upload" logged 'repaint ".*/photo-2.jpg" "emblem-fetchmount-pending-upload"'
+eventually 10 "upload repaints back to local" bash -c "grep 'repaint \".*/photo-2.jpg\"' $log | tail -1 | grep -q emblem-fetchmount-local"
 
 echo "== remote changes reach Dolphin (inotify events from the mount, and KDirNotify)"
 sudo -u remote cp /home/remote/data/Photos/photo-6.jpg /home/remote/data/Photos/photo-7.jpg
-cloudfs refresh > /dev/null
+fetchmount refresh > /dev/null
 eventually 15 "a remote addition appears" $A has dolphin "list item" photo-7.jpg
 sudo -u remote rm /home/remote/data/Photos/photo-7.jpg
-cloudfs refresh > /dev/null
+fetchmount refresh > /dev/null
 eventually 15 "a remote deletion disappears" bash -c "! $A has dolphin 'list item' photo-7.jpg"
 
 echo "== context menu"
@@ -83,13 +83,13 @@ $S/context_menu.sh photo-1.jpg > /tmp/menu.txt 2>&1
 grep -q '"Always Keep on This Device", "Free Up Space")' /tmp/menu.txt && pass "a local file offers Always Keep on This Device and Free Up Space" || fail "menu of a local file: $(cat /tmp/menu.txt)"
 choose_up 3   # Always Keep on This Device
 eventually 10 "Always Keep on This Device pins it" status_is $C/Photos/photo-1.jpg pinned
-eventually 5 "Dolphin badges it as pinned" logged 'repaint ".*/photo-1.jpg" "emblem-cloudfs-pinned"'
+eventually 5 "Dolphin badges it as pinned" logged 'repaint ".*/photo-1.jpg" "emblem-fetchmount-pinned"'
 $S/context_menu.sh photo-1.jpg > /tmp/menu.txt 2>&1
 grep -q '"Always Keep on This Device (checked)"' /tmp/menu.txt && pass "the item is checked on a pinned file" || fail "checked on a pinned file: $(cat /tmp/menu.txt)"
 choose_up 2   # Free Up Space
 eventually 10 "Free Up Space makes it cloud-only" status_is $C/Photos/photo-1.jpg cloud-only
 pinned_is $C/Photos/photo-1.jpg 0 && pass "and unpins it" || fail "and unpins it"
-eventually 5 "Dolphin badges it cloud-only again" bash -c "grep 'repaint \".*/photo-1.jpg\"' $log | tail -1 | grep -q emblem-cloudfs-cloud-only"
+eventually 5 "Dolphin badges it cloud-only again" bash -c "grep 'repaint \".*/photo-1.jpg\"' $log | tail -1 | grep -q emblem-fetchmount-cloud-only"
 
 echo "== tray: pause"
 eventually 5 "tray idle" icon_is idle
@@ -100,7 +100,7 @@ eventually 5 "menu offers Resume Syncing" menu_has "Resume Syncing"
 menu_has "Sync Now" && fail "Sync Now hidden while paused" || pass "Sync Now hidden while paused"
 echo "paused edit" >> $C/Photos/photo-1.jpg
 sleep 3
-info_is "pending ops" 1 && pass "nothing uploads while paused" || fail "nothing uploads while paused: $(cloudfs info | grep pending)"
+info_is "pending ops" 1 && pass "nothing uploads while paused" || fail "nothing uploads while paused: $(fetchmount info | grep pending)"
 $T click "Resume Syncing"
 eventually 5 "Resume Syncing resumes" info_is paused false
 eventually 10 "the paused edit uploads" info_is "pending ops" 0
@@ -108,7 +108,7 @@ eventually 5 "tray idle again" icon_is idle
 
 echo "== tray: offline"
 sudo $S/offline.sh
-cloudfs refresh > /dev/null 2>&1
+fetchmount refresh > /dev/null 2>&1
 eventually 20 "tray shows offline" icon_is offline
 menu_has "Sync Now" && fail "Sync Now hidden while offline" || pass "Sync Now hidden while offline"
 
@@ -119,22 +119,22 @@ ydotool type "$C/Shared" > /dev/null; key 28:1 28:0
 eventually 10 "Dolphin in Shared" logged 'overlay ".*/Shared/plan.txt"'
 escape
 cat $C/Shared/plan.txt > /dev/null 2>&1 || true   # offline: fails, fine
-sudo $S/online.sh; cloudfs refresh > /dev/null 2>&1
+sudo $S/online.sh; fetchmount refresh > /dev/null 2>&1
 eventually 20 "back online" icon_is idle
 cat $C/Shared/plan.txt > /dev/null
-sudo $S/offline.sh; cloudfs refresh > /dev/null 2>&1
+sudo $S/offline.sh; fetchmount refresh > /dev/null 2>&1
 eventually 20 "offline for the conflict" info_is connectivity offline
 echo "my change" >> $C/Shared/plan.txt
 sudo -u remote sh -c 'echo "their change" >> /home/remote/data/Shared/plan.txt'
-sudo $S/online.sh; cloudfs refresh > /dev/null 2>&1
+sudo $S/online.sh; fetchmount refresh > /dev/null 2>&1
 eventually 30 "the daemon finds the conflict" info_is conflicts 1
 eventually 10 "tray asks for attention" icon_is attention
 eventually 10 "menu offers Resolve Conflicts (1)…" menu_has "Resolve Conflicts (1)…"
-eventually 10 "Dolphin badges it as a conflict" logged 'repaint ".*/Shared/plan.txt" "emblem-cloudfs-conflict"'
+eventually 10 "Dolphin badges it as a conflict" logged 'repaint ".*/Shared/plan.txt" "emblem-fetchmount-conflict"'
 $T click "Resolve Conflicts (1)…"
-eventually 10 "the conflict window opens" $A has cloudfs-tray button "Keep Both"
-eventually 5 "it names the file relative to the folder" $A has cloudfs-tray label "Shared/plan.txt · work…*"
-$A do cloudfs-tray button "Keep Both"
+eventually 10 "the conflict window opens" $A has fetchmount-tray button "Keep Both"
+eventually 5 "it names the file relative to the folder" $A has fetchmount-tray label "Shared/plan.txt · work…*"
+$A do fetchmount-tray button "Keep Both"
 eventually 15 "Keep Both resolves it" info_is conflicts 0
 eventually 10 "tray idle after resolving" icon_is idle
 copy=$(ls $C/Shared/plan\ \(conflict*.txt 2> /dev/null | head -1)

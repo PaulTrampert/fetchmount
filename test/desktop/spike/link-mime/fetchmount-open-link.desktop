@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=Application
+Name=fetchmount online document
+Exec=/vagrant/spike/link-mime/fetchmount-open-link %f
+MimeType=application/x-fetchmount-gdoc;application/x-fetchmount-gsheet;
+NoDisplay=true

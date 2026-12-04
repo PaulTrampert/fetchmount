@@ -1,0 +1,383 @@
+"""fetchmount in GTK file managers: Nautilus (GNOME Files), Nemo and Caja
+(PLAN.md §10.2).
+
+This is the shared core. Each file manager loads a small wrapper from its
+python-extension directory (nautilus/, nemo/, caja/) that subclasses its
+InfoProvider and MenuProvider and passes everything here.
+
+- Badges: update_file_info reads the user.fetchmount.status xattr, which the
+  daemon serves from its DB without touching the network, and adds our
+  emblem-fetchmount-* emblem. The daemon's StatusChanged signal, from every
+  profile's daemon at once, repaints the files the file manager has asked
+  about (invalidate_extension_info).
+- Context menu: Download Now, Always Keep on This Device (pin; GTK menu
+  items can't show a check mark, so a pinned selection gets "✓ " in front
+  of the label), Free Up Space, and on a file in conflict the conflict's
+  choices. A pinned folder shows the pinned emblem (its status is "dir").
+
+Entries that come or go on the remote need nothing here: the daemon makes
+the kernel raise inotify events for them, which the file manager watches.
+
+FETCHMOUNT_FM_LOG=<file> logs what the extension does (the desktop test
+scenarios assert on it).
+"""
+
+import os
+import time
+
+from gi.repository import Gio, GLib
+
+IFACE = "org.fetchmount.Daemon"
+OBJECT_PATH = "/org/fetchmount/Daemon"
+STATUS_XATTR = "user.fetchmount.status"
+PINNED_XATTR = "user.fetchmount.pinned"
+
+# Statuses that have a badge; "dir" has none (unless it is pinned).
+SHOWN = ("cloud-only", "local", "pinned", "pending-upload", "syncing", "conflict", "error", "local-only")
+
+_LOG = os.environ.get("FETCHMOUNT_FM_LOG")
+
+
+def log(*args):
+    if not _LOG:
+        return
+    try:
+        with open(_LOG, "a") as f:
+            print(time.strftime("%H:%M:%S"), *args, file=f)
+    except OSError:
+        pass
+
+
+def unescape(s):
+    """Decodes the octal escapes of /proc/self/mountinfo (\\040 …)."""
+    out = bytearray()
+    b = s.encode("utf-8", "surrogateescape")
+    i = 0
+    while i < len(b):
+        if b[i] == 0x5C and i + 3 < len(b) and b[i + 1:i + 4].isdigit():
+            try:
+                out.append(int(b[i + 1:i + 4], 8))
+                i += 4
+                continue
+            except ValueError:
+                pass
+        out.append(b[i])
+        i += 1
+    return out.decode("utf-8", "surrogateescape")
+
+
+def parse_mountinfo(text):
+    """Returns [(mount point, profile)] for the fetchmount mounts in
+    mountinfo text."""
+    out = []
+    for line in text.splitlines():
+        # id parent dev root mountpoint opts [optional…] - fstype source superopts
+        left, sep, right = line.partition(" - ")
+        if not sep:
+            continue
+        left, right = left.split(" "), right.split(" ")
+        if len(left) < 5 or len(right) < 2 or right[0] != "fuse.fetchmount":
+            continue
+        source = unescape(right[1])
+        if source.startswith("fetchmount:"):
+            out.append((unescape(left[4]), source[len("fetchmount:"):]))
+    return out
+
+
+class Mounts:
+    """The fetchmount mounts of this process's mount namespace, re-read at
+    most every 2 s."""
+
+    def __init__(self, path="/proc/self/mountinfo"):
+        self.path = path
+        self.mounts = []
+        self.read_at = None
+
+    def find(self, path):
+        """Returns (mount point, profile) for the mount path is in (or is
+        the root of), or None."""
+        now = time.monotonic()
+        if self.read_at is None or now - self.read_at > 2:
+            try:
+                with open(self.path) as f:
+                    self.mounts = parse_mountinfo(f.read())
+            except OSError:
+                self.mounts = []
+            self.read_at = now
+        for root, profile in self.mounts:
+            if path == root or path.startswith(root.rstrip("/") + "/"):
+                return root, profile
+        return None
+
+
+def status(path):
+    """A path's fetchmount status, or "" if it has none."""
+    try:
+        return os.getxattr(path, STATUS_XATTR).decode()
+    except OSError:
+        return ""
+
+
+def pinned(path):
+    """Whether a path is always kept on this device (pinned itself or
+    through a folder above it)."""
+    try:
+        return os.getxattr(path, PINNED_XATTR) == b"1"
+    except OSError:
+        return False
+
+
+def emblem(st, is_pinned=False):
+    if st == "dir" and is_pinned:
+        return "emblem-fetchmount-pinned"
+    return "emblem-fetchmount-" + st if st in SHOWN else ""
+
+
+def bus_name(profile):
+    """The daemon's bus name for a profile; must match dbusapi.BusName."""
+    out = []
+    for i, c in enumerate(profile.encode()):
+        ch = chr(c)
+        if ("a" <= ch <= "z") or ("A" <= ch <= "Z") or ("0" <= ch <= "9" and i > 0):
+            out.append(ch)
+        else:
+            out.append("_%02x" % c)
+    return IFACE + "." + "".join(out)
+
+
+def choices_for(kind):
+    """A conflict's choices: (what Resolve keeps, label). The labels match
+    the daemon's notification and the Dolphin plugin."""
+    return {
+        "both-changed": [("local", "Keep Mine"), ("remote", "Keep Theirs"), ("both", "Keep Both")],
+        "remote-deleted": [("local", "Keep It"), ("remote", "Delete It")],
+        "local-deleted": [("remote", "Keep It"), ("local", "Delete It")],
+    }.get(kind, [])
+
+
+# Statuses on which Download Now does something. An error hides whether
+# the file is downloaded; Hydrate does nothing for one that is.
+DOWNLOADABLE = ("cloud-only", "dir", "error")
+# Statuses on which Free Up Space may free something. A file in conflict
+# gets only the conflict's choices.
+FREEABLE = ("local", "pinned", "dir", "error")
+
+PIN_LABEL = "Always Keep on This Device"
+
+# Why Free kept a file (node.Kept* in the daemon).
+KEPT_REASONS = {
+    "changed": "has changes not uploaded yet",
+    "open": "is open in a program",
+    "pinned": "is always kept on this device",
+    "local-only": "is never synced",
+}
+
+
+def kept_text(kept):
+    """A notification body for the files Free kept."""
+    lines = ["%s %s" % (os.path.basename(p), KEPT_REASONS.get(why, why)) for p, why in kept[:5]]
+    if len(kept) > 5:
+        lines.append("and %d more" % (len(kept) - 5))
+    return "\n".join(lines)
+
+
+class Core:
+    """What the wrappers delegate to. fm is the file manager's GI module
+    (Nautilus, Nemo or Caja), for its MenuItem and Menu classes."""
+
+    # Files asked about, for repainting. File managers never say when they
+    # forget a file, so the map is bounded by dropping everything now and
+    # then; files still shown are asked about again when next drawn.
+    MAX_SEEN = 100000
+
+    def __init__(self, fm, name, bus=None):
+        self.fm = fm
+        self.name = name  # menu item names: "<name>::download"
+        self.mounts = Mounts()
+        self.status = status
+        self.pinned = pinned
+        self.seen = {}
+        self.bus = bus
+        if self.bus is None:
+            try:
+                self.bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+            except GLib.Error as e:
+                log("no session bus", e.message)
+        if self.bus is not None:
+            self.bus.signal_subscribe(None, IFACE, "StatusChanged", OBJECT_PATH, None,
+                                      Gio.DBusSignalFlags.NONE, self._status_changed)
+        log("loaded in", name)
+
+    # Badges.
+
+    def update_file_info(self, fi):
+        if fi.get_uri_scheme() != "file":
+            return
+        loc = fi.get_location()
+        path = loc.get_path() if loc is not None else None
+        if not path:
+            return
+        mount = self.mounts.find(path)
+        if mount is None or path == mount[0]:
+            return
+        if len(self.seen) > self.MAX_SEEN:
+            self.seen.clear()
+        self.seen[path] = fi
+        e = self._emblem(path)
+        if e:
+            fi.add_emblem(e)
+        log("overlay", path, e)
+
+    def _emblem(self, path):
+        st = self.status(path)
+        return emblem(st, st == "dir" and self.pinned(path))
+
+    def _status_changed(self, conn, sender, path, iface, signal, params):
+        for p in params.unpack()[0]:
+            fi = self.seen.get(p)
+            if fi is None:
+                continue
+            log("repaint", p, self._emblem(p))
+            fi.invalidate_extension_info()
+
+    # Context menu.
+
+    def menu_items(self, files):
+        """The fetchmount items for a selection: all in one mount (one
+        daemon), or none."""
+        paths, profile, download, only = [], None, False, ""
+        freeable, pinnable, all_pinned = False, True, True
+        for fi in files:
+            if fi.get_uri_scheme() != "file":
+                return []
+            loc = fi.get_location()
+            p = loc.get_path() if loc is not None else None
+            mount = self.mounts.find(p) if p else None
+            if mount is None or (profile is not None and mount[1] != profile):
+                return []
+            profile = mount[1]
+            paths.append(p)
+            only = self.status(p)
+            download = download or only in DOWNLOADABLE
+            freeable = freeable or only in FREEABLE
+            pinnable = pinnable and only not in ("", "local-only", "conflict")
+            all_pinned = all_pinned and self.pinned(p)
+        if not paths:
+            return []
+        items = []
+        if download:
+            it = self._item("download", "Download Now", "Download the selected files now")
+            it.connect("activate", lambda _it: self.download(profile, paths))
+            items.append(it)
+        if pinnable:
+            label = ("✓ " if all_pinned else "") + PIN_LABEL
+            tip = ("Let these files be freed up to make room" if all_pinned
+                   else "Download these files and keep them on this device")
+            it = self._item("pin", label, tip)
+            it.connect("activate", lambda _it: self.pin(profile, paths, not all_pinned))
+            items.append(it)
+        if freeable:
+            it = self._item("free", "Free Up Space", "Remove the downloaded copies; they stay in the cloud")
+            it.connect("activate", lambda _it: self.free(profile, paths))
+            items.append(it)
+        if len(paths) == 1 and only == "conflict":
+            it = self._conflict_menu(profile, paths[0])
+            if it is not None:
+                items.append(it)
+        labels = []
+        for it in items:
+            labels.append(it.props.label)
+            sub = it.props.menu
+            for s in (sub.get_items() if sub is not None else []):
+                labels.append(it.props.label + " > " + s.props.label)
+        log("actions", paths, labels)
+        return items
+
+    def _item(self, key, label, tip, icon=None):
+        kw = {"name": "%s::%s" % (self.name, key), "label": label, "tip": tip}
+        if icon:
+            kw["icon"] = icon
+        return self.fm.MenuItem(**kw)
+
+    def _conflict_menu(self, profile, path):
+        """A Resolve Conflict submenu for path, or None."""
+        if self.bus is None:
+            return None
+        try:
+            # The menu is being built: a short blocking call to a local daemon.
+            reply = self.bus.call_sync(bus_name(profile), OBJECT_PATH, IFACE, "ListConflicts", None,
+                                       GLib.VariantType("(a(xsssx))"), Gio.DBusCallFlags.NONE, 2000, None)
+        except GLib.Error as e:
+            log("ListConflicts failed", e.message)
+            return None
+        for _id, kind, p, copy, _created in reply.unpack()[0]:
+            if path not in (p, copy):
+                continue
+            choices = choices_for(kind)
+            if not choices:
+                return None
+            top = self._item("resolve", "Resolve Conflict", "Choose which version to keep")
+            menu = self.fm.Menu()
+            for keep, label in choices:
+                it = self._item("resolve-" + keep, label, label)
+                it.connect("activate", lambda _it, keep=keep: self.resolve(profile, path, keep))
+                menu.append_item(it)
+            top.set_submenu(menu)
+            return top
+        return None
+
+    # Calls. Asynchronous and without a timeout (a download may take long);
+    # failures are shown as a notification.
+
+    def download(self, profile, paths):
+        log("download", paths)
+        self._call(profile, "Hydrate", GLib.Variant("(as)", (paths,)), "Downloading failed")
+
+    def pin(self, profile, paths, on):
+        log("pin", paths, on)
+        self._call(profile, "Pin", GLib.Variant("(asb)", (paths, on)), "Changing what is kept on this device failed")
+
+    def free(self, profile, paths):
+        log("free", paths)
+
+        def done(reply):
+            _freed, kept = reply.unpack()
+            if kept:
+                log("kept", kept)
+                self._failed("Some files were kept on this device", kept_text(kept))
+
+        # From a menu, freeing a pinned file unpins it (as in other sync
+        # clients); the CLI asks for --unpin.
+        self._call(profile, "Free", GLib.Variant("(asb)", (paths, True)), "Freeing up space failed", done)
+
+    def resolve(self, profile, path, keep):
+        log("resolve", path, keep)
+        self._call(profile, "Resolve", GLib.Variant("(ss)", (path, keep)), "Resolving the conflict failed")
+
+    def _call(self, profile, method, args, what, then=None):
+        if self.bus is None:
+            self._failed(what, "no session bus")
+            return
+
+        def done(conn, res):
+            try:
+                reply = conn.call_finish(res)
+            except GLib.Error as e:
+                Gio.DBusError.strip_remote_error(e)
+                self._failed(what, e.message)
+                return
+            if then is not None:
+                then(reply)
+
+        self.bus.call(bus_name(profile), OBJECT_PATH, IFACE, method, args, None,
+                      Gio.DBusCallFlags.NONE, GLib.MAXINT, None, done)
+
+    def _failed(self, what, why):
+        log("failed", what, why)
+        app = Gio.Application.get_default()
+        if app is None:
+            return
+        n = Gio.Notification.new(what)
+        n.set_body(why)
+        n.set_icon(Gio.ThemedIcon.new("fetchmount"))
+        app.send_notification("fetchmount-failed", n)

@@ -54,33 +54,33 @@ clean:
 # tray and the GTK file manager extensions (PLAN.md §12). The Dolphin plugins have their own target. Packagers:
 #   make build && make install PREFIX=/usr DESTDIR=$$pkgdir
 install:
-	install -Dm755 $(BIN)/cloudfsd $(DESTDIR)$(PREFIX)/bin/cloudfsd
-	install -Dm755 $(BIN)/cloudfs $(DESTDIR)$(PREFIX)/bin/cloudfs
+	install -Dm755 $(BIN)/fetchmountd $(DESTDIR)$(PREFIX)/bin/fetchmountd
+	install -Dm755 $(BIN)/fetchmount $(DESTDIR)$(PREFIX)/bin/fetchmount
 	install -dm755 $(DESTDIR)$(PREFIX)/lib/systemd/user
-	sed 's|/usr/bin/cloudfsd|$(PREFIX)/bin/cloudfsd|' packaging/systemd/cloudfsd@.service \
-		> $(DESTDIR)$(PREFIX)/lib/systemd/user/cloudfsd@.service
+	sed 's|/usr/bin/fetchmountd|$(PREFIX)/bin/fetchmountd|' packaging/systemd/fetchmountd@.service \
+		> $(DESTDIR)$(PREFIX)/lib/systemd/user/fetchmountd@.service
 	for d in apps emblems status; do \
 		install -Dm644 -t $(DESTDIR)$(PREFIX)/share/icons/hicolor/scalable/$$d desktop/icons/hicolor/scalable/$$d/*.svg; \
 	done
-	install -Dm644 -t $(DESTDIR)$(PREFIX)/share/cloudfs/tray/cloudfs_tray desktop/tray/cloudfs_tray/*.py
+	install -Dm644 -t $(DESTDIR)$(PREFIX)/share/fetchmount/tray/fetchmount_tray desktop/tray/fetchmount_tray/*.py
 	install -dm755 $(DESTDIR)$(PREFIX)/bin
-	sed 's|/usr/share/cloudfs/tray|$(PREFIX)/share/cloudfs/tray|' desktop/tray/cloudfs-tray \
-		> $(DESTDIR)$(PREFIX)/bin/cloudfs-tray
-	chmod 755 $(DESTDIR)$(PREFIX)/bin/cloudfs-tray
-	install -Dm644 desktop/tray/org.cloudfs.Tray.desktop $(DESTDIR)$(PREFIX)/share/applications/org.cloudfs.Tray.desktop
-	install -Dm644 desktop/tray/cloudfs-tray-autostart.desktop $(DESTDIR)$(SYSCONFDIR)/xdg/autostart/org.cloudfs.Tray.desktop
+	sed 's|/usr/share/fetchmount/tray|$(PREFIX)/share/fetchmount/tray|' desktop/tray/fetchmount-tray \
+		> $(DESTDIR)$(PREFIX)/bin/fetchmount-tray
+	chmod 755 $(DESTDIR)$(PREFIX)/bin/fetchmount-tray
+	install -Dm644 desktop/tray/org.fetchmount.Tray.desktop $(DESTDIR)$(PREFIX)/share/applications/org.fetchmount.Tray.desktop
+	install -Dm644 desktop/tray/fetchmount-tray-autostart.desktop $(DESTDIR)$(SYSCONFDIR)/xdg/autostart/org.fetchmount.Tray.desktop
 	install -dm755 $(DESTDIR)$(PREFIX)/share/dbus-1/services
-	sed 's|/usr/bin/cloudfs-tray|$(PREFIX)/bin/cloudfs-tray|' desktop/tray/org.cloudfs.Tray.service \
-		> $(DESTDIR)$(PREFIX)/share/dbus-1/services/org.cloudfs.Tray.service
-	install -Dm644 -t $(DESTDIR)$(PREFIX)/share/cloudfs/fm desktop/gtkfm/cloudfs_fm.py
+	sed 's|/usr/bin/fetchmount-tray|$(PREFIX)/bin/fetchmount-tray|' desktop/tray/org.fetchmount.Tray.service \
+		> $(DESTDIR)$(PREFIX)/share/dbus-1/services/org.fetchmount.Tray.service
+	install -Dm644 -t $(DESTDIR)$(PREFIX)/share/fetchmount/fm desktop/gtkfm/fetchmount_fm.py
 	for fm in nautilus nemo caja; do \
 		install -dm755 $(DESTDIR)$(PREFIX)/share/$$fm-python/extensions; \
-		sed 's|/usr/share/cloudfs/fm|$(PREFIX)/share/cloudfs/fm|' desktop/gtkfm/$$fm/cloudfs.py \
-			> $(DESTDIR)$(PREFIX)/share/$$fm-python/extensions/cloudfs.py; \
+		sed 's|/usr/share/fetchmount/fm|$(PREFIX)/share/fetchmount/fm|' desktop/gtkfm/$$fm/fetchmount.py \
+			> $(DESTDIR)$(PREFIX)/share/$$fm-python/extensions/fetchmount.py; \
 	done
-	install -Dm644 desktop/links/cloudfs-links.xml $(DESTDIR)$(PREFIX)/share/mime/packages/cloudfs-links.xml
-	sed 's|^Exec=cloudfs |Exec=$(PREFIX)/bin/cloudfs |' desktop/links/cloudfs-open-link.desktop \
-		> $(DESTDIR)$(PREFIX)/share/applications/cloudfs-open-link.desktop
+	install -Dm644 desktop/links/fetchmount-links.xml $(DESTDIR)$(PREFIX)/share/mime/packages/fetchmount-links.xml
+	sed 's|^Exec=fetchmount |Exec=$(PREFIX)/bin/fetchmount |' desktop/links/fetchmount-open-link.desktop \
+		> $(DESTDIR)$(PREFIX)/share/applications/fetchmount-open-link.desktop
 	if [ -z "$(DESTDIR)" ]; then gtk-update-icon-cache -q -t $(PREFIX)/share/icons/hicolor 2>/dev/null || true; fi
 	if [ -z "$(DESTDIR)" ]; then update-mime-database $(PREFIX)/share/mime 2>/dev/null || true; fi
 	if [ -z "$(DESTDIR)" ]; then update-desktop-database -q $(PREFIX)/share/applications 2>/dev/null || true; fi
