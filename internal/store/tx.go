@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"strings"
 	"time"
 )
 
@@ -127,9 +128,23 @@ func (t *Tx) Delete(id int64) error {
 }
 
 // Move gives a node a new parent and name. Its remote name follows the
-// local one.
+// local one (for a link file, see Node.RemoteNameFor; the caller makes
+// sure it keeps its LinkExt).
 func (t *Tx) Move(id, parent int64, name string) error {
-	return t.exec1(`UPDATE nodes SET parent_id = ?, name = ?, remote_name = NULL WHERE id = ?`, parent, name, id)
+	n, err := t.Get(id)
+	if err != nil {
+		return err
+	}
+	var remoteName any
+	if n.LinkExt != "" {
+		if !strings.HasSuffix(name, n.LinkExt) || name == n.LinkExt {
+			return fmt.Errorf("store: link %q renamed to %q, without its extension", n.Name, name)
+		}
+		if r := n.RemoteNameFor(name); r != name {
+			remoteName = r
+		}
+	}
+	return t.exec1(`UPDATE nodes SET parent_id = ?, name = ?, remote_name = ? WHERE id = ?`, parent, name, remoteName, id)
 }
 
 // MarkDirty records a local content change: the file becomes dirty and

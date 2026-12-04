@@ -258,8 +258,12 @@ func (w *Watcher) holdMoved(ctx context.Context, dir int64, entries []store.Entr
 		if names[name] {
 			continue // something else took its place
 		}
-		entries = append(entries, store.Entry{Name: name, Kind: k.Kind, Size: k.Remote.Size,
-			MTime: k.Remote.MTime, Hash: k.Remote.Hash, RemoteID: k.RemoteID})
+		e := store.Entry{Name: name, Kind: k.Kind, Size: k.Remote.Size,
+			MTime: k.Remote.MTime, Hash: k.Remote.Hash, RemoteID: k.RemoteID, Link: k.Link, LinkExt: k.LinkExt}
+		if k.Name != name {
+			e.LocalName = k.Name
+		}
+		entries = append(entries, e)
 		n++
 	}
 	return entries, n, nil
@@ -308,7 +312,7 @@ func (w *Watcher) followMoves(ctx context.Context, dir int64, entries []store.En
 				continue
 			}
 		}
-		if _, err := w.o.Nodes.MoveRemote(ctx, n.ID, dir, e.Name, gen); err != nil {
+		if _, err := w.o.Nodes.MoveRemote(ctx, n.ID, dir, e.Local(), gen); err != nil {
 			return err
 		}
 	}

@@ -221,11 +221,24 @@ func (m *Manager) Materialize(ctx context.Context, dir int64) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	_, err := m.reconcileDir(ctx, dir, false)
-	if err == nil {
-		m.notify()
-		m.spaceChanged() // new stubs may be pinned
+	if err != nil {
+		return err
 	}
-	return err
+	m.notify()
+	m.spaceChanged() // new stubs may be pinned
+	// Link files are written at once, as after any listing (ApplyRemote).
+	if m.OnStale != nil {
+		kids, err := m.db.Children(ctx, dir)
+		if err != nil {
+			return err
+		}
+		for _, k := range kids {
+			if k.Link != nil && k.State == store.StateStub {
+				m.OnStale(k.ID)
+			}
+		}
+	}
+	return nil
 }
 
 // reconcileDir makes the backing store agree with the DB for the direct
@@ -405,6 +418,25 @@ func (m *Manager) reconcileFile(ctx context.Context, k *store.Node, rel string, 
 // edited records that file k (backing attributes st) changed locally and
 // queues its upload.
 func (m *Manager) edited(ctx context.Context, k *store.Node, st *unix.Stat_t) error {
+	if k.Link != nil {
+		// Never uploaded over the document it links to: it goes back to
+		// its generated content.
+		rel, err := m.db.LocalPath(ctx, k.ID)
+		if err != nil {
+			return err
+		}
+		m.log.Warn("a link file was changed in the local folder; restoring it", "path", rel)
+		if err := m.db.MarkStub(ctx, k.ID); err != nil {
+			return err
+		}
+		if err := m.back.MakeStub(rel); err != nil {
+			return err
+		}
+		if m.OnStale != nil {
+			m.OnStale(k.ID)
+		}
+		return nil
+	}
 	return m.db.Update(ctx, func(tx *store.Tx) error {
 		if err := tx.MarkDirty(k.ID); err != nil {
 			return err

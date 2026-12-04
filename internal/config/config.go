@@ -10,6 +10,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -17,6 +18,7 @@ import (
 	"github.com/BurntSushi/toml"
 
 	"github.com/PaulTrampert/cloud-fs/internal/nohydrate"
+	"github.com/PaulTrampert/cloud-fs/internal/service"
 )
 
 // Defaults for optional profile settings.
@@ -156,6 +158,15 @@ type Profile struct {
 	// Cache limits the space downloaded files take (cache.max_size,
 	// cache.min_free).
 	Cache Cache `toml:"cache"`
+	// Services holds the settings that service extensions read
+	// (service.Keys, e.g. gdocs_mode), as text.
+	Services map[string]string `toml:"-"`
+}
+
+// Setting returns the service setting key (see Services).
+func (p *Profile) Setting(key string) (string, bool) {
+	v, ok := p.Services[key]
+	return v, ok
 }
 
 // Config is the whole config file.
@@ -205,11 +216,30 @@ func Parse(data []byte) (*Config, error) {
 	if err != nil {
 		return nil, fmt.Errorf("config: %w", err)
 	}
-	for _, k := range md.Undecoded() {
-		c.Unknown = append(c.Unknown, k.String())
-	}
 	if c.Profiles == nil {
 		c.Profiles = map[string]*Profile{}
+	}
+	serviceKeys := service.Keys()
+	var raw map[string]any
+	for _, k := range md.Undecoded() {
+		if len(k) == 3 && k[0] == "profiles" && slices.Contains(serviceKeys, k[2]) && c.Profiles[k[1]] != nil {
+			if raw == nil {
+				if _, err := toml.Decode(string(data), &raw); err != nil {
+					return nil, fmt.Errorf("config: %w", err)
+				}
+			}
+			v, ok := raw["profiles"].(map[string]any)[k[1]].(map[string]any)[k[2]].(string)
+			if !ok {
+				return nil, fmt.Errorf("config: profile %q: %s must be a string", k[1], k[2])
+			}
+			p := c.Profiles[k[1]]
+			if p.Services == nil {
+				p.Services = map[string]string{}
+			}
+			p.Services[k[2]] = v
+			continue
+		}
+		c.Unknown = append(c.Unknown, k.String())
 	}
 	for name, p := range c.Profiles {
 		if p == nil {
@@ -251,6 +281,9 @@ func (p *Profile) normalize() error {
 		return fmt.Errorf("config: profile %q: %w", p.Name, err)
 	}
 	p.Local = local
+	if err := service.Check(p.Setting); err != nil {
+		return fmt.Errorf("config: profile %q: %w", p.Name, err)
+	}
 	if !strings.Contains(p.Remote, ":") {
 		return fmt.Errorf("config: profile %q: remote %q must be an rclone remote such as \"name:path\"", p.Name, p.Remote)
 	}

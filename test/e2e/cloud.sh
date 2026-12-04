@@ -79,6 +79,7 @@ new = sec.group(0).replace(line.group(0), "token = " + json.dumps(tok, separator
 open(path, "w").write(text.replace(sec.group(0), new))
 PY
 }
+backend() { rclone listremotes --long | awk -v n="$NAME:" '$1 == n {print $2}'; }
 has_feed() { journalctl --user -u "$UNIT" --since "$journal_since" --no-pager -o cat | grep "reading the remote's change feed" > /dev/null; }
 case_insensitive() { journalctl --user -u "$UNIT" --no-pager | grep -q 'remote traits.*case_insensitive=true'; }
 
@@ -196,6 +197,43 @@ EOF
     took "change made while stopped arrives" 120 sh -c "test -e '$MNT/while-down.txt' && test -e '$MNT/back.txt'"
     check "  ... the file moved meanwhile is still downloaded" test "$(status_of back.txt)" = local
     check "  ... without listing everything" sh -c "! journalctl --user -u '$UNIT' --since '$restarted' --no-pager -o cat | grep 'remote listed' > /dev/null"
+  fi
+
+  # --- Google Docs (Drive): link files (PLAN.md §11.1)
+  if [ "$(backend)" = drive ]; then
+    gd() { rclone --drive-show-all-gdocs "$@"; }   # lists Docs under their plain title
+    gx() { rclone --drive-export-formats docx "$@"; }   # finds them by export name (Plan.docx)
+    gdoc_has() { gd lsf "$REMOTE" 2> /dev/null | grep -qxF "$1"; }
+    gdoc_gone() { ! gdoc_has "$1"; }
+    link_names() { sed -n 's/^Name=//p' "$MNT/$1" 2> /dev/null; }
+    echo "the plan" > "$WORK/plan.txt"
+    check "a Google Doc made on Drive" rclone copyto --drive-import-formats txt --drive-export-formats txt \
+      "$WORK/plan.txt" "$REMOTE/Quarterly Plan.txt"
+    check "  ... (it is a Doc there)" gdoc_has "Quarterly Plan"
+    took "Google Doc appears as a link file" 120 l_has "Quarterly Plan.gdoc"
+    check "  ... it is a cloud-fs link" test "$(head -1 "$MNT/Quarterly Plan.gdoc")" = "[CloudFS Link]"
+    check "  ... that opens the document" sh -c "cloudfs open-link --print '$MNT/Quarterly Plan.gdoc' | grep -q '^https://docs.google.com/document/d/.*/edit$'"
+    check "  ... it is available offline" test "$(status_of 'Quarterly Plan.gdoc')" = local
+    check "  ... and read-only" sh -c "! (echo x >> '$MNT/Quarterly Plan.gdoc') 2> /dev/null"
+    check "  ... and isn't sniffed as a .desktop file" sh -c "file -b --mime-type '$MNT/Quarterly Plan.gdoc' | grep -qx text/plain"
+    # The MIME types the package installs (desktop/links), for this user.
+    if [ -f /opt/cloudfs/links/cloudfs-links.xml ]; then
+      mkdir -p ~/.local/share/mime/packages
+      cp /opt/cloudfs/links/cloudfs-links.xml ~/.local/share/mime/packages/
+      update-mime-database ~/.local/share/mime
+      check "  ... its type is a Google Doc link" sh -c "gio info -a standard::content-type '$MNT/Quarterly Plan.gdoc' | grep -q 'application/x-cloudfs-gdoc'"
+      cp "$MNT/Quarterly Plan.gdoc" "$WORK/plan-copy"
+      check "  ... a copy without the extension is plain text" sh -c "gio info -a standard::content-type '$WORK/plan-copy' | grep -q 'text/plain'"
+    fi
+    check "renaming it without its extension is refused" sh -c "! mv '$MNT/Quarterly Plan.gdoc' '$MNT/Quarterly Plan.txt' 2> /dev/null"
+    check "renaming the link" mv "$MNT/Quarterly Plan.gdoc" "$MNT/Annual Plan.gdoc"
+    took "  ... renames the Doc on Drive" 60 sh -c "gd lsf '$REMOTE' | grep -qxF 'Annual Plan' && ! gd lsf '$REMOTE' | grep -qxF 'Quarterly Plan'"
+    took "  ... and the link's content follows" 120 sh -c "test \"\$(sed -n 's/^Name=//p' '$MNT/Annual Plan.gdoc')\" = 'Annual Plan'"
+    gx moveto "$REMOTE/Annual Plan.docx" "$REMOTE/Photos/Plan B.docx"
+    took "a Doc moved and renamed on Drive follows" 120 sh -c "test -e '$MNT/Photos/Plan B.gdoc' && ! test -e '$MNT/Annual Plan.gdoc'"
+    check "  ... with its new name inside" test "$(link_names 'Photos/Plan B.gdoc')" = "Plan B"
+    check "deleting the link" rm "$MNT/Photos/Plan B.gdoc"
+    took "  ... moves the Doc to Drive's trash" 60 sh -c "! gd lsf '$REMOTE/Photos' | grep -qxF 'Plan B'"
   fi
 
   # --- conflict: both sides change the same file while syncing is paused

@@ -129,7 +129,7 @@ func Run(ctx context.Context, o Options) error {
 	if r == nil {
 		lazy := remote.NewLazy(p.Remote)
 		lazy.Known, lazy.OnConnect = loadTraits(ctx, db, log)
-		lazy.Env = service.Env{Log: log}
+		lazy.Env = service.Env{Log: log, Setting: p.Setting}
 		r = lazy
 	}
 	nodes.Traits = r.Traits

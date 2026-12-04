@@ -1,6 +1,7 @@
 package node
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"os"
@@ -91,10 +92,11 @@ func (m *Manager) ApplyRemote(ctx context.Context, dir int64, entries []store.En
 	}
 	var changes []Change
 	var stale []int64
+	var newLinks []string // local names: written at once (OnStale)
 	now := time.Now()
 	noEmptyDirs := m.traits().NoEmptyDirs
 	err := m.db.Update(ctx, func(tx *store.Tx) error {
-		changes, stale = nil, nil
+		changes, stale, newLinks = nil, nil, nil
 		d, err := tx.Get(dir)
 		if err != nil {
 			return err
@@ -151,17 +153,20 @@ func (m *Manager) ApplyRemote(ctx context.Context, dir int64, entries []store.En
 				continue
 			}
 			k := byName[e.Name]
-			rel := path.Join(drel, e.Name)
+			rel := path.Join(drel, e.Local())
 			switch {
 			case k == nil:
 				if err := tx.PutEntry(dir, e); err != nil {
 					return err
 				}
-				changes = append(changes, Change{Path: rel, Parent: dir, Name: e.Name, Added: true})
+				if e.Link != nil {
+					newLinks = append(newLinks, e.Local())
+				}
+				changes = append(changes, Change{Path: rel, Parent: dir, Name: e.Local(), Added: true})
 			case k.LocalOnly || !k.OnRemote:
 				// Local-only, or made here and not uploaded yet: the
 				// outbox sorts out what's at the remote path.
-			case k.Kind != e.Kind:
+			case k.Kind != e.Kind || (k.Link == nil) != (e.Link == nil):
 				if keep, err := m.precious(tx, k); err != nil || keep {
 					return err
 				}
@@ -171,14 +176,17 @@ func (m *Manager) ApplyRemote(ctx context.Context, dir int64, entries []store.En
 				if err := tx.PutEntry(dir, e); err != nil {
 					return err
 				}
-				changes = append(changes, Change{Path: rel, Parent: dir, Name: e.Name, Added: true})
+				if e.Link != nil {
+					newLinks = append(newLinks, e.Local())
+				}
+				changes = append(changes, Change{Path: rel, Parent: dir, Name: e.Local(), Added: true})
 			case k.IsDir():
 				if err := tx.PutEntry(dir, e); err != nil {
 					return err
 				}
 			default:
 				rv := e.Version()
-				if !rv.Same(k.Remote, precision) || k.RemoteID != e.RemoteID {
+				if !rv.Same(k.Remote, precision) || k.RemoteID != e.RemoteID || !bytes.Equal(k.Link, e.Link) {
 					if err := tx.PutEntry(dir, e); err != nil {
 						return err
 					}
@@ -186,7 +194,7 @@ func (m *Manager) ApplyRemote(ctx context.Context, dir int64, entries []store.En
 						changes = append(changes, Change{ID: k.ID, Path: rel})
 					}
 				}
-				if k.State == store.StateClean && !rv.Same(k.Base, precision) {
+				if k.State == store.StateClean && (!rv.Same(k.Base, precision) || !bytes.Equal(k.Link, e.Link)) {
 					stale = append(stale, k.ID)
 				}
 			}
@@ -263,6 +271,13 @@ func (m *Manager) ApplyRemote(ctx context.Context, dir int64, entries []store.En
 	for _, c := range changes {
 		if !c.Gone {
 			m.changed(c)
+		}
+	}
+	// A link file's content came with the listing: it is written now,
+	// so it is available offline like any downloaded file.
+	for _, name := range newLinks {
+		if k, err := m.db.Lookup(ctx, dir, name); err == nil && k.Link != nil {
+			stale = append(stale, k.ID)
 		}
 	}
 	if m.OnStale != nil {

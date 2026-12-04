@@ -363,6 +363,15 @@ func (m *Manager) Rename(ctx context.Context, parent int64, name string, newPare
 		if err := m.caseClash(tx, newParent, newName, src.ID); err != nil {
 			return journal{}, err
 		}
+		// A link file (a Google Doc) keeps its extension, which says what
+		// it is, and nothing replaces one: that would replace the
+		// document (PLAN.md §11.1).
+		if ext := src.LinkExt; ext != "" && (!strings.HasSuffix(newName, ext) || newName == ext || m.wo.Ignore.Match(newName)) {
+			return journal{}, syscall.EPERM
+		}
+		if dst != nil && dst.ID != src.ID && dst.Link != nil {
+			return journal{}, syscall.EPERM
+		}
 		if dst != nil {
 			switch {
 			case dst.ID == src.ID:
@@ -395,7 +404,7 @@ func (m *Manager) Rename(ctx context.Context, parent int64, name string, newPare
 		if err != nil {
 			return journal{}, err
 		}
-		to := path.Join(npRemote, newName)
+		to := path.Join(npRemote, src.RemoteNameFor(newName))
 		srcRunning, err := tx.HasRunning(src.ID)
 		if err != nil {
 			return journal{}, err
@@ -542,6 +551,9 @@ func (m *Manager) MarkDirty(ctx context.Context, id int64) error {
 		if err != nil || n.LocalOnly {
 			return err
 		}
+		if n.Link != nil {
+			return syscall.EACCES // a link file is generated, not written
+		}
 		if n.State != store.StateDirty {
 			if became, err = tx.LocalPath(id); err != nil {
 				return err
@@ -619,6 +631,9 @@ func (m *Manager) Truncate(ctx context.Context, id int64, size int64) error {
 	}
 	if n.IsDir() {
 		return syscall.EISDIR
+	}
+	if n.Link != nil {
+		return syscall.EACCES
 	}
 	if n.State == store.StateStub {
 		if size != 0 {
@@ -722,6 +737,9 @@ func (m *Manager) Chmod(ctx context.Context, id int64, mode uint32) error {
 		n, err := tx.Get(id)
 		if err != nil {
 			return err
+		}
+		if n.Link != nil {
+			return syscall.EPERM // stays read-only
 		}
 		if n.IsDir() || n.State != store.StateStub {
 			rel, err := tx.LocalPath(id)

@@ -95,7 +95,11 @@ func New(db *store.DB, r remote.Remote, back Committer, timeout time.Duration, l
 // is offline (the next poll asks again) or if id is already being
 // refreshed. It doesn't block.
 func (h *Hydrator) Refresh(id int64) {
-	if h.Conn != nil && h.Conn.Offline() || h.Pause.Paused() {
+	isLink := false
+	if n, err := h.db.Get(context.Background(), id); err == nil && n.Link != nil {
+		isLink = true // needs no remote
+	}
+	if !isLink && (h.Conn != nil && h.Conn.Offline() || h.Pause.Paused()) {
 		return
 	}
 	h.mu.Lock()
@@ -117,6 +121,14 @@ func (h *Hydrator) Refresh(id int64) {
 		defer func() { <-h.refreshSem }()
 		ctx := context.Background()
 		n, err := h.db.Get(ctx, id)
+		if err == nil && n.Link != nil && n.State == store.StateClean {
+			if err := h.writeLink(ctx, n, func(ctx context.Context, f *os.File, rel string, v store.Version) error {
+				return h.back.CommitRefresh(ctx, id, f, rel, v, n.LocalSeq)
+			}); err != nil {
+				h.log.Warn("writing a link file", "node", id, "err", err)
+			}
+			return
+		}
 		if err == nil && n.Kind == store.KindFile && n.State == store.StateStub {
 			h.Ensure(ctx, id)
 			return
@@ -132,6 +144,23 @@ func (h *Hydrator) Refresh(id int64) {
 			})
 		})
 	}()
+}
+
+// writeLink writes link file n's content (PLAN.md §11.1). The listing
+// gave it, so nothing is downloaded, and it works offline.
+func (h *Hydrator) writeLink(ctx context.Context, n *store.Node,
+	commit func(ctx context.Context, f *os.File, rel string, v store.Version) error) error {
+	tmp, rel, err := h.back.CreateTemp(n.ID)
+	if err != nil {
+		return err
+	}
+	if _, err := tmp.Write(n.Link); err != nil {
+		h.back.Discard(tmp, rel)
+		return err
+	}
+	v := n.Remote
+	v.Size = int64(len(n.Link))
+	return commit(ctx, tmp, rel, v)
 }
 
 // Wait waits for background refreshes to finish (tests).
@@ -150,6 +179,11 @@ func (h *Hydrator) Ensure(ctx context.Context, id int64) error {
 	}
 	if n.State != store.StateStub {
 		return nil
+	}
+	if n.Link != nil {
+		return h.writeLink(ctx, n, func(ctx context.Context, f *os.File, rel string, v store.Version) error {
+			return h.back.CommitHydration(ctx, n.ID, f, rel, v)
+		})
 	}
 	var connChanged <-chan struct{}
 	if h.Conn != nil {

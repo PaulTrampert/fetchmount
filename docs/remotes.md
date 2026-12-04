@@ -84,7 +84,22 @@ cloudfs remote add gd drive client_id=…apps.googleusercontent.com client_secre
 
 When you sign in, Google warns that it hasn't verified the app, because the app is yours and unreviewed. Choose *Advanced → Go to (your app name)*. Only you see this warning.
 
-cloud-fs sets `skip_gdocs = true` on Drive remotes: Google Docs, Sheets and Slides aren't shown yet (they become link files in a later version).
+#### Google Docs, Sheets and Slides
+
+Google's own documents have no file to download: they exist only in Google's web apps. In the synced folder each one is a small read-only link file named after the document, with an extension that says what it is: `.gdoc`, `.gsheet`, `.gslides` or `.gdraw`. Forms, Sites and other kinds that can't be exported aren't shown. Opening one opens the document in your browser (`cloudfs open-link FILE` does the same; `--print` shows the address). They take no download and work offline.
+
+- Renaming a link renames the document on Drive. The extension stays: a rename that drops or changes it is refused.
+- Moving it moves the document. Deleting it moves the document to Drive's trash.
+- It can't be written. Copying it elsewhere copies the link, not the document.
+
+To leave Google's documents out of a profile instead, set `gdocs_mode` in its section of `~/.config/cloudfs/config.toml` and restart it:
+
+```toml
+[profiles.gdrive]
+gdocs_mode = "skip"   # "link" (the default) or "skip"
+```
+
+This replaces the remote's own `skip_gdocs`, `show_all_gdocs` and `export_formats` settings: cloud-fs sets them itself, from `gdocs_mode`.
 
 ### On a machine without a browser
 

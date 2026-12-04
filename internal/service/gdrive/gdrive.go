@@ -1,6 +1,6 @@
 // Package gdrive is the service extension for Google Drive (package
 // service, PLAN.md M7b): the change feed is Drive's changes.list, read by
-// file ID.
+// file ID, and Google's own documents are link files (docs.go).
 package gdrive
 
 import (
@@ -27,7 +27,10 @@ import (
 const Name = "drive"
 
 func init() {
-	service.Register(service.Registration{Name: Name, Open: open})
+	service.Register(service.Registration{
+		Name: Name, Open: open,
+		Keys: []string{GDocsMode}, Backend: Name, Options: options,
+	})
 }
 
 // apiURL is Drive's API (v3).
@@ -46,6 +49,14 @@ func open(ctx context.Context, env service.Env) (service.Service, error) {
 	if !ok {
 		return nil, nil
 	}
+	mode, err := gdocsMode(env.Setting)
+	if err != nil {
+		return nil, err
+	}
+	var docs service.Service // nil: nothing to add
+	if mode == ModeLink {
+		docs = docsOnly{}
+	}
 	m, err := rcauth.Config(env.Fs, Name)
 	if err != nil {
 		return nil, err
@@ -58,20 +69,36 @@ func open(ctx context.Context, env service.Env) (service.Service, error) {
 	case opt.ServiceAccountFile != "" || opt.ServiceAccountCredentials != "" || opt.EnvAuth:
 		// Not rclone's OAuth token in the config: no client here.
 		env.Log.Info("no change feed by file ID with this sign-in method; using rclone's notifications")
-		return nil, nil
+		return docs, nil
 	case opt.SharedWithMe || opt.StarredOnly || opt.TrashedOnly || opt.Scope == "drive.appfolder":
 		// Views that aren't a folder tree.
-		return nil, nil
+		return docs, nil
 	}
 	client, src, err := rcauth.Client(ctx, env.Fs, Name)
 	if err != nil {
 		return nil, err
 	}
-	return &Service{
+	s := &Service{
 		client: client, invalidate: src.Invalidate, api: apiURL, finder: f,
 		root: env.Fs.Root(), rootFolder: opt.RootFolderID, teamDrive: opt.TeamDriveID,
-	}, nil
+	}
+	if mode == ModeLink {
+		return &withDocs{Service: s}, nil
+	}
+	return s, nil
 }
+
+// The extension with link files: without a change feed (for sign-in
+// methods and views the feed doesn't support), and with one.
+type (
+	docsOnly struct{ Docs }
+	withDocs struct {
+		*Service
+		Docs
+	}
+)
+
+func (docsOnly) Name() string { return Name }
 
 // Service is the Google Drive extension.
 type Service struct {

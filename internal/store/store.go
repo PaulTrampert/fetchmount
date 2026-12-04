@@ -122,6 +122,34 @@ type Node struct {
 	// in sync (see backing.Sig). A different file at start-up means it was
 	// edited while the daemon was down.
 	LocalSig string
+	// Link, if not nil, is the content of a link file: an item with no
+	// content of its own, such as a Google Doc (PLAN.md §11.1), shown as a
+	// small read-only file that the service generates.
+	Link []byte
+	// LinkExt is the end of a link file's local name that renames keep
+	// (".gdoc"). Its remote name has an end of its own (".docx"): see
+	// RemoteNameFor.
+	LinkExt string
+}
+
+// RemoteNameFor returns the remote name node n would have with local
+// name name. A link file's local and remote names differ only in their
+// ends (Plan.gdoc and Plan.docx), and so does the new pair; name must end
+// with n.LinkExt.
+func (n *Node) RemoteNameFor(name string) string {
+	if n.LinkExt == "" {
+		return name
+	}
+	stem := strings.TrimSuffix(n.Name, n.LinkExt)
+	remoteEnd := strings.TrimPrefix(remoteNameOf(n), stem)
+	return strings.TrimSuffix(name, n.LinkExt) + remoteEnd
+}
+
+func remoteNameOf(n *Node) string {
+	if n.RemoteName != "" {
+		return n.RemoteName
+	}
+	return n.Name
 }
 
 // IsDir reports whether the node is a directory.
@@ -129,12 +157,27 @@ func (n *Node) IsDir() bool { return n.Kind == KindDir }
 
 // Entry is a remote directory entry, as produced by a listing.
 type Entry struct {
-	Name     string
-	Kind     Kind
-	Size     int64
-	MTime    time.Time
-	RemoteID string
-	Hash     string
+	// Name is the entry's name on the remote.
+	Name string
+	// LocalName is its name in the local tree, if it differs (a link
+	// file's extension).
+	LocalName string
+	Kind      Kind
+	Size      int64
+	MTime     time.Time
+	RemoteID  string
+	Hash      string
+	// Link and LinkExt describe a link file (see Node).
+	Link    []byte
+	LinkExt string
+}
+
+// Local returns the entry's local name.
+func (e Entry) Local() string {
+	if e.LocalName != "" {
+		return e.LocalName
+	}
+	return e.Name
 }
 
 // Version returns the content version the entry describes.
@@ -247,6 +290,10 @@ var migrations = []string{
 	 CREATE INDEX nodes_lru ON nodes(last_access) WHERE kind = 'file' AND state = 'clean';`,
 	// 5: change feeds by item ID (M7b): nodes are found by remote_id.
 	`CREATE INDEX nodes_remote_id ON nodes(remote_id) WHERE remote_id IS NOT NULL AND remote_id != '';`,
+	// 6: link files (M7b, PLAN.md §11.1): their generated content, and
+	// the end of the local name that renames keep.
+	`ALTER TABLE nodes ADD COLUMN link BLOB;
+	 ALTER TABLE nodes ADD COLUMN link_ext TEXT;`,
 }
 
 func (d *DB) migrate(ctx context.Context) error {
@@ -290,7 +337,7 @@ const nodeCols = `id, coalesce(parent_id, 0), name, coalesce(remote_name, ''), c
 	kind, state, pinned, size, mtime, mode,
 	coalesce(base_hash, ''), coalesce(base_etag, ''), coalesce(base_size, 0), coalesce(base_mtime, 0),
 	coalesce(remote_hash, ''), coalesce(remote_etag, ''), coalesce(remote_size, 0), coalesce(remote_mtime, 0),
-	local_seq, last_access, listed, on_remote, local_only, coalesce(local_sig, '')`
+	local_seq, last_access, listed, on_remote, local_only, coalesce(local_sig, ''), link, coalesce(link_ext, '')`
 
 type scanner interface{ Scan(...any) error }
 
@@ -301,7 +348,7 @@ func scanNode(s scanner) (*Node, error) {
 		&n.Kind, &n.State, &n.Pin, &n.Size, &mtime, &n.Mode,
 		&n.Base.Hash, &n.Base.ETag, &n.Base.Size, &bmtime,
 		&n.Remote.Hash, &n.Remote.ETag, &n.Remote.Size, &rmtime,
-		&n.LocalSeq, &access, &n.Listed, &n.OnRemote, &n.LocalOnly, &n.LocalSig)
+		&n.LocalSeq, &access, &n.Listed, &n.OnRemote, &n.LocalOnly, &n.LocalSig, &n.Link, &n.LinkExt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -509,28 +556,41 @@ func (d *DB) ApplyListing(ctx context.Context, dir int64, entries []Entry) error
 
 // upsertEntry inserts a remote entry as a new stub (or unlisted directory),
 // or refreshes the remote metadata of the node already there (and its stat
-// fields, for a stub). Arguments: entryArgs.
+// fields, for a stub). A link file and an ordinary file never take each
+// other's place. Arguments: entryArgs.
 const upsertEntry = `
-	INSERT INTO nodes(parent_id, name, remote_id, kind, state, size, mtime, mode,
-	                  remote_hash, remote_etag, remote_size, remote_mtime)
-	VALUES(?, ?, nullif(?, ''), ?, ?, ?, ?, ?, nullif(?, ''), nullif(?, ''), ?, ?)
+	INSERT INTO nodes(parent_id, name, remote_name, remote_id, kind, state, size, mtime, mode,
+	                  remote_hash, remote_etag, remote_size, remote_mtime, link, link_ext)
+	VALUES(?, ?, nullif(?, ''), nullif(?, ''), ?, ?, ?, ?, ?, nullif(?, ''), nullif(?, ''), ?, ?, ?, nullif(?, ''))
 	ON CONFLICT(parent_id, name) DO UPDATE SET
 	  remote_id    = excluded.remote_id,
 	  remote_hash  = excluded.remote_hash,
 	  remote_etag  = excluded.remote_etag,
 	  remote_size  = excluded.remote_size,
 	  remote_mtime = excluded.remote_mtime,
+	  link         = excluded.link,
+	  link_ext     = excluded.link_ext,
 	  size  = CASE WHEN nodes.state = 'stub' THEN excluded.size  ELSE nodes.size  END,
 	  mtime = CASE WHEN nodes.state IN ('stub') OR nodes.kind = 'dir' THEN excluded.mtime ELSE nodes.mtime END
-	WHERE nodes.kind = excluded.kind`
+	WHERE nodes.kind = excluded.kind AND (nodes.link IS NULL) = (excluded.link IS NULL)`
+
+// LinkMode is a link file's permission bits: it can't be written.
+const LinkMode uint32 = 0o444
 
 func entryArgs(dir int64, e Entry) []any {
 	state, mode := StateStub, DefaultFileMode
-	if e.Kind == KindDir {
+	switch {
+	case e.Kind == KindDir:
 		state, mode = StateClean, DefaultDirMode
+	case e.Link != nil:
+		mode = LinkMode
+	}
+	remoteName := ""
+	if e.Local() != e.Name {
+		remoteName = e.Name
 	}
 	mt := timeToDB(e.MTime)
-	return []any{dir, e.Name, e.RemoteID, e.Kind, state, e.Size, mt, mode, e.Hash, "", e.Size, mt}
+	return []any{dir, e.Local(), remoteName, e.RemoteID, e.Kind, state, e.Size, mt, mode, e.Hash, "", e.Size, mt, e.Link, e.LinkExt}
 }
 
 // UnlistedDirs returns the IDs of directories whose listing is not yet in the DB.

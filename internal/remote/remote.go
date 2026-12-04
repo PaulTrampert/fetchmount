@@ -109,7 +109,11 @@ func New(ctx context.Context, spec string) (*Rclone, error) {
 // Open is New with the profile's settings and logger for the service
 // extension (env.Fs is filled in).
 func Open(ctx context.Context, spec string, env service.Env) (*Rclone, error) {
-	f, err := fs.NewFs(ctx, spec)
+	full, err := service.Configure(spec, env.Setting)
+	if err != nil {
+		return nil, fmt.Errorf("remote %q: %w", spec, err)
+	}
+	f, err := fs.NewFs(ctx, full)
 	if errors.Is(err, fs.ErrorIsFile) {
 		return nil, fmt.Errorf("remote %q is a file, not a directory", spec)
 	}
@@ -176,19 +180,25 @@ func (r *Rclone) List(ctx context.Context, dir string) ([]store.Entry, error) {
 	}
 	out := make([]store.Entry, 0, len(entries))
 	for _, e := range entries {
-		// Objects of unknown size (Google Docs, some HTTP listings) have
-		// no bytes cloud-fs can download and check; they are left out
-		// until the native-document work (PLAN.md §11.1).
-		if _, ok := e.(fs.Object); ok && e.Size() < 0 {
+		se := r.entry(ctx, e)
+		// Objects of unknown size (Google Docs not shown as links, some
+		// HTTP listings) have no bytes cloud-fs can download and check;
+		// they are left out.
+		if _, ok := e.(fs.Object); ok && e.Size() < 0 && se.Link == nil {
 			fs.Debugf(e, "cloudfs: skipped, size unknown")
 			continue
 		}
-		out = append(out, r.entry(ctx, e))
+		out = append(out, se)
 	}
 	return out, nil
 }
 
 func (r *Rclone) entry(ctx context.Context, e fs.DirEntry) store.Entry {
+	if o, ok := e.(fs.Object); ok {
+		if le, ok := r.link(ctx, o); ok {
+			return le
+		}
+	}
 	se := store.Entry{
 		Name:  path.Base(e.Remote()),
 		Size:  e.Size(),
@@ -213,6 +223,41 @@ func (r *Rclone) entry(ctx context.Context, e fs.DirEntry) store.Entry {
 		se.Size = 0
 	}
 	return se
+}
+
+// link returns the entry of a link file, if the service shows o as one
+// (service.Linker). Its content comes with the entry, and its hash is the
+// content's, so its version changes only when the content does.
+func (r *Rclone) link(ctx context.Context, o fs.Object) (store.Entry, bool) {
+	lk, ok := r.svc.(service.Linker)
+	if !ok {
+		return store.Entry{}, false
+	}
+	l, ok := lk.Link(ctx, o)
+	if !ok {
+		return store.Entry{}, false
+	}
+	se := store.Entry{
+		Name:      path.Base(o.Remote()),
+		LocalName: l.Name,
+		Kind:      store.KindFile,
+		Size:      int64(len(l.Content)),
+		MTime:     o.ModTime(ctx),
+		Link:      l.Content,
+		LinkExt:   l.Ext,
+	}
+	if ider, ok := o.(fs.IDer); ok {
+		se.RemoteID = ider.ID()
+	}
+	if r.hashType != hash.None {
+		if mh, err := hash.NewMultiHasherTypes(hash.NewHashSet(r.hashType)); err == nil {
+			mh.Write(l.Content)
+			if sum, err := mh.SumString(r.hashType, false); err == nil {
+				se.Hash = FormatHash(r.hashType, sum)
+			}
+		}
+	}
+	return se, true
 }
 
 // Stat implements Remote.

@@ -21,10 +21,12 @@ import (
 	"fmt"
 	"log/slog"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/rclone/rclone/fs"
+	"github.com/rclone/rclone/fs/fspath"
 )
 
 // Service is one cloud service's extension of an rclone backend. It
@@ -63,6 +65,14 @@ type Registration struct {
 	// Keys lists the profile settings the service reads through
 	// Env.Setting (e.g. "gdocs_mode"), so they aren't reported as unknown.
 	Keys []string
+	// Backend is the rclone backend the service extends ("drive"), for
+	// Options.
+	Backend string
+	// Options, if set, returns rclone options for opening a remote of
+	// Backend, from the profile's settings: how the service wants rclone
+	// to list it (Drive's Google Docs, for instance). They override the
+	// remote's config section. An error is a setting with a bad value.
+	Options func(setting func(key string) (string, bool)) (map[string]string, error)
 }
 
 var (
@@ -119,6 +129,67 @@ func Open(ctx context.Context, env Env) (Service, error) {
 		found = s
 	}
 	return found, nil
+}
+
+// Configure returns spec with the rclone options the service of its
+// backend asks for (Registration.Options), given the profile's settings.
+func Configure(spec string, setting func(string) (string, bool)) (string, error) {
+	if setting == nil {
+		setting = func(string) (string, bool) { return "", false }
+	}
+	info, _, _, _, err := fs.ParseRemote(spec)
+	if err != nil {
+		return spec, nil // fs.NewFs reports it
+	}
+	for _, r := range registrations() {
+		if r.Options == nil || r.Backend != info.Name {
+			continue
+		}
+		opts, err := r.Options(setting)
+		if err != nil {
+			return "", err
+		}
+		return withOptions(spec, opts)
+	}
+	return spec, nil
+}
+
+// Check reports a service setting with a bad value, whatever the
+// remote's backend, so the config is checked when it is loaded.
+func Check(setting func(string) (string, bool)) error {
+	for _, r := range registrations() {
+		if r.Options == nil {
+			continue
+		}
+		if _, err := r.Options(setting); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// withOptions adds opts to spec's connection string ("name,key=value:path").
+func withOptions(spec string, opts map[string]string) (string, error) {
+	if len(opts) == 0 {
+		return spec, nil
+	}
+	p, err := fspath.Parse(spec)
+	if err != nil {
+		return "", err
+	}
+	keys := make([]string, 0, len(opts))
+	for k := range opts {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	var b strings.Builder
+	b.WriteString(strings.TrimSuffix(p.ConfigString, ":"))
+	for _, k := range keys {
+		fmt.Fprintf(&b, ",%s='%s'", k, strings.ReplaceAll(opts[k], "'", "''"))
+	}
+	b.WriteString(":")
+	b.WriteString(p.Path)
+	return b.String(), nil
 }
 
 // Keys returns every profile setting some service reads.
@@ -185,6 +256,28 @@ type Waiter interface {
 	// Wait returns when there may be changes after cursor, or after at
 	// most timeout, or when ctx ends.
 	Wait(ctx context.Context, cursor string, timeout time.Duration) error
+}
+
+// Linker is implemented by services with items that have no content of
+// their own to download, such as Google Docs, which exist only in
+// Google's web apps (PLAN.md §11.1). Each is shown as a small read-only
+// link file, whose content the service generates from the listing.
+type Linker interface {
+	// Link returns the link file for o, or false if o is an ordinary
+	// object.
+	Link(ctx context.Context, o fs.Object) (Link, bool)
+}
+
+// Link is a link file.
+type Link struct {
+	// Name is the file's local name ("Plan.gdoc"). It and the object's
+	// name may differ only in their ends (rclone lists the Doc as
+	// Plan.docx), which renames keep.
+	Name string
+	// Ext is the end of Name that renames keep (".gdoc").
+	Ext string
+	// Content is the file's content.
+	Content []byte
 }
 
 // ErrChanged is returned by ConditionalPutter.PutIf when the remote file

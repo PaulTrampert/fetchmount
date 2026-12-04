@@ -541,7 +541,7 @@ func checkKeys(ri *fs.RegInfo, settings map[string]string) error {
 
 // withDefaults adds the settings cloud-fs needs that differ from rclone's
 // defaults, unless given.
-func withDefaults(ri *fs.RegInfo, settings map[string]string) map[string]string {
+func withDefaults(_ *fs.RegInfo, settings map[string]string) map[string]string {
 	out := map[string]string{}
 	for k, v := range settings {
 		out[k] = v
@@ -551,13 +551,8 @@ func withDefaults(ri *fs.RegInfo, settings map[string]string) map[string]string 
 	if _, ok := out[sharedClientIDKey]; !ok {
 		out[sharedClientIDKey] = "false"
 	}
-	// Google Docs have no size until exported; until M7 turns them into
-	// link files, they are left out of the remote (PLAN.md §11.1).
-	if ri.Name == "drive" {
-		if _, ok := out["skip_gdocs"]; !ok {
-			out["skip_gdocs"] = "true"
-		}
-	}
+	// Google Docs aren't set here: the daemon opens Drive remotes with
+	// the options the profile's gdocs_mode needs (PLAN.md §11.1).
 	return out
 }
 
