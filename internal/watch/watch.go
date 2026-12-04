@@ -27,6 +27,7 @@ import (
 	"github.com/PaulTrampert/cloud-fs/internal/node"
 	"github.com/PaulTrampert/cloud-fs/internal/pause"
 	"github.com/PaulTrampert/cloud-fs/internal/remote"
+	"github.com/PaulTrampert/cloud-fs/internal/service"
 	"github.com/PaulTrampert/cloud-fs/internal/store"
 )
 
@@ -34,6 +35,8 @@ import (
 type Applier interface {
 	Gen() uint64
 	ApplyRemote(ctx context.Context, dir int64, entries []store.Entry, gen uint64, precision time.Duration) error
+	// MoveRemote follows a move made on the remote, found by item ID.
+	MoveRemote(ctx context.Context, id, parent int64, name string, gen uint64) (bool, error)
 }
 
 // Errors returned by Refresh.
@@ -85,6 +88,9 @@ type Watcher struct {
 
 	mu     sync.Mutex
 	notify bool // the backend's change notifications are in use
+	feed   bool // the backend's change feed is in use
+
+	cursor string // the change feed's position (Run's goroutine only)
 }
 
 // New returns a watcher; call Run to start it.
@@ -161,11 +167,39 @@ func (w *Watcher) Run(ctx context.Context, ready <-chan struct{}) {
 	case <-ctx.Done():
 		return
 	}
-	// Whether the backend can notify is only known once connected.
+	// A full listing is due at start-up, unless a change feed's stored
+	// cursor says where to resume.
+	w.cursor = w.storedCursor(ctx)
+	pending := w.cursor == ""
+
+	// Whether the backend has a feed or can notify is only known once
+	// connected.
 	notifySet := false
+	var feedTick <-chan time.Time
 	tryNotify := func() {
 		if notifySet || w.offline() {
 			return
+		}
+		cf, err := w.changeFeed(ctx)
+		if err != nil {
+			w.o.Log.Debug("change feed not set up yet", "err", err)
+			return
+		}
+		if cf != nil {
+			notifySet = true
+			w.mu.Lock()
+			w.notify, w.feed = true, true
+			w.mu.Unlock()
+			t := time.NewTicker(w.o.NotifyInterval)
+			context.AfterFunc(ctx, t.Stop)
+			feedTick = t.C
+			w.o.Log.Info("reading the remote's change feed", "every", w.o.NotifyInterval)
+			return
+		}
+		if w.cursor != "" {
+			// The remote no longer has a feed: list it after all.
+			w.cursor = ""
+			pending = true
 		}
 		n, ok := w.o.R.(remote.Notifier)
 		if !ok {
@@ -198,7 +232,6 @@ func (w *Watcher) Run(ctx context.Context, ready <-chan struct{}) {
 	}
 	tryNotify()
 
-	pending := true // a full listing is due
 	failures := 0
 	var next <-chan time.Time
 	schedule := func(err error) {
@@ -223,6 +256,10 @@ func (w *Watcher) Run(ctx context.Context, ready <-chan struct{}) {
 		}
 		next = time.After(d)
 	}
+	if !pending {
+		schedule(nil)
+	}
+	feedDue := w.cursor != "" // read the feed at once on resuming
 	dirs := map[string]bool{}
 	var settle <-chan time.Time
 	for ctx.Err() == nil {
@@ -232,8 +269,18 @@ func (w *Watcher) Run(ctx context.Context, ready <-chan struct{}) {
 		}
 		paused, pauseChanged := w.o.Pause.Watch()
 		if pending && !w.offline() && !paused {
-			pending = false
+			pending, feedDue = false, false
 			schedule(w.poll(ctx))
+			continue
+		}
+		if feedDue && w.isFeed() && !w.offline() && !paused {
+			feedDue = false
+			if err := w.checkFeed(ctx); errors.Is(err, service.ErrExpired) {
+				w.o.Log.Info("the change feed can't resume; listing the remote")
+				pending = true
+			} else if err != nil {
+				w.o.Log.Warn("reading the change feed failed; will try again", "err", err)
+			}
 			continue
 		}
 		select {
@@ -241,6 +288,8 @@ func (w *Watcher) Run(ctx context.Context, ready <-chan struct{}) {
 			return
 		case <-next:
 			pending = true
+		case <-feedTick:
+			feedDue = true
 		case done := <-w.refresh:
 			if w.o.Pause.Paused() {
 				done <- ErrPaused
@@ -257,7 +306,12 @@ func (w *Watcher) Run(ctx context.Context, ready <-chan struct{}) {
 			}
 		case <-pauseChanged:
 			if !w.o.Pause.Paused() {
-				pending = true // catch up with what changed meanwhile
+				// Catch up with what changed meanwhile.
+				if w.isFeed() && w.cursor != "" {
+					feedDue = true
+				} else {
+					pending = true
+				}
 			}
 		case <-settle:
 			settle = nil
@@ -275,17 +329,39 @@ func (w *Watcher) Run(ctx context.Context, ready <-chan struct{}) {
 			dirs = map[string]bool{}
 		case <-connChanged:
 			tryNotify()
-			if failures > 0 && w.o.Conn.State() == conn.Online {
-				pending = true
+			if w.o.Conn.State() == conn.Online {
+				if failures > 0 {
+					pending = true
+				}
+				feedDue = w.isFeed() && w.cursor != ""
 			}
 		}
 	}
 }
 
-// poll lists the whole remote.
+// isFeed reports whether the remote's change feed is in use.
+func (w *Watcher) isFeed() bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.feed
+}
+
+// poll lists the whole remote. With a change feed, the feed's cursor is
+// taken first and stored once the listing is complete.
 func (w *Watcher) poll(ctx context.Context) error {
 	start := time.Now()
-	n, err := w.walk(ctx, store.RootID, func(*store.Node) bool { return true })
+	var cursor string
+	var err error
+	if w.isFeed() {
+		cursor, err = w.feedStart(ctx)
+	}
+	n := 0
+	if err == nil {
+		n, err = w.walk(ctx, store.RootID, func(*store.Node) bool { return true })
+	}
+	if err == nil && cursor != "" {
+		err = w.storeCursor(ctx, cursor)
+	}
 	if err != nil {
 		w.o.Log.Warn("listing the remote failed; will try again", "dirs", n, "err", err)
 	} else {
@@ -327,6 +403,13 @@ func (w *Watcher) listFrom(ctx context.Context, dir string) error {
 // Options.Workers at once. It stops at the first error, other than a
 // directory that is gone, and returns how many directories it listed.
 func (w *Watcher) walk(ctx context.Context, id int64, descend func(*store.Node) bool) (int, error) {
+	return w.walkWith(ctx, id, descend, nil)
+}
+
+// walkWith is walk, passing each directory's listing, and the outbox
+// generation it was taken under, through before (if set) before it is
+// applied.
+func (w *Watcher) walkWith(ctx context.Context, id int64, descend func(*store.Node) bool, before beforeFunc) (int, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	var (
@@ -357,7 +440,7 @@ func (w *Watcher) walk(ctx context.Context, id int64, descend func(*store.Node) 
 				active++
 				mu.Unlock()
 
-				kids, err := w.listDir(ctx, d, descend)
+				kids, err := w.listDir(ctx, d, descend, before)
 
 				mu.Lock()
 				active--
@@ -378,9 +461,14 @@ func (w *Watcher) walk(ctx context.Context, id int64, descend func(*store.Node) 
 	return listed, failure
 }
 
+// beforeFunc sees, and may change, a directory's listing before it is
+// applied.
+type beforeFunc func(dir int64, entries []store.Entry, gen uint64) ([]store.Entry, error)
+
 // listDir lists and applies directory id, and returns the subdirectories
-// to list next.
-func (w *Watcher) listDir(ctx context.Context, id int64, descend func(*store.Node) bool) ([]int64, error) {
+// to list next. before, if set, is called with the listing first.
+func (w *Watcher) listDir(ctx context.Context, id int64, descend func(*store.Node) bool,
+	before beforeFunc) ([]int64, error) {
 	p, err := w.o.DB.RemotePath(ctx, id)
 	if errors.Is(err, store.ErrNotFound) {
 		return nil, nil // deleted (its parent's listing said so)
@@ -406,7 +494,12 @@ func (w *Watcher) listDir(ctx context.Context, id int64, descend func(*store.Nod
 		if w.o.Conn != nil {
 			w.o.Conn.Report(nil)
 		}
-		err = w.o.Nodes.ApplyRemote(ctx, id, entries, gen, w.o.R.Precision())
+		if before != nil {
+			entries, err = before(id, entries, gen)
+		}
+		if err == nil {
+			err = w.o.Nodes.ApplyRemote(ctx, id, entries, gen, w.o.R.Precision())
+		}
 		if errors.Is(err, node.ErrStale) && attempt < 3 {
 			continue // one of our own changes reached the remote meanwhile
 		}

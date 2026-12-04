@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=cloud-fs online document
+Comment=Opens a Google Doc, Sheet, … link file in the browser
+Exec=cloudfs open-link %f
+MimeType=application/x-cloudfs-gdoc;application/x-cloudfs-gsheet;application/x-cloudfs-gslides;application/x-cloudfs-gdraw;
+NoDisplay=true

@@ -6,17 +6,21 @@ import (
 	"context"
 	"crypto/md5"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"path"
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/rclone/rclone/fs/hash"
 
 	"github.com/PaulTrampert/cloud-fs/internal/remote"
+	"github.com/PaulTrampert/cloud-fs/internal/service"
 	"github.com/PaulTrampert/cloud-fs/internal/store"
 )
 
@@ -27,6 +31,7 @@ const (
 	OpOpen   = "open"
 	OpRead   = "read"
 	OpPut    = "put"
+	OpPutIf  = "putif" // a conditional upload; the condition is checked after the hook
 	OpMkdir  = "mkdir"
 	OpMove   = "move" // p is "from -> to"
 	OpDelete = "delete"
@@ -53,15 +58,62 @@ type Fake struct {
 	// T is what Traits reports. The fake itself stays case-sensitive and
 	// keeps empty directories; tests set T to see how others react.
 	T remote.Traits
+	// Feed makes the fake have a change feed by item ID (remote.Feeder),
+	// and its listings carry item IDs. Set it before adding anything.
+	Feed bool
+	// Conditional makes the fake upload on condition (ConditionalRemote).
+	Conditional bool
+	// Full makes uploads fail with ErrFull, which QuotaFull recognises.
+	Full atomic.Bool
+	// ByID is content only reachable by item ID (OpenID): a duplicate
+	// name, which the fake's paths can't hold.
+	ByID map[string]string
 
 	calls    map[string]int
 	watchers []func(p string, dir bool)
+
+	// The change feed: every item's ID by path, and a log of changes.
+	ids    map[string]string
+	lastID int
+	log    []service.Change
+	epoch  int // bumped to expire every cursor taken so far
 }
 
 var (
 	_ remote.Remote   = (*Fake)(nil)
 	_ remote.Notifier = (*Fake)(nil)
+	_ remote.Feeder   = (*Fake)(nil)
+
+	_ remote.ConditionalRemote = (*Fake)(nil)
+	_ remote.QuotaReporter     = (*Fake)(nil)
+	_ remote.IDReader          = (*Fake)(nil)
 )
+
+// OpenID implements remote.IDReader, from ByID, then the files' IDs.
+func (f *Fake) OpenID(ctx context.Context, id string) (io.ReadCloser, error) {
+	if err := f.fault(ctx, OpOpen, "id:"+id); err != nil {
+		return nil, err
+	}
+	f.mu.Lock()
+	c, ok := f.ByID[id]
+	f.mu.Unlock()
+	if !ok {
+		p, found := f.PathOf(id)
+		if !found {
+			return nil, fmt.Errorf("%w: id %s", remote.ErrNotFound, id)
+		}
+		f.mu.Lock()
+		c = string(f.files[p])
+		f.mu.Unlock()
+	}
+	return io.NopCloser(strings.NewReader(c)), nil
+}
+
+// ErrFull is the fake's upload error while Full is set.
+var ErrFull = errors.New("fake: the account is full")
+
+// QuotaFull implements remote.QuotaReporter.
+func (f *Fake) QuotaFull(err error) bool { return errors.Is(err, ErrFull) }
 
 // New returns an empty fake remote.
 func New() *Fake {
@@ -71,17 +123,135 @@ func New() *Fake {
 		dirs:   map[string]bool{"": true},
 		mtime:  time.Unix(1700000000, 0),
 		calls:  map[string]int{},
+		ids:    map[string]string{"": "id-root"},
 	}
+}
+
+// idLocked returns the ID of the item at p, giving it one if it has none.
+func (f *Fake) idLocked(p string) string {
+	id, ok := f.ids[p]
+	if !ok {
+		f.lastID++
+		id = fmt.Sprintf("id-%d", f.lastID)
+		f.ids[p] = id
+	}
+	return id
+}
+
+// recordLocked logs a change to the item at p (in its new place).
+func (f *Fake) recordLocked(p string, dir bool) {
+	if !f.Feed {
+		return
+	}
+	f.log = append(f.log, service.Change{ID: f.idLocked(p), ParentID: f.idLocked(parent(p)), Name: path.Base(p), Dir: dir})
+}
+
+// goneLocked logs the deletion of the item at p and forgets the IDs of it
+// and everything below it. Like Drive, only the item itself is reported.
+func (f *Fake) goneLocked(p string, dir bool) {
+	if id, ok := f.ids[p]; ok && f.Feed {
+		f.log = append(f.log, service.Change{ID: id, Name: path.Base(p), Dir: dir, Deleted: true})
+	}
+	for q := range f.ids {
+		if q == p || strings.HasPrefix(q, p+"/") {
+			delete(f.ids, q)
+		}
+	}
+}
+
+// mkdirsLocked creates directory p and its parents, logging the new ones.
+func (f *Fake) mkdirsLocked(p string) {
+	if p == "" || p == "." || f.dirs[p] {
+		return
+	}
+	f.mkdirsLocked(parent(p))
+	f.dirs[p] = true
+	f.recordLocked(p, true)
+}
+
+// ID returns the ID of the item at p, if it exists and the fake has a feed.
+func (f *Fake) ID(p string) string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.ids[p]
+}
+
+// PathOf returns the path of the item with ID id.
+func (f *Fake) PathOf(id string) (string, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for p, i := range f.ids {
+		if i == id {
+			return p, true
+		}
+	}
+	return "", false
+}
+
+// ExpireCursors makes every cursor taken so far expire.
+func (f *Fake) ExpireCursors() {
+	f.mu.Lock()
+	f.epoch++
+	f.mu.Unlock()
+}
+
+// ChangeFeed implements remote.Feeder if f.Feed is set.
+func (f *Fake) ChangeFeed(ctx context.Context) (service.ChangeFeed, error) {
+	if !f.Feed {
+		return nil, nil
+	}
+	return fakeFeed{f}, nil
+}
+
+// fakeFeed is the fake's change feed. A cursor is "epoch.n": n-1 log
+// entries were already reported.
+type fakeFeed struct{ f *Fake }
+
+// OpFeed is the op name passed to the Fault hook for feed calls.
+const OpFeed = "feed"
+
+func (ff fakeFeed) RootID(ctx context.Context) (string, error) {
+	if err := ff.f.fault(ctx, OpFeed, "root"); err != nil {
+		return "", err
+	}
+	return "id-root", nil
+}
+
+func (ff fakeFeed) Cursor(ctx context.Context) (string, error) {
+	if err := ff.f.fault(ctx, OpFeed, "cursor"); err != nil {
+		return "", err
+	}
+	ff.f.mu.Lock()
+	defer ff.f.mu.Unlock()
+	return ff.f.cursorLocked(), nil
+}
+
+func (f *Fake) cursorLocked() string { return fmt.Sprintf("%d.%d", f.epoch, len(f.log)+1) }
+
+func (ff fakeFeed) Changes(ctx context.Context, cursor string) ([]service.Change, string, error) {
+	if err := ff.f.fault(ctx, OpFeed, "changes"); err != nil {
+		return nil, "", err
+	}
+	var epoch, n int
+	if _, err := fmt.Sscanf(cursor, "%d.%d", &epoch, &n); err != nil || n < 1 {
+		return nil, "", fmt.Errorf("fake: bad cursor %q", cursor)
+	}
+	ff.f.mu.Lock()
+	defer ff.f.mu.Unlock()
+	if epoch != ff.f.epoch || n > len(ff.f.log)+1 {
+		return nil, "", service.ErrExpired
+	}
+	out := append([]service.Change(nil), ff.f.log[n-1:]...)
+	return out, ff.f.cursorLocked(), nil
 }
 
 // AddFile creates a file and any missing parent directories.
 func (f *Fake) AddFile(p string, content string) {
 	f.mu.Lock()
+	f.mkdirsLocked(parent(p))
 	f.files[p] = []byte(content)
 	delete(f.mtimes, p)
-	for d := path.Dir(p); d != "."; d = path.Dir(d) {
-		f.dirs[d] = true
-	}
+	f.recordLocked(p, false)
 	f.mu.Unlock()
 	f.changed(p, false)
 }
@@ -143,7 +313,7 @@ func (f *Fake) Stat(ctx context.Context, p string) (store.Entry, error) {
 		return f.entryLocked(p), nil
 	}
 	if f.dirs[p] {
-		return store.Entry{Name: path.Base(p), Kind: store.KindDir, MTime: f.mtime}, nil
+		return store.Entry{Name: path.Base(p), Kind: store.KindDir, MTime: f.mtime, RemoteID: f.feedID(p)}, nil
 	}
 	return store.Entry{}, fmt.Errorf("%w: %s", remote.ErrNotFound, p)
 }
@@ -186,6 +356,9 @@ func (f *Fake) Remove(p string) {
 	_, isFile := f.files[p]
 	defer f.changed(p, !isFile)
 	defer f.mu.Unlock()
+	if _, ok := f.files[p]; ok || f.dirs[p] {
+		f.goneLocked(p, !isFile)
+	}
 	delete(f.files, p)
 	delete(f.dirs, p)
 	for q := range f.files {
@@ -203,9 +376,7 @@ func (f *Fake) Remove(p string) {
 // AddDir creates a directory and any missing parents.
 func (f *Fake) AddDir(p string) {
 	f.mu.Lock()
-	for d := p; d != "."; d = path.Dir(d) {
-		f.dirs[d] = true
-	}
+	f.mkdirsLocked(p)
 	f.mu.Unlock()
 	f.changed(p, true)
 }
@@ -263,7 +434,7 @@ func (f *Fake) List(ctx context.Context, dir string) ([]store.Entry, error) {
 	var out []store.Entry
 	for d := range f.dirs {
 		if d != "" && parent(d) == dir {
-			out = append(out, store.Entry{Name: path.Base(d), Kind: store.KindDir, MTime: f.mtime})
+			out = append(out, store.Entry{Name: path.Base(d), Kind: store.KindDir, MTime: f.mtime, RemoteID: f.feedID(d)})
 		}
 	}
 	for p := range f.files {
@@ -306,7 +477,15 @@ func (f *Fake) entryLocked(p string) store.Entry {
 	if !ok {
 		mt = f.mtime
 	}
-	return store.Entry{Name: path.Base(p), Kind: store.KindFile, Size: int64(len(c)), MTime: mt, Hash: MD5(string(c))}
+	return store.Entry{Name: path.Base(p), Kind: store.KindFile, Size: int64(len(c)), MTime: mt, Hash: MD5(string(c)), RemoteID: f.feedID(p)}
+}
+
+// feedID is the item ID listings show for p: none without a feed.
+func (f *Fake) feedID(p string) string {
+	if !f.Feed {
+		return ""
+	}
+	return f.idLocked(p)
 }
 
 // Put implements remote.Remote.
@@ -317,6 +496,9 @@ func (f *Fake) Put(ctx context.Context, p string, in io.Reader, size int64, mtim
 	b, err := io.ReadAll(in)
 	if err != nil {
 		return store.Entry{}, err
+	}
+	if f.Full.Load() {
+		return store.Entry{}, ErrFull
 	}
 	if int64(len(b)) != size {
 		return store.Entry{}, fmt.Errorf("fake: put %s: got %d bytes, want %d", p, len(b), size)
@@ -332,7 +514,29 @@ func (f *Fake) Put(ctx context.Context, p string, in io.Reader, size int64, mtim
 	}
 	f.files[p] = b
 	f.mtimes[p] = mtime
+	f.recordLocked(p, false)
 	return f.entryLocked(p), nil
+}
+
+// PutIf implements remote.ConditionalRemote, if Conditional is set. The
+// Fault hook runs before the condition is checked, so a test can change
+// the file there, as another client racing the upload would.
+func (f *Fake) PutIf(ctx context.Context, u service.Upload) (store.Entry, error) {
+	p, base := u.Path, u.Base
+	if !f.Conditional {
+		return store.Entry{}, service.ErrNotSupported
+	}
+	if err := f.fault(ctx, OpPutIf, p); err != nil {
+		return store.Entry{}, err
+	}
+	f.mu.Lock()
+	c, exists := f.files[p]
+	f.mu.Unlock()
+	switch {
+	case base == "" && exists, base != "" && (!exists || MD5(string(c)) != base):
+		return store.Entry{}, service.ErrChanged
+	}
+	return f.Put(ctx, p, u.Content, u.Size, u.MTime)
 }
 
 // Mkdir implements remote.Remote.
@@ -345,9 +549,7 @@ func (f *Fake) Mkdir(ctx context.Context, p string) error {
 	if _, ok := f.files[p]; ok {
 		return fmt.Errorf("fake: mkdir %s: is a file", p)
 	}
-	for d := p; d != "." && d != ""; d = path.Dir(d) {
-		f.dirs[d] = true
-	}
+	f.mkdirsLocked(p)
 	return nil
 }
 
@@ -371,9 +573,13 @@ func (f *Fake) Move(ctx context.Context, from, to string, dir bool) error {
 		if f.dirs[to] {
 			return fmt.Errorf("fake: move %s: %s is a directory", from, to)
 		}
+		if _, ok := f.files[to]; ok {
+			f.goneLocked(to, false) // replaced
+		}
 		f.files[to], f.mtimes[to] = c, f.entryLocked(from).MTime
 		delete(f.files, from)
 		delete(f.mtimes, from)
+		f.moveIDsLocked(from, to)
 		return nil
 	}
 	if !f.dirs[from] {
@@ -406,12 +612,18 @@ func (f *Fake) Move(ctx context.Context, from, to string, dir bool) error {
 			}
 		}
 	}
+	var moved []string
 	for d := range f.dirs {
-		if n, ok := rename(d); ok {
-			delete(f.dirs, d)
-			f.dirs[n] = true
+		if _, ok := rename(d); ok {
+			moved = append(moved, d)
 		}
 	}
+	for _, d := range moved {
+		n, _ := rename(d)
+		delete(f.dirs, d)
+		f.dirs[n] = true
+	}
+	f.moveIDsLocked(from, to)
 	return nil
 }
 
@@ -426,9 +638,31 @@ func (f *Fake) Delete(ctx context.Context, p string) error {
 	if _, ok := f.files[p]; !ok {
 		return fmt.Errorf("%w: %s", remote.ErrNotFound, p)
 	}
+	f.goneLocked(p, false)
 	delete(f.files, p)
 	delete(f.mtimes, p)
 	return nil
+}
+
+// moveIDsLocked moves the IDs of the item at from and everything below it
+// to to, and logs the move of the item itself (only).
+func (f *Fake) moveIDsLocked(from, to string) {
+	_, isFile := f.files[to]
+	if old, ok := f.ids[to]; ok && from != to && old != f.ids[from] {
+		delete(f.ids, to) // an empty directory replaced
+	}
+	ids := map[string]string{}
+	for q, id := range f.ids {
+		if q == from {
+			ids[to] = id
+			delete(f.ids, q)
+		} else if strings.HasPrefix(q, from+"/") {
+			ids[to+q[len(from):]] = id
+			delete(f.ids, q)
+		}
+	}
+	maps.Copy(f.ids, ids)
+	f.recordLocked(to, !isFile)
 }
 
 // Rmdir implements remote.Remote.
@@ -451,6 +685,7 @@ func (f *Fake) Rmdir(ctx context.Context, p string) error {
 			return fmt.Errorf("fake: rmdir %s: not empty", p)
 		}
 	}
+	f.goneLocked(p, true)
 	delete(f.dirs, p)
 	return nil
 }

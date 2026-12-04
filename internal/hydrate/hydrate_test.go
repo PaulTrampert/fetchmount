@@ -18,6 +18,7 @@ import (
 	"github.com/PaulTrampert/cloud-fs/internal/conn"
 	"github.com/PaulTrampert/cloud-fs/internal/node"
 	"github.com/PaulTrampert/cloud-fs/internal/pause"
+	"github.com/PaulTrampert/cloud-fs/internal/remote"
 	"github.com/PaulTrampert/cloud-fs/internal/remote/remotetest"
 	"github.com/PaulTrampert/cloud-fs/internal/store"
 )
@@ -697,5 +698,52 @@ func TestPauseStopsRefresh(t *testing.T) {
 	e.h.Wait()
 	if c, _ := e.content(id); c != "remote edit" {
 		t.Errorf("after resume %q", c)
+	}
+}
+
+// A file gone from the remote without the listings noticing yet: its
+// folder is listed again, so the stale entry goes.
+func TestGoneFileRelistsItsFolder(t *testing.T) {
+	e := setup(t, time.Minute)
+	var relisted []string
+	e.h.Relist = func(dir string) { relisted = append(relisted, dir) }
+	e.r.Remove("d/b.bin")
+	if err := e.h.Ensure(context.Background(), e.id(t, "d/b.bin")); !errors.Is(err, remote.ErrNotFound) {
+		t.Fatalf("Ensure: %v", err)
+	}
+	if len(relisted) != 1 || relisted[0] != "d" {
+		t.Errorf("relisted %q, want [d]", relisted)
+	}
+}
+
+// A duplicate name is read by its item ID, not by the path, which would
+// give the other file (PLAN.md §6).
+func TestDuplicateReadByID(t *testing.T) {
+	e := setup(t, time.Minute)
+	ctx := context.Background()
+	other := "the other a.txt"
+	e.r.ByID = map[string]string{"dup-id": other}
+	es, _ := e.r.List(ctx, "")
+	es = append(es, store.Entry{Name: "a.txt", LocalName: "a (2).txt", Kind: store.KindFile, RemoteID: "dup-id",
+		Size: int64(len(other)), MTime: e.r.MTime(), Hash: remotetest.MD5(other)})
+	if err := e.db.ApplyListing(ctx, store.RootID, es); err != nil {
+		t.Fatal(err)
+	}
+	n, err := e.db.Lookup(ctx, store.RootID, "a (2).txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := n.ID
+	if !n.Duplicate() || n.Mode != store.LinkMode {
+		t.Fatalf("node %+v: not a read-only duplicate", n)
+	}
+	if err := e.h.Ensure(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	if c, _ := e.content(id); c != other {
+		t.Errorf("content %q", c)
+	}
+	if e.r.Calls(remotetest.OpOpen, "a.txt") != 0 {
+		t.Error("read by path")
 	}
 }

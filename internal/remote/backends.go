@@ -5,6 +5,9 @@ package remote
 import (
 	_ "github.com/rclone/rclone/backend/all"
 	"github.com/rclone/rclone/lib/atexit"
+
+	// Every service extension (PLAN.md M7b).
+	_ "github.com/PaulTrampert/cloud-fs/internal/service/all"
 )
 
 // KeepSignals stops rclone from taking over SIGINT and SIGTERM. Several

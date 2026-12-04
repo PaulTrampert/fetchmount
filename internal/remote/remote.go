@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"path"
+	"sort"
 	"strings"
 	"time"
 
@@ -15,6 +16,7 @@ import (
 	"github.com/rclone/rclone/fs/hash"
 	"github.com/rclone/rclone/fs/object"
 
+	"github.com/PaulTrampert/cloud-fs/internal/service"
 	"github.com/PaulTrampert/cloud-fs/internal/store"
 )
 
@@ -67,6 +69,42 @@ type Traits struct {
 	// and other bucket-based remotes): a directory exists only while
 	// there are files below it.
 	NoEmptyDirs bool `json:"no_empty_dirs,omitempty"`
+	// Names is the service whose name rules apply (service.CheckName),
+	// and MaxPath the longest path below the profile's root it allows, in
+	// UTF-16 code units (0: no limit known). PLAN.md M7b.
+	Names   string `json:"names,omitempty"`
+	MaxPath int    `json:"max_path,omitempty"`
+}
+
+// CheckPath says whether the remote takes rel (a path below the profile's
+// root) by t's rules: an error wrapping service.ErrNameNotAllowed or
+// service.ErrPathTooLong if not.
+func (t Traits) CheckPath(rel string) error {
+	if t.Names != "" {
+		if err := service.CheckName(t.Names, path.Base(rel)); err != nil {
+			return err
+		}
+	}
+	if t.MaxPath > 0 {
+		if n := UTF16Len(rel); n > t.MaxPath {
+			return fmt.Errorf("%w: %d characters, over %d", service.ErrPathTooLong, n, t.MaxPath)
+		}
+	}
+	return nil
+}
+
+// UTF16Len is s's length in UTF-16 code units, as Windows-based services
+// count; an invalid UTF-8 byte counts as one.
+func UTF16Len(s string) int {
+	n := 0
+	for _, r := range s {
+		if r >= 0x10000 {
+			n += 2
+		} else {
+			n++
+		}
+	}
+	return n
 }
 
 // Notifier is implemented by remotes that can report changes as they
@@ -78,28 +116,119 @@ type Notifier interface {
 	ChangeNotify(ctx context.Context, notify func(p string, dir bool), interval time.Duration) (bool, error)
 }
 
+// Feeder is implemented by remotes that may have a change feed by item ID
+// (package service): the watcher prefers one to Notifier.
+type Feeder interface {
+	// ChangeFeed returns the remote's change feed, or nil if it has none.
+	ChangeFeed(ctx context.Context) (service.ChangeFeed, error)
+}
+
+// ConditionalRemote is implemented by remotes that may upload on
+// condition (service.ConditionalPutter): the outbox prefers it to Put.
+type ConditionalRemote interface {
+	// PutIf is Put, on u's condition (service.Upload), but with u.Hash
+	// and u.Base in FormatHash's form. It returns service.ErrChanged if
+	// the condition fails, and service.ErrNotSupported if it can't upload
+	// on condition (nothing was written).
+	PutIf(ctx context.Context, u service.Upload) (store.Entry, error)
+}
+
+// IDReader is implemented by remotes that can read a file by its item ID
+// (service.IDOpener): duplicates are read that way.
+type IDReader interface {
+	// OpenID opens file id; ErrNotSupported (service's) if it can't.
+	OpenID(ctx context.Context, id string) (io.ReadCloser, error)
+}
+
+// QuotaReporter is implemented by remotes that can tell a full account
+// apart (service.QuotaReporter).
+type QuotaReporter interface {
+	QuotaFull(err error) bool
+}
+
 // Rclone is a Remote backed by an rclone fs.Fs.
 type Rclone struct {
 	f        fs.Fs
 	hashType hash.Type
-	fastHash bool // hashes come with listings at no extra cost
+	fastHash bool            // hashes come with listings at no extra cost
+	svc      service.Service // the service's own extension, if any
 }
 
 var (
 	_ Remote   = (*Rclone)(nil)
 	_ Notifier = (*Rclone)(nil)
+	_ Feeder   = (*Rclone)(nil)
+
+	_ ConditionalRemote = (*Rclone)(nil)
+	_ QuotaReporter     = (*Rclone)(nil)
+	_ IDReader          = (*Rclone)(nil)
 )
 
-// New opens an rclone remote spec such as "onedrive:Documents".
+// OpenID implements IDReader.
+func (r *Rclone) OpenID(ctx context.Context, id string) (io.ReadCloser, error) {
+	o, ok := r.svc.(service.IDOpener)
+	if !ok {
+		return nil, service.ErrNotSupported
+	}
+	return o.OpenID(ctx, id)
+}
+
+// QuotaFull implements QuotaReporter.
+func (r *Rclone) QuotaFull(err error) bool {
+	q, ok := r.svc.(service.QuotaReporter)
+	return ok && err != nil && q.QuotaFull(err)
+}
+
+// New opens an rclone remote spec such as "onedrive:Documents", with the
+// extension of its service (package service), if there is one.
 func New(ctx context.Context, spec string) (*Rclone, error) {
-	f, err := fs.NewFs(ctx, spec)
+	return Open(ctx, spec, service.Env{})
+}
+
+// Open is New with the profile's settings and logger for the service
+// extension (env.Fs is filled in).
+func Open(ctx context.Context, spec string, env service.Env) (*Rclone, error) {
+	full, err := service.Configure(spec, env.Setting)
+	if err != nil {
+		return nil, fmt.Errorf("remote %q: %w", spec, err)
+	}
+	f, err := newFs(ctx, full)
 	if errors.Is(err, fs.ErrorIsFile) {
 		return nil, fmt.Errorf("remote %q is a file, not a directory", spec)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("remote %q: %w", spec, err)
 	}
-	return Wrap(f), nil
+	r := Wrap(f)
+	env.Fs = f
+	if r.svc, err = service.Open(ctx, env); err != nil {
+		return nil, fmt.Errorf("remote %q: %w", spec, err)
+	}
+	return r, nil
+}
+
+// newFs opens spec. rclone's OAuth backends keep the context they are
+// opened with and renew their token with it for as long as the Fs is
+// used, so the Fs gets one that is never cancelled: opened with ctx, a
+// renewal after ctx ended (an hour later) would fail with "context
+// canceled". Waiting for it still ends with ctx; an attempt given up
+// finishes in the background and is dropped.
+func newFs(ctx context.Context, spec string) (fs.Fs, error) {
+	type result struct {
+		f   fs.Fs
+		err error
+	}
+	ch := make(chan result, 1)
+	go func() {
+		f, err := fs.NewFs(context.WithoutCancel(ctx), spec)
+		ch <- result{f, err}
+	}()
+	select {
+	case r := <-ch:
+		return r.f, r.err
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
 }
 
 // Wrap adapts an already-open fs.Fs.
@@ -115,6 +244,17 @@ func Wrap(f fs.Fs) *Rclone {
 // Fs returns the underlying rclone filesystem.
 func (r *Rclone) Fs() fs.Fs { return r.f }
 
+// Service returns the service's extension, or nil.
+func (r *Rclone) Service() service.Service { return r.svc }
+
+// ChangeFeed implements Feeder.
+func (r *Rclone) ChangeFeed(context.Context) (service.ChangeFeed, error) {
+	if cf, ok := r.svc.(service.ChangeFeed); ok {
+		return cf, nil
+	}
+	return nil, nil
+}
+
 // HashType implements Remote.
 func (r *Rclone) HashType() hash.Type { return r.hashType }
 
@@ -124,7 +264,14 @@ func (r *Rclone) String() string { return fs.ConfigString(r.f) }
 // Traits implements Remote.
 func (r *Rclone) Traits() Traits {
 	feat := r.f.Features()
-	return Traits{CaseInsensitive: feat.CaseInsensitive, NoEmptyDirs: !feat.CanHaveEmptyDirectories}
+	t := Traits{CaseInsensitive: feat.CaseInsensitive, NoEmptyDirs: !feat.CanHaveEmptyDirectories}
+	if r.svc != nil && service.HasNameRules(r.svc.Name()) {
+		t.Names = r.svc.Name()
+	}
+	if pl, ok := r.svc.(service.PathLimiter); ok {
+		t.MaxPath = pl.MaxPath()
+	}
+	return t
 }
 
 // sameName reports whether a and b name the same file on the remote.
@@ -143,19 +290,84 @@ func (r *Rclone) List(ctx context.Context, dir string) ([]store.Entry, error) {
 	}
 	out := make([]store.Entry, 0, len(entries))
 	for _, e := range entries {
-		// Objects of unknown size (Google Docs, some HTTP listings) have
-		// no bytes cloud-fs can download and check; they are left out
-		// until the native-document work (PLAN.md §11.1).
-		if _, ok := e.(fs.Object); ok && e.Size() < 0 {
+		se := r.entry(ctx, e)
+		// Objects of unknown size (Google Docs not shown as links, some
+		// HTTP listings) have no bytes cloud-fs can download and check;
+		// they are left out.
+		if _, ok := e.(fs.Object); ok && e.Size() < 0 && se.Link == nil {
 			fs.Debugf(e, "cloudfs: skipped, size unknown")
 			continue
 		}
-		out = append(out, r.entry(ctx, e))
+		out = append(out, se)
 	}
-	return out, nil
+	return r.duplicates(dir, out), nil
+}
+
+// duplicates gives entries that share a name (Drive allows that) names
+// of their own, as PLAN.md §6 says: the first, by item ID, keeps it, and
+// the others become "name (2).ext", "name (3).ext", … A path reaches
+// only one of them, so the others are files read by ID and kept
+// read-only (store.Node.Duplicate). Folders can't be listed by ID, and
+// files can't be read by ID without the service's help: those are left
+// out, with a warning.
+func (r *Rclone) duplicates(dir string, es []store.Entry) []store.Entry {
+	byName := map[string][]int{}
+	taken := map[string]bool{}
+	for i, e := range es {
+		byName[e.Local()] = append(byName[e.Local()], i)
+		taken[e.Local()] = true
+	}
+	_, byID := r.svc.(service.IDOpener)
+	drop := map[int]bool{}
+	for name, idx := range byName {
+		if len(idx) < 2 {
+			continue
+		}
+		sort.Slice(idx, func(a, b int) bool { return es[idx[a]].RemoteID < es[idx[b]].RemoteID })
+		n := 2
+		for _, i := range idx[1:] {
+			e := &es[i]
+			if e.Kind != store.KindFile || e.Link != nil || !byID || e.RemoteID == "" {
+				fs.Logf(nil, "cloudfs: %q has more than one %q; only one is shown: rename the others on the remote", dir, name)
+				drop[i] = true
+				continue
+			}
+			for ; ; n++ {
+				if s := suffixed(name, n); !taken[s] {
+					e.LocalName = s
+					taken[s] = true
+					break
+				}
+			}
+		}
+	}
+	if len(drop) == 0 {
+		return es
+	}
+	out := es[:0]
+	for i, e := range es {
+		if !drop[i] {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+// suffixed is name with " (n)" before its extension.
+func suffixed(name string, n int) string {
+	ext := path.Ext(name)
+	if ext == name {
+		ext = "" // ".bashrc"
+	}
+	return fmt.Sprintf("%s (%d)%s", strings.TrimSuffix(name, ext), n, ext)
 }
 
 func (r *Rclone) entry(ctx context.Context, e fs.DirEntry) store.Entry {
+	if o, ok := e.(fs.Object); ok {
+		if le, ok := r.link(ctx, o); ok {
+			return le
+		}
+	}
 	se := store.Entry{
 		Name:  path.Base(e.Remote()),
 		Size:  e.Size(),
@@ -180,6 +392,41 @@ func (r *Rclone) entry(ctx context.Context, e fs.DirEntry) store.Entry {
 		se.Size = 0
 	}
 	return se
+}
+
+// link returns the entry of a link file, if the service shows o as one
+// (service.Linker). Its content comes with the entry, and its hash is the
+// content's, so its version changes only when the content does.
+func (r *Rclone) link(ctx context.Context, o fs.Object) (store.Entry, bool) {
+	lk, ok := r.svc.(service.Linker)
+	if !ok {
+		return store.Entry{}, false
+	}
+	l, ok := lk.Link(ctx, o)
+	if !ok {
+		return store.Entry{}, false
+	}
+	se := store.Entry{
+		Name:      path.Base(o.Remote()),
+		LocalName: l.Name,
+		Kind:      store.KindFile,
+		Size:      int64(len(l.Content)),
+		MTime:     o.ModTime(ctx),
+		Link:      l.Content,
+		LinkExt:   l.Ext,
+	}
+	if ider, ok := o.(fs.IDer); ok {
+		se.RemoteID = ider.ID()
+	}
+	if r.hashType != hash.None {
+		if mh, err := hash.NewMultiHasherTypes(hash.NewHashSet(r.hashType)); err == nil {
+			mh.Write(l.Content)
+			if sum, err := mh.SumString(r.hashType, false); err == nil {
+				se.Hash = FormatHash(r.hashType, sum)
+			}
+		}
+	}
+	return se, true
 }
 
 // Stat implements Remote.
@@ -255,6 +502,39 @@ func (r *Rclone) Put(ctx context.Context, p string, in io.Reader, size int64, mt
 		return store.Entry{}, err
 	}
 	return r.entry(ctx, o), nil
+}
+
+// PutIf implements ConditionalRemote.
+func (r *Rclone) PutIf(ctx context.Context, u service.Upload) (store.Entry, error) {
+	cp, ok := r.svc.(service.ConditionalPutter)
+	if !ok {
+		return store.Entry{}, service.ErrNotSupported
+	}
+	var err error
+	if u.Base, err = r.rawHash(u.Base); err != nil {
+		return store.Entry{}, err // a version it can't compare
+	}
+	if u.Hash, err = r.rawHash(u.Hash); err != nil {
+		u.Hash = "" // then it doesn't resume
+	}
+	o, err := cp.PutIf(ctx, u)
+	if err != nil {
+		return store.Entry{}, err
+	}
+	return r.entry(ctx, o), nil
+}
+
+// rawHash turns h, in FormatHash's form, into rclone's form; it fails
+// with service.ErrNotSupported if h is of another hash type.
+func (r *Rclone) rawHash(h string) (string, error) {
+	if h == "" {
+		return "", nil
+	}
+	t, sum, ok := strings.Cut(h, ":")
+	if !ok || t != r.hashType.String() || sum == "" {
+		return "", service.ErrNotSupported
+	}
+	return sum, nil
 }
 
 // Mkdir implements Remote.

@@ -222,9 +222,14 @@ func (r profileRow) condition() string {
 		return "needs sign-in"
 	case "offline":
 		return "offline"
+	case "throttled":
+		return "slowed down"
 	}
 	if paused, _ := r.Daemon["paused"].(bool); paused {
 		return "paused"
+	}
+	if full, _ := r.Daemon["quota_full"].(bool); full {
+		return "storage full"
 	}
 	return ""
 }

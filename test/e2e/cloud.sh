@@ -43,7 +43,8 @@ finish() { echo "-- $STEP: $fails failure(s)"; [ "$fails" -eq 0 ]; exit; }
 
 # The other client: rclone straight to the cloud.
 r_is() { [ "$(rclone cat "$REMOTE/$1" 2> /dev/null)" = "$2" ]; }   # r_is <path> <content>
-r_has() { rclone lsf "$REMOTE/$(dirname "$1")" 2> /dev/null | grep -qxF "$(basename "$1")"; }
+r_dir() { local d; d=$(dirname "$1"); if [ "$d" = . ]; then echo "$REMOTE"; else echo "$REMOTE/$d"; fi; }   # OneDrive can't list "dir/."
+r_has() { rclone lsf "$(r_dir "$1")" 2> /dev/null | grep -qxF "$(basename "$1")"; }
 r_gone() { ! r_has "$1"; }
 r_names() { rclone lsf "$REMOTE/$1" 2> /dev/null | sort | tr '\n' ' '; }
 # Through the mount.
@@ -79,6 +80,8 @@ new = sec.group(0).replace(line.group(0), "token = " + json.dumps(tok, separator
 open(path, "w").write(text.replace(sec.group(0), new))
 PY
 }
+backend() { rclone listremotes --long | awk -v n="$NAME:" '$1 == n {print $2}'; }
+has_feed() { journalctl --user -u "$UNIT" --since "$journal_since" --no-pager -o cat | grep "reading the remote's change feed" > /dev/null; }
 case_insensitive() { journalctl --user -u "$UNIT" --no-pager | grep -q 'remote traits.*case_insensitive=true'; }
 
 remove_profile() {
@@ -159,19 +162,125 @@ EOF
   took "file added on the cloud appears" 120 l_has remote-new.txt
   echo "changed in the cloud" | rclone rcat "$REMOTE/documents/readme.txt"
   took "downloaded file changed on the cloud is updated" 120 l_is documents/readme.txt "changed in the cloud"
-  rclone deletefile "$REMOTE/shared.txt"
-  if [ "$(rclone listremotes --long | awk -v r="$NAME:" '$1 == r {print $2}')" = onedrive ]; then
-    # Known limit until M7 (PLAN.md §14): OneDrive's change feed doesn't
-    # say where a deleted item was, so rclone drops the notification; the
-    # delete arrives with the next change in that folder, or the full
-    # listing.
-    if eventually 120 l_gone shared.txt; then pass "file deleted on the cloud goes"
-    else echo "KNOWN file deleted on the cloud: no notification from OneDrive (M7)"; fi
+  if has_feed; then
+    pass "reading the service's change feed"
   else
-    took "file deleted on the cloud goes" 120 l_gone shared.txt
+    echo "INFO  no change feed for this remote: path-based notifications or polling"
   fi
+  # A delete, a move and a rename made in the cloud (PLAN.md M7b: by item
+  # ID, within about a minute; the time each took is reported). With a
+  # change feed, moved files keep their downloads.
+  rclone deletefile "$REMOTE/shared.txt"
+  took "file deleted on the cloud goes" 120 l_gone shared.txt
+  check "remote-new.txt downloaded" l_is remote-new.txt "from the cloud"
   rclone moveto "$REMOTE/remote-new.txt" "$REMOTE/remote-moved.txt"
-  took "file moved on the cloud follows" 120 sh -c "test -e '$MNT/remote-moved.txt' && ! test -e '$MNT/remote-new.txt'"
+  took "file renamed on the cloud follows" 120 sh -c "test -e '$MNT/remote-moved.txt' && ! test -e '$MNT/remote-new.txt'"
+  rclone mkdir "$REMOTE/Archive"
+  rclone moveto "$REMOTE/remote-moved.txt" "$REMOTE/Archive/remote-moved.txt"
+  took "file moved on the cloud follows" 120 sh -c "test -e '$MNT/Archive/remote-moved.txt' && ! test -e '$MNT/remote-moved.txt'"
+  rclone moveto "$REMOTE/documents" "$REMOTE/Archive/docs"
+  took "folder moved and renamed on the cloud follows" 120 sh -c "test -e '$MNT/Archive/docs/readme.txt' && ! test -e '$MNT/documents'"
+  if has_feed; then
+    check "  ... the moved file is still downloaded" test "$(status_of Archive/remote-moved.txt)" = local
+    check "  ... and the file in the moved folder" test "$(status_of Archive/docs/readme.txt)" = local
+  fi
+  rclone purge "$REMOTE/Archive/docs"
+  took "folder deleted on the cloud goes" 120 l_gone Archive/docs
+
+  # Restart: with a feed, the daemon resumes from its stored position
+  # instead of listing everything; a change made while it was down arrives.
+  if has_feed; then
+    systemctl --user stop "$UNIT"
+    echo "while down" | rclone rcat "$REMOTE/while-down.txt"
+    rclone moveto "$REMOTE/Archive/remote-moved.txt" "$REMOTE/back.txt"
+    restarted=$(date '+%Y-%m-%d %H:%M:%S')
+    check "daemon restarts" systemctl --user start "$UNIT"
+    took "change made while stopped arrives" 120 sh -c "test -e '$MNT/while-down.txt' && test -e '$MNT/back.txt'"
+    check "  ... the file moved meanwhile is still downloaded" test "$(status_of back.txt)" = local
+    check "  ... without listing everything" sh -c "! journalctl --user -u '$UNIT' --since '$restarted' --no-pager -o cat | grep 'remote listed' > /dev/null"
+  fi
+
+  # --- Google Docs (Drive): link files (PLAN.md §11.1)
+  if [ "$(backend)" = drive ]; then
+    gd() { rclone --drive-show-all-gdocs "$@"; }   # lists Docs under their plain title
+    gx() { rclone --drive-export-formats docx "$@"; }   # finds them by export name (Plan.docx)
+    gdoc_has() { gd lsf "$REMOTE/$(dirname "$1")" 2> /dev/null | grep -qxF "$(basename "$1")"; }   # by title
+    gdoc_gone() { ! gdoc_has "$1"; }
+    link_names() { sed -n 's/^Name=//p' "$MNT/$1" 2> /dev/null; }
+    link_name_is() { [ "$(link_names "$1")" = "$2" ]; }
+    doc_renamed() { gdoc_has "Annual Plan" && gdoc_gone "Quarterly Plan"; }
+    echo "the plan" > "$WORK/plan.txt"
+    check "a Google Doc made on Drive" rclone copyto --drive-import-formats txt --drive-export-formats txt \
+      "$WORK/plan.txt" "$REMOTE/Quarterly Plan.txt"
+    check "  ... (it is a Doc there)" gdoc_has "Quarterly Plan"
+    took "Google Doc appears as a link file" 120 l_has "Quarterly Plan.gdoc"
+    check "  ... it is a cloud-fs link" test "$(head -1 "$MNT/Quarterly Plan.gdoc")" = "[CloudFS Link]"
+    check "  ... that opens the document" sh -c "cloudfs open-link --print '$MNT/Quarterly Plan.gdoc' | grep -q '^https://docs.google.com/document/d/.*/edit$'"
+    check "  ... it is available offline" test "$(status_of 'Quarterly Plan.gdoc')" = local
+    check "  ... and read-only" sh -c "! (echo x >> '$MNT/Quarterly Plan.gdoc') 2> /dev/null"
+    check "  ... and isn't sniffed as a .desktop file" sh -c "file -b --mime-type '$MNT/Quarterly Plan.gdoc' | grep -qx text/plain"
+    # The MIME types the package installs (desktop/links), for this user.
+    if [ -f /opt/cloudfs/links/cloudfs-links.xml ]; then
+      mkdir -p ~/.local/share/mime/packages
+      cp /opt/cloudfs/links/cloudfs-links.xml ~/.local/share/mime/packages/
+      update-mime-database ~/.local/share/mime
+      check "  ... its type is a Google Doc link" sh -c "gio info -a standard::content-type '$MNT/Quarterly Plan.gdoc' | grep -q 'application/x-cloudfs-gdoc'"
+      cp "$MNT/Quarterly Plan.gdoc" "$WORK/plan-copy"
+      check "  ... a copy without the extension is plain text" sh -c "gio info -a standard::content-type '$WORK/plan-copy' | grep -q 'text/plain'"
+    fi
+    check "renaming it without its extension is refused" sh -c "! mv '$MNT/Quarterly Plan.gdoc' '$MNT/Quarterly Plan.txt' 2> /dev/null"
+    check "renaming the link" mv "$MNT/Quarterly Plan.gdoc" "$MNT/Annual Plan.gdoc"
+    took "  ... renames the Doc on Drive" 60 doc_renamed
+    took "  ... and the link's content follows" 120 link_name_is "Annual Plan.gdoc" "Annual Plan"
+    gx moveto "$REMOTE/Annual Plan.docx" "$REMOTE/Photos/Plan B.docx"
+    took "a Doc moved and renamed on Drive follows" 120 sh -c "test -e '$MNT/Photos/Plan B.gdoc' && ! test -e '$MNT/Annual Plan.gdoc'"
+    check "  ... with its new name inside" test "$(link_names 'Photos/Plan B.gdoc')" = "Plan B"
+    check "deleting the link" rm "$MNT/Photos/Plan B.gdoc"
+    took "  ... moves the Doc to Drive's trash" 60 gdoc_gone "Photos/Plan B"
+  fi
+
+  # --- OneDrive: a large upload cut off by the network carries on where it
+  # stopped (an upload session kept by the daemon), and arrives whole. The
+  # file appears on OneDrive only when its last byte is in.
+  if [ "$(backend)" = onedrive ]; then
+    since=$(date '+%Y-%m-%d %H:%M:%S')
+    head -c 128M /dev/urandom > "$WORK/large.bin"
+    cp "$WORK/large.bin" "$MNT/large.bin"
+    # OneDrive shows an empty placeholder once the upload session starts;
+    # 15 s later a few 10 MiB fragments are in, and HTTPS is cut (ssh
+    # stays up).
+    eventually 120 r_has large.bin || echo "SKIP  ... the upload didn't start in 2 minutes"
+    sleep 15
+    sudo iptables -I OUTPUT -p tcp --dport 443 -j REJECT --reject-with tcp-reset
+    sleep 20
+    sudo iptables -D OUTPUT -p tcp --dport 443 -j REJECT --reject-with tcp-reset
+    # Whole, not OneDrive's empty placeholder for an upload in progress.
+    r_size() { rclone lsjson --stat "$REMOTE/$1" 2> /dev/null | grep -Eq "\"Size\": *$2,"; }
+    took "large.bin (128 MiB, cut off for 20 s) reaches the cloud" 600 r_size large.bin 134217728
+    if journalctl --user -u "$UNIT" --since "$since" --no-pager -o cat | grep -q 'resuming an upload.*large.bin'; then
+      pass "  ... the upload resumed"
+    else
+      echo "SKIP  ... no resume seen (done before the cut?)"
+    fi
+    check "  ... and is whole" sh -c "rclone cat '$REMOTE/large.bin' | cmp -s - '$WORK/large.bin'"
+    check "  ... without a conflict" no_conflict_copy .
+    rm -f "$MNT/large.bin" "$WORK/large.bin"
+
+    # Names OneDrive won't take are refused at once, not failed on upload.
+    check "a file named CON.txt is refused" sh -c "! touch '$MNT/CON.txt' 2> /dev/null"
+    check "a folder named aux is refused" sh -c "! mkdir '$MNT/aux' 2> /dev/null"
+    check "a name with _vti_ is refused" sh -c "! touch '$MNT/a_vti_b' 2> /dev/null"
+    # The longest path OneDrive takes (364 below the drive's root) works;
+    # one more character is refused.
+    root=${REMOTE#*:}; seg=$(printf '%0100d' 0 | tr 0 s)
+    long="$seg/$seg/$seg/$(printf "%0$((364 - ${#root} - 1 - 303))d" 0 | tr 0 n)"
+    mkdir -p "$MNT/$seg/$seg/$seg"
+    check "a path of 364 characters below the drive's root is fine" sh -c "echo x > '$MNT/$long'"
+    took "  ... and reaches OneDrive" 120 r_is "$long" x
+    too_long() { (echo x > "$MNT/$1") 2>&1 | grep -q 'too long' && ! test -e "$MNT/$1"; }
+    check "  ... one more character is refused as too long" too_long "${long}n"
+    rm -rf "$MNT/$seg"
+  fi
 
   # --- conflict: both sides change the same file while syncing is paused
   echo base > "$MNT/both.txt"

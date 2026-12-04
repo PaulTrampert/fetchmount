@@ -25,6 +25,9 @@ class StateTest(unittest.TestCase):
             (prof(paused=True, connectivity="offline"), "Paused"),
             (prof(connectivity="auth", pending=1), "Needs sign-in, 1 change waiting"),
             (prof(connectivity="auth", paused=True), "Needs sign-in"),
+            (prof(connectivity="throttled", syncing=1, pending=3), "Syncing slowed down, 3 changes waiting"),
+            (prof(connectivity="throttled"), "Up to date"),
+            (prof(quota_full=True, pending=2, errors=1), "Storage full, 2 changes waiting · 1 error"),
         ]
         for p, want in cases:
             self.assertEqual(state.profile_status(p), want)

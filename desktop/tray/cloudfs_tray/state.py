@@ -49,6 +49,7 @@ class Profile:
     conflicts: int = 0
     errors: int = 0
     paused: bool = False
+    quota_full: bool = False  # uploads wait: the remote's account is full
     local_size: int = 0  # bytes of downloaded content
     pinned_size: int = 0  # of which always kept on this device
     max_size: int = 0  # cache.max_size, 0 if none
@@ -65,6 +66,7 @@ class Profile:
         self.conflicts = int(info.get("conflicts", 0))
         self.errors = int(info.get("errors", 0))
         self.paused = bool(info.get("paused", False))
+        self.quota_full = bool(info.get("quota_full", False))
         self.local_size = int(info.get("local_size", 0))
         self.pinned_size = int(info.get("pinned_size", 0))
         self.max_size = int(info.get("max_size", 0))
@@ -74,6 +76,12 @@ class Profile:
     def offline(self) -> bool:
         """Nothing syncs: the remote can't be reached, or refused the sign-in."""
         return self.connectivity in ("offline", "auth")
+
+    @property
+    def throttled(self) -> bool:
+        """The remote asked to slow down (HTTP 429/503): syncing carries on,
+        at the pace it allows."""
+        return self.connectivity == "throttled"
 
     @property
     def needs_signin(self) -> bool:
@@ -98,6 +106,14 @@ def profile_status(p: Profile) -> str:
             main += f", {plural(p.pending, 'change')} waiting"
     elif p.offline:
         main = "Offline"
+        if p.pending:
+            main += f", {plural(p.pending, 'change')} waiting"
+    elif p.quota_full:
+        main = "Storage full"
+        if p.pending:
+            main += f", {plural(p.pending, 'change')} waiting"
+    elif p.throttled and (p.syncing or p.pending):
+        main = "Syncing slowed down"
         if p.pending:
             main += f", {plural(p.pending, 'change')} waiting"
     elif p.syncing:
@@ -249,7 +265,7 @@ def home_path(p: str) -> str:
 
 @dataclass
 class Problem:
-    kind: str  # signin | failed | stopped | offline | conflicts | errors
+    kind: str  # signin | failed | stopped | offline | throttled | full | conflicts | errors | space
     severity: str  # error | warning | info
     text: str
     actions: list[str] = field(default_factory=list)  # see window.ACTIONS
@@ -340,7 +356,15 @@ class Folder:
             out.append(Problem("offline", "warning",
                                "Can't reach the remote right now. Downloaded files still open, and changes "
                                "upload once it's back.", []))
+        elif connectivity == "throttled" and not (live and live.paused):
+            out.append(Problem("throttled", "info",
+                               f"{label or 'The remote'} asked to slow down for a while. Syncing carries on "
+                               "at the pace it allows.", []))
         if live is not None:
+            if live.quota_full:
+                out.append(Problem("full", "error",
+                                   f"{self.account(label) or label or 'The remote'} is full. Uploads wait until "
+                                   "there's space; Sync Now tries again.", ["sync"]))
             if live.conflicts:
                 out.append(Problem("conflicts", "warning",
                                    f"{plural(live.conflicts, 'file')} changed both here and on the remote: "

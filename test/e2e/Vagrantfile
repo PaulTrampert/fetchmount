@@ -37,6 +37,8 @@ Vagrant.configure("2") do |config|
     m.vm.synced_folder ".", "/e2e", type: "rsync", rsync__exclude: [".vagrant/", "artifacts/"]
     m.vm.synced_folder "../../bin", "/opt/cloudfs/bin", type: "rsync"
     m.vm.synced_folder "../../packaging", "/opt/cloudfs/packaging", type: "rsync"
+    # Link file MIME types, for cloud.sh's Google Docs phase.
+    m.vm.synced_folder "../../desktop/links", "/opt/cloudfs/links", type: "rsync"
     m.vm.provider "virtualbox" do |vb|
       vb.name = "cloudfs-e2e-client"
       vb.memory = 2048

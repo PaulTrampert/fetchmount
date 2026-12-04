@@ -197,6 +197,13 @@ func (d *DB) RetryOp(ctx context.Context, id int64, attempts int, notBefore time
 	return err
 }
 
+// RetryAllNow makes every waiting op due now (Sync Now), keeping its
+// attempts.
+func (d *DB) RetryAllNow(ctx context.Context) error {
+	_, err := d.db.ExecContext(ctx, `UPDATE outbox SET not_before = ? WHERE running = 0`, timeToDB(time.Time{}))
+	return err
+}
+
 // ResetRunning marks every op as not running (at start-up: whatever was
 // running when the daemon stopped runs again).
 func (d *DB) ResetRunning(ctx context.Context) error {

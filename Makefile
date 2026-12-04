@@ -78,7 +78,12 @@ install:
 		sed 's|/usr/share/cloudfs/fm|$(PREFIX)/share/cloudfs/fm|' desktop/gtkfm/$$fm/cloudfs.py \
 			> $(DESTDIR)$(PREFIX)/share/$$fm-python/extensions/cloudfs.py; \
 	done
+	install -Dm644 desktop/links/cloudfs-links.xml $(DESTDIR)$(PREFIX)/share/mime/packages/cloudfs-links.xml
+	sed 's|^Exec=cloudfs |Exec=$(PREFIX)/bin/cloudfs |' desktop/links/cloudfs-open-link.desktop \
+		> $(DESTDIR)$(PREFIX)/share/applications/cloudfs-open-link.desktop
 	if [ -z "$(DESTDIR)" ]; then gtk-update-icon-cache -q -t $(PREFIX)/share/icons/hicolor 2>/dev/null || true; fi
+	if [ -z "$(DESTDIR)" ]; then update-mime-database $(PREFIX)/share/mime 2>/dev/null || true; fi
+	if [ -z "$(DESTDIR)" ]; then update-desktop-database -q $(PREFIX)/share/applications 2>/dev/null || true; fi
 
 # The Dolphin plugins (KF6; needs extra-cmake-modules and the KIO headers).
 install-dolphin:

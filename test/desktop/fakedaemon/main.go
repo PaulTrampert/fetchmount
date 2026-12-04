@@ -6,10 +6,11 @@
 // It reads commands on stdin, one per line, and prints "ok" after each:
 //
 //	conflict <kind> <path> [copy]   add a conflict (signals ConflictDetected)
-//	connectivity <state>            online | offline | degraded
+//	connectivity <state>            online | offline | degraded | throttled
 //	syncing <n>                     n transfers in progress
 //	pending <n>                     n queued changes
 //	errors <n>                      n files in error
+//	full <0|1>                      whether the account is full (quota_full)
 //	event <kind> <path> [error…]    add an activity event
 //	status <path> <status>          a file's status (signals StatusChanged)
 //	pinned <path> <0|1>             whether a path is pinned (GetStatus flags)
@@ -180,6 +181,12 @@ func (f *fake) command(line string) error {
 		}
 		key := map[string]string{"syncing": "syncing", "pending": "pending_ops", "errors": "errors"}[w[0]]
 		f.info[key] = n
+		f.svc.ActivityChanged()
+	case "full":
+		if len(w) < 2 {
+			return fmt.Errorf("full <0|1>")
+		}
+		f.info["quota_full"] = w[1] == "1"
 		f.svc.ActivityChanged()
 	case "event":
 		if len(w) < 3 {

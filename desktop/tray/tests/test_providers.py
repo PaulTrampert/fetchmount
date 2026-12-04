@@ -58,6 +58,17 @@ class FolderTest(unittest.TestCase):
         # Running, but the tray hasn't read the daemon yet: the CLI's view.
         f = Folder(dict(ROW, state="running", daemon={"connectivity": "offline"}))
         self.assertEqual(self.kinds(f), ["offline"])
+        # Throttled: said, as information; nothing to do about it.
+        live = Profile(bus_name="x", name="work", connectivity="throttled", pending=2)
+        f = Folder(dict(ROW, state="running"), live)
+        self.assertEqual(self.kinds(f), ["throttled"])
+        self.assertEqual(f.problems()[0].severity, "info")
+        self.assertEqual(f.status(), "Syncing slowed down, 2 changes waiting")
+        # Full: an error, with Sync Now to try again once there's space.
+        live = Profile(bus_name="x", name="work", quota_full=True, pending=1)
+        f = Folder(dict(ROW, state="running"), live)
+        self.assertEqual(self.kinds(f), ["full"])
+        self.assertEqual(f.problems()[0].actions, ["sync"])
         # Paused and offline: being paused explains it.
         live = Profile(bus_name="x", name="work", connectivity="offline", paused=True)
         self.assertEqual(self.kinds(Folder(dict(ROW, state="running"), live)), [])

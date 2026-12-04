@@ -8,6 +8,7 @@ import (
 
 	"github.com/rclone/rclone/fs/hash"
 
+	"github.com/PaulTrampert/cloud-fs/internal/service"
 	"github.com/PaulTrampert/cloud-fs/internal/store"
 )
 
@@ -27,6 +28,9 @@ type Lazy struct {
 	// successful connection (to store them for the next start). It is
 	// called without the lock held, and must not block for long.
 	OnConnect func(Traits)
+	// Env is passed to the service extension (package service) when the
+	// default Connect opens the remote.
+	Env service.Env
 
 	mu         sync.Mutex
 	r          Remote
@@ -42,6 +46,7 @@ var ConnectTimeout = time.Minute
 var (
 	_ Remote   = (*Lazy)(nil)
 	_ Notifier = (*Lazy)(nil)
+	_ Feeder   = (*Lazy)(nil)
 )
 
 // NewLazy returns a lazily connecting rclone remote.
@@ -83,7 +88,7 @@ func (l *Lazy) get(ctx context.Context) (Remote, error) {
 func (l *Lazy) connect(gen int) {
 	connect := l.Connect
 	if connect == nil {
-		connect = func(ctx context.Context, spec string) (Remote, error) { return New(ctx, spec) }
+		connect = func(ctx context.Context, spec string) (Remote, error) { return Open(ctx, spec, l.Env) }
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), ConnectTimeout)
 	defer cancel()
@@ -216,6 +221,21 @@ func (l *Lazy) ChangeNotify(ctx context.Context, notify func(p string, dir bool)
 	return n.ChangeNotify(ctx, notify, interval)
 }
 
+// ChangeFeed implements Feeder, connecting first. Like ChangeNotify, the
+// feed keeps using the connection made now: it is HTTP, and reads it
+// through a client of its own.
+func (l *Lazy) ChangeFeed(ctx context.Context) (service.ChangeFeed, error) {
+	r, err := l.get(ctx)
+	if err != nil {
+		return nil, err
+	}
+	f, ok := r.(Feeder)
+	if !ok {
+		return nil, nil
+	}
+	return f.ChangeFeed(ctx)
+}
+
 // Open implements Remote.
 func (l *Lazy) Open(ctx context.Context, p string) (io.ReadCloser, store.Entry, error) {
 	r, err := l.get(ctx)
@@ -232,6 +252,41 @@ func (l *Lazy) Put(ctx context.Context, p string, in io.Reader, size int64, mtim
 		return store.Entry{}, err
 	}
 	return r.Put(ctx, p, in, size, mtime)
+}
+
+// OpenID implements IDReader.
+func (l *Lazy) OpenID(ctx context.Context, id string) (io.ReadCloser, error) {
+	r, err := l.get(ctx)
+	if err != nil {
+		return nil, err
+	}
+	ir, ok := r.(IDReader)
+	if !ok {
+		return nil, service.ErrNotSupported
+	}
+	return ir.OpenID(ctx, id)
+}
+
+// QuotaFull implements QuotaReporter; false until the remote is open.
+func (l *Lazy) QuotaFull(err error) bool {
+	l.mu.Lock()
+	r := l.r
+	l.mu.Unlock()
+	q, ok := r.(QuotaReporter)
+	return ok && q.QuotaFull(err)
+}
+
+// PutIf implements ConditionalRemote.
+func (l *Lazy) PutIf(ctx context.Context, u service.Upload) (store.Entry, error) {
+	r, err := l.get(ctx)
+	if err != nil {
+		return store.Entry{}, err
+	}
+	cr, ok := r.(ConditionalRemote)
+	if !ok {
+		return store.Entry{}, service.ErrNotSupported
+	}
+	return cr.PutIf(ctx, u)
 }
 
 // Mkdir implements Remote.

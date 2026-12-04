@@ -406,19 +406,12 @@ func TestDriveDefaults(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := withDefaults(ri, map[string]string{"client_id": "id"})
-	if s["skip_gdocs"] != "true" || s[sharedClientIDKey] != "false" || s["client_id"] != "id" {
+	if _, ok := s["skip_gdocs"]; ok || s[sharedClientIDKey] != "false" || s["client_id"] != "id" {
 		t.Errorf("drive defaults: %v", s)
-	}
-	if s := withDefaults(ri, map[string]string{"skip_gdocs": "false"}); s["skip_gdocs"] != "false" {
-		t.Error("explicit skip_gdocs overridden")
 	}
 	o := explain(ri, ri.Options.Get("client_id"))
 	if !o.Required || !strings.Contains(o.Help, "docs/remotes.md") {
 		t.Errorf("client_id question: required=%v help=%q", o.Required, o.Help)
-	}
-	local, _ := fs.Find("local")
-	if s := withDefaults(local, nil); s["skip_gdocs"] != "" {
-		t.Error("skip_gdocs added to a non-drive remote")
 	}
 }
 

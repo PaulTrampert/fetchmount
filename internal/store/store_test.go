@@ -172,3 +172,28 @@ func TestLookupPath(t *testing.T) {
 		t.Errorf("missing: %v", err)
 	}
 }
+
+func TestByRemoteID(t *testing.T) {
+	ctx := context.Background()
+	d := openTest(t)
+	if err := d.ApplyListing(ctx, RootID, []Entry{
+		{Name: "a", Kind: KindFile, RemoteID: "X"},
+		{Name: "b", Kind: KindDir, RemoteID: "Y"},
+		{Name: "c", Kind: KindFile},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := d.ByRemoteID(ctx, "X")
+	if err != nil || len(got) != 1 || got[0].Name != "a" {
+		t.Fatalf("ByRemoteID(X) = %v, %v", got, err)
+	}
+	if got, err := d.ByRemoteID(ctx, ""); err != nil || len(got) != 0 {
+		t.Fatalf("ByRemoteID(\"\") = %v, %v", got, err)
+	}
+	if err := d.SetRemoteID(ctx, RootID, "R"); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := d.ByRemoteID(ctx, "R"); err != nil || len(got) != 1 || got[0].ID != RootID {
+		t.Fatalf("ByRemoteID(R) = %v, %v", got, err)
+	}
+}

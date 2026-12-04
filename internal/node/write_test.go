@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/PaulTrampert/cloud-fs/internal/remote"
+	"github.com/PaulTrampert/cloud-fs/internal/service"
 	"github.com/PaulTrampert/cloud-fs/internal/store"
 )
 
@@ -513,4 +514,78 @@ func TestCaseInsensitiveRemote(t *testing.T) {
 
 	e.m.Traits = nil // case-sensitive: both names are fine
 	e.create(t, store.RootID, "a.txt", "lower")
+}
+
+func init() {
+	service.Register(service.Registration{Name: "nametest", CheckName: func(name string) error {
+		if strings.EqualFold(name, "CON") {
+			return service.ErrNameNotAllowed
+		}
+		return nil
+	}})
+}
+
+// Names and paths the remote won't take are refused when made, not
+// failed on every upload (PLAN.md M7b).
+func TestRemoteRefusesName(t *testing.T) {
+	e := wsetup(t)
+	ctx := context.Background()
+	e.m.Traits = func() remote.Traits { return remote.Traits{Names: "nametest", MaxPath: 12} }
+	d := e.id(t, "d")
+	if _, _, err := e.m.Create(ctx, store.RootID, "con", 0o644, 0); !errors.Is(err, syscall.EINVAL) {
+		t.Errorf("create con: %v", err)
+	}
+	if _, err := e.m.Mkdir(ctx, d, "CON", 0o755); !errors.Is(err, syscall.EINVAL) {
+		t.Errorf("mkdir d/CON: %v", err)
+	}
+	if err := e.m.Rename(ctx, store.RootID, "a.txt", store.RootID, "CON", false); !errors.Is(err, syscall.EINVAL) {
+		t.Errorf("rename a.txt to CON: %v", err)
+	}
+	if _, _, err := e.m.Create(ctx, d, "12345678901", 0o644, 0); !errors.Is(err, syscall.ENAMETOOLONG) {
+		t.Errorf("create d/12345678901 (13 long): %v", err)
+	}
+	// A folder whose new name makes a path inside it too long.
+	if err := e.m.Rename(ctx, store.RootID, "d", store.RootID, "ddddddd", false); !errors.Is(err, syscall.ENAMETOOLONG) {
+		t.Errorf("rename d to ddddddd (ddddddd/b.txt is 13 long): %v", err)
+	}
+	if got := e.ops(t); got != "" {
+		t.Errorf("refused changes queued ops: %s", got)
+	}
+	// Up to the limit is fine, and so are local-only names.
+	e.create(t, d, "1234567890", "x")
+	e.create(t, store.RootID, "CON~", "backup")
+	if err := e.m.Rename(ctx, store.RootID, "d", store.RootID, "e", false); err != nil {
+		t.Errorf("rename d to e (e/1234567890 is 12 long): %v", err)
+	}
+}
+
+// A duplicate name (PLAN.md §6) can't be changed here: by path, it would
+// change the other file.
+func TestDuplicateIsReadOnly(t *testing.T) {
+	e := wsetup(t)
+	ctx := context.Background()
+	a, _ := e.db.Lookup(ctx, store.RootID, "a.txt")
+	if err := e.db.ApplyListing(ctx, store.RootID, []store.Entry{
+		{Name: "a.txt", Kind: store.KindFile, Size: 5, MTime: a.MTime},
+		{Name: "d", Kind: store.KindDir, MTime: a.MTime},
+		{Name: "a.txt", LocalName: "a (2).txt", Kind: store.KindFile, RemoteID: "dup", Size: 3},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	id := e.id(t, "a (2).txt")
+	if err := e.m.Truncate(ctx, id, 0); !errors.Is(err, syscall.EACCES) {
+		t.Errorf("truncate: %v", err)
+	}
+	if err := e.m.Unlink(ctx, store.RootID, "a (2).txt"); !errors.Is(err, syscall.EPERM) {
+		t.Errorf("unlink: %v", err)
+	}
+	if err := e.m.Rename(ctx, store.RootID, "a (2).txt", store.RootID, "c.txt", false); !errors.Is(err, syscall.EPERM) {
+		t.Errorf("rename: %v", err)
+	}
+	if err := e.m.Rename(ctx, store.RootID, "a.txt", store.RootID, "a (2).txt", false); !errors.Is(err, syscall.EPERM) {
+		t.Errorf("rename over it: %v", err)
+	}
+	if got := e.ops(t); got != "" {
+		t.Errorf("queued: %s", got)
+	}
 }

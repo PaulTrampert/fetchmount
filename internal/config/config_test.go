@@ -1,11 +1,15 @@
 package config
 
 import (
+	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/PaulTrampert/cloud-fs/internal/service"
 )
 
 func TestParseDefaultsAndExpansion(t *testing.T) {
@@ -299,5 +303,43 @@ func TestParseSize(t *testing.T) {
 	}
 	if s := Size(3 << 29).String(); s != "1.5G" {
 		t.Errorf("String = %s", s)
+	}
+}
+
+func init() {
+	service.Register(service.Registration{
+		Name: "configtest", Keys: []string{"test_mode"}, Backend: "none",
+		Open: func(context.Context, service.Env) (service.Service, error) { return nil, nil },
+		Options: func(set func(string) (string, bool)) (map[string]string, error) {
+			if v, _ := set("test_mode"); v == "bad" {
+				return nil, errors.New("test_mode: bad")
+			}
+			return nil, nil
+		},
+	})
+}
+
+func TestServiceSettings(t *testing.T) {
+	c, err := Parse([]byte(`
+[profiles.a]
+local = "/tmp/a"
+remote = "r:a"
+test_mode = "on"
+other_key = 1
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := c.Profiles["a"]
+	if v, ok := p.Setting("test_mode"); !ok || v != "on" {
+		t.Errorf("test_mode = %q, %v", v, ok)
+	}
+	if len(c.Unknown) != 1 || c.Unknown[0] != "profiles.a.other_key" {
+		t.Errorf("unknown keys: %v", c.Unknown)
+	}
+	for _, bad := range []string{`test_mode = "bad"`, `test_mode = 3`} {
+		if _, err := Parse([]byte("[profiles.a]\nlocal = \"/tmp/a\"\nremote = \"r:a\"\n" + bad + "\n")); err == nil {
+			t.Errorf("%s accepted", bad)
+		}
 	}
 }
