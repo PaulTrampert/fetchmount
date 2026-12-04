@@ -18,15 +18,29 @@ Each synced folder is a **profile**: a folder on a **remote** (a service and an 
 
 ## Install
 
-There are no packages yet. To build and install from source you need:
+### From source
 
-- **To build:** Go (the version in `go.mod`) and `make`. For the Dolphin plugins, also CMake, a C++ compiler, extra-cmake-modules and the KF6 KIO, CoreAddons and I18n development files, plus Qt 6.
-- **To run:** a systemd user session and FUSE 3 (`fusermount3`).
-- **For the tray app and the app window:** Python 3 with PySide6 and dbus-python.
-- **For status emblems and the context menu in a file manager:**
-  - **Plasma:** the Dolphin plugins, installed with `install-dolphin` below.
-  - **GNOME:** nautilus-python. The tray icon also needs the AppIndicator extension (`gnome-shell-extension-appindicator` on Fedora), which GNOME doesn't enable by default.
-  - **Cinnamon and MATE:** nemo-python or python-caja.
+| Dependency | Version | Needed for |
+|---|---|---|
+| Go | 1.27.4 or newer (`go.mod`) | `build` |
+| make | any | `build` |
+| systemd, with a user session | any | `install-cli` |
+| FUSE 3 (`fusermount3`) | 3 | `install-cli` |
+| Python | 3 | `install-tray`, `install-nautilus`, `install-nemo`, `install-caja` |
+| PySide6 | 6 | `install-tray` |
+| dbus-python | any | `install-tray` |
+| AppIndicator extension (GNOME only) | any | `install-tray` on GNOME, which shows no tray icons without it and doesn't enable it by default |
+| PyGObject | any | `install-nautilus`, `install-nemo`, `install-caja` |
+| nautilus-python | 4 (Nautilus 43 or newer) | `install-nautilus` |
+| nemo-python | any | `install-nemo` |
+| python-caja | any | `install-caja` |
+| CMake | 3.20 or newer | `install-dolphin` |
+| C++ compiler | any | `install-dolphin` |
+| extra-cmake-modules | 6 | `install-dolphin` |
+| Qt 6: Core, DBus, Widgets | 6 | `install-dolphin` |
+| KF6: KIO, CoreAddons, I18n | 6 | `install-dolphin` |
+
+`build` is `make build`. `make install` installs the CLI, the tray and the Nautilus, Nemo and Caja extensions (each extension only does something if its file manager is installed), and `make install-dolphin` installs the Dolphin plugins. "Any" means no minimum is known. Everything has been tested on Fedora 43.
 
 On Fedora, for example:
 
@@ -36,7 +50,7 @@ sudo dnf install golang make fuse3 python3-pyside6 python3-dbus
 # Plasma: the Dolphin plugins
 sudo dnf install cmake gcc-c++ extra-cmake-modules kf6-kio-devel kf6-kcoreaddons-devel kf6-ki18n-devel qt6-qtbase-devel
 # GNOME
-sudo dnf install nautilus-python gnome-shell-extension-appindicator
+sudo dnf install nautilus-python python3-gobject gnome-shell-extension-appindicator
 ```
 
 Then build and install:
@@ -47,7 +61,7 @@ sudo make install PREFIX=/usr           # daemon, CLI, tray app, GTK file manage
 sudo make install-dolphin PREFIX=/usr   # Plasma only
 ```
 
-`PREFIX=/usr` is what the tests use. The default, `/usr/local`, works for everything except the Dolphin plugins, because Qt only looks for plugins under its own prefix. There is no uninstall target yet. Log out and back in afterwards so that the tray starts and the file managers load their extensions.
+`PREFIX=/usr` is what the test VMs use. The default, `/usr/local`, hasn't been tested. There is no uninstall target yet. Log out and back in afterwards so that the tray starts and the file managers load their extensions.
 
 ## Usage
 
