@@ -71,9 +71,12 @@ package_fetchmount-tray() {
   _license
 }
 
+# The plugins talk only to the daemon, over D-Bus: the tray is suggested,
+# not required.
 package_fetchmount-dolphin() {
   pkgdesc='fetchmount emblems and menu actions in Dolphin'
   depends=(fetchmount qt6-base kio kcoreaddons ki18n glibc libstdc++)
+  optdepends=('fetchmount-tray: tray icon, app window and notifications')
   cd "$pkgbase-$pkgver"
   make install-dolphin PREFIX=/usr DESTDIR="$pkgdir"
   _license
