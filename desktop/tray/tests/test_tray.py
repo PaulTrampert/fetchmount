@@ -1,6 +1,7 @@
 """The tray against the fake daemon (test/desktop/fakedaemon) on a private
 session bus, without a display. Run through run_tests.sh."""
 
+import gc
 import os
 import subprocess
 import sys
@@ -12,7 +13,7 @@ import dbus.mainloop.glib
 
 dbus.mainloop.glib.DBusGMainLoop(set_as_default=True)
 
-from PySide6.QtCore import QEventLoop, QTimer  # noqa: E402
+from PySide6.QtCore import QCoreApplication, QEvent, QEventLoop, QTimer  # noqa: E402
 from PySide6.QtWidgets import QApplication, QMenu, QPushButton  # noqa: E402
 
 from fetchmount_tray import state  # noqa: E402
@@ -74,7 +75,19 @@ class TrayTest(unittest.TestCase):
         self.daemons = Daemons(dbus.SessionBus())
         self.window = ConflictWindow(self.daemons)
         self.tray = Tray(self.daemons, self.window)
+        self.addCleanup(self.dispose_tray)
         until("profile found", lambda: self.daemons.profiles)
+
+    def dispose_tray(self):
+        # Free this test's tray now. Left to the garbage collector, an old
+        # tray (its lambdas make cycles) kept rebuilding on the next test's
+        # daemon and could be collected while one of its submenus was being
+        # deleted, which deleted that submenu a second time.
+        self.daemons.changed.disconnect(self.tray.update)
+        self.daemons.failed.disconnect(self.tray._failed)
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        del self.tray
+        gc.collect()
 
     def labels(self, menu=None):
         menu = menu or self.tray.menu
@@ -91,6 +104,23 @@ class TrayTest(unittest.TestCase):
             if a.text() == text:
                 return a
         raise AssertionError(f"no {text!r} in {self.labels(menu)}")
+
+    def submenu(self, title):
+        # The submenu is found among the menu's children rather than with
+        # QAction.menu(): on PySide6 6.10 (Fedora 43) that returns a wrapper
+        # already marked deleted while the submenu is still alive. Submenus
+        # from earlier rebuilds may still be waiting for their deferred
+        # delete, so the current one is the one whose menu action is in the
+        # menu now.
+        current = self.tray.menu.actions()
+        for sub in self.tray.menu.findChildren(QMenu):
+            if sub.title() == title and sub.menuAction() in current:
+                return sub
+        return None
+
+    def sublabels(self, title):
+        sub = self.submenu(title)
+        return self.labels(sub) if sub is not None else []
 
     def test_status_menu_and_pause(self):
         until("info read", lambda: "Open Folder" in self.labels())
@@ -120,19 +150,7 @@ class TrayTest(unittest.TestCase):
         self.fake.do("event download d/big.bin quota exceeded")
         want = ["Download failed: d/big.bin — just now", "Uploaded d/report.txt — just now"]
 
-        # The submenu is found among the menu's children rather than with
-        # QAction.menu(): on PySide6 6.10 (Fedora 43) that returns a wrapper
-        # already marked deleted while the submenu is still alive. Rebuilds
-        # leave earlier submenus behind as children, so the current one is
-        # the one whose menu action is in the menu now.
-        def activity():
-            current = self.tray.menu.actions()
-            for sub in self.tray.menu.findChildren(QMenu):
-                if sub.title() == "Recent Activity" and sub.menuAction() in current:
-                    return [a.text() for a in sub.actions()]
-            return []
-
-        until("both events in Recent Activity", lambda: activity() == want)
+        until("both events in Recent Activity", lambda: self.sublabels("Recent Activity") == want)
 
     def test_conflicts(self):
         self.fake.do("conflict both-changed d/a.txt d/a (conflict).txt")
@@ -157,6 +175,26 @@ class TrayTest(unittest.TestCase):
         other.stop()
         until("one profile", lambda: len(self.daemons.profiles) == 1)
         until("flat menu", lambda: self.labels()[0] == "work — Up to date")
+
+    def test_rebuilds_delete_old_submenus(self):
+        other = Fake("nas", "/tmp/Nas")
+        self.addCleanup(other.stop)
+        self.fake.do("event upload d/report.txt")
+        until("submenus", lambda: self.labels()[:2] == ["nas — Up to date ▸", "work — Up to date ▸"]
+              and "Recent Activity ▸" in self.labels())
+
+        # Two profile submenus and Recent Activity.
+        for _ in range(50):
+            self.tray._build(self.daemons.sorted())
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        self.assertEqual(len(self.tray.menu.findChildren(QMenu)), 3)
+
+        # The submenus left after all that still work.
+        self.assertEqual(self.sublabels("Recent Activity"), ["Uploaded d/report.txt — just now"])
+        self.assertIn("Pause Syncing", self.sublabels("work — Up to date"))
+        self.action("Pause Syncing", self.submenu("work — Up to date")).trigger()
+        until("pause call", lambda: "call Pause [true]" in self.fake.drain_calls())
+        until("paused", lambda: "Resume Syncing" in self.sublabels("work — Paused"))
 
 
 if __name__ == "__main__":
