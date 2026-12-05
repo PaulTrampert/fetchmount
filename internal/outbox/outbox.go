@@ -1,8 +1,11 @@
 // Package outbox sends local changes to the remote (PLAN.md §8.5, §8.6).
 //
 // The outbox is a persistent queue in the metadata DB. One worker runs its
-// ops strictly in order, so the remote goes through the same sequence of
-// changes as the local directory. Nothing runs while the connectivity
+// ops one at a time, in order per path (store.ReadyOp): an op waits for
+// every earlier op on its paths, their ancestors or descendants, so each
+// path on the remote goes through the same sequence of changes as in the
+// local directory, while a change the remote keeps refusing holds only the
+// changes that depend on it. Nothing runs while the connectivity
 // monitor says the remote is offline; failed ops are retried with backoff,
 // and survive restarts. An op is never given up: dropping it would lose a
 // local change without a trace, since the remote would never see it. Every
@@ -70,6 +73,9 @@ type Worker struct {
 
 	wake chan struct{}
 	full atomic.Bool
+	// slowUntil (Unix nanoseconds) is when the wait the remote last asked
+	// for is over: no op runs before then.
+	slowUntil atomic.Int64
 }
 
 // Full reports whether the last upload was refused because the remote's
@@ -126,6 +132,7 @@ func (w *Worker) Wake() {
 // RetryNow tries waiting ops at once (Sync Now): after a failure, however
 // long it has been failing, or while the remote is full.
 func (w *Worker) RetryNow(ctx context.Context) error {
+	w.slowUntil.Store(0)
 	if err := w.db.RetryAllNow(ctx); err != nil {
 		return err
 	}
@@ -160,7 +167,20 @@ func (w *Worker) Run(ctx context.Context) {
 				continue
 			}
 		}
-		op, err := w.db.NextOp(ctx)
+		// The remote asked the whole client to slow down, not just the op
+		// it refused: the others would be refused the same way, so none
+		// runs until the wait is over (as when ops ran strictly in order).
+		if d := time.Until(time.Unix(0, w.slowUntil.Load())); d > 0 {
+			w.sleep(ctx, d)
+			continue
+		}
+		// Ops still run one at a time: per-path order lets a later op
+		// overtake a failing one, not run beside it, so the remote never
+		// sees two of our writes at once.
+		op, err := w.db.ReadyOp(ctx, time.Now(), store.Order{
+			FoldCase:    w.r.Traits().CaseInsensitive,
+			HoldUploads: w.Full(),
+		})
 		if errors.Is(err, store.ErrNotFound) {
 			w.sleep(ctx, -1)
 			continue
@@ -241,6 +261,7 @@ func (w *Worker) process(ctx context.Context, op *store.Op) {
 		w.report(err)
 		w.Activity.Abandon(op.NodeID)
 		d = max(d, w.Backoff(op.Attempts+1))
+		w.slowUntil.Store(time.Now().Add(d).UnixNano())
 		log.Info("the remote asked to slow down; will retry", "in", d)
 		if err := w.db.RetryOp(ctx, op.ID, op.Attempts, time.Now().Add(d), err.Error()); err != nil {
 			log.Error("outbox: recording failure", "err", err)
@@ -249,8 +270,10 @@ func (w *Worker) process(ctx context.Context, op *store.Op) {
 	}
 	if w.quotaFull(err) {
 		// Not the change's fault, and not counted against it: it waits
-		// for space, holding the queue behind it (which keeps order), and
-		// is the file's error meanwhile. The remote answered: it's online.
+		// for space, and is the file's error meanwhile. While full, the
+		// other uploads wait behind it (they would fail the same way), but
+		// deletes and other ops still run (store.Order.HoldUploads). The
+		// remote answered: it's online.
 		if !w.Full() {
 			log.Warn("the remote is full; uploads wait for space", "err", err)
 		}
@@ -281,11 +304,12 @@ func (w *Worker) process(ctx context.Context, op *store.Op) {
 	} else {
 		w.Activity.Abandon(op.NodeID)
 	}
-	// Never given up, however often it fails: the op stays at the head of
-	// the queue (keeping the order of what's behind it), retried with a
-	// backoff that keeps a change the remote always refuses down to one
-	// try per MaxBackoff. The file shows the error meanwhile, and Sync Now
-	// or a restart tries it at once.
+	// Never given up, however often it fails: the op stays queued, holding
+	// the later ops on its paths (keeping their order) but not the others.
+	// It is retried with its own backoff, which keeps a change the remote
+	// always refuses down to one try per MaxBackoff: n changes failing
+	// independently cost the remote n tries an hour. The file shows the
+	// error meanwhile, and Sync Now or a restart tries them all at once.
 	d := w.Backoff(max(attempts, 1))
 	switch {
 	case online && attempts == w.ReportAfter:

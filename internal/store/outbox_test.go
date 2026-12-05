@@ -286,3 +286,67 @@ func TestNodeMutations(t *testing.T) {
 		t.Errorf("MarkDirty(missing) = %v", err)
 	}
 }
+
+// ReadyOp runs ops in order per path (#79): an op waits for every earlier
+// op on its path or destination, an ancestor or a descendant, and nothing
+// else.
+func TestReadyOpOrderPerPath(t *testing.T) {
+	now := time.Now()
+	type q struct {
+		kind  OpKind
+		p, p2 string
+		wait  time.Duration // until it is due (0: due now)
+	}
+	const late = time.Hour // a failing op waiting for its next try
+	for _, tc := range []struct {
+		name  string
+		ops   []q
+		order Order
+		want  int // index of the op ReadyOp returns
+	}{
+		{"head due", []q{{OpUpload, "a", "", 0}, {OpUpload, "b", "", 0}}, Order{}, 0},
+		{"unrelated file", []q{{OpUpload, "a", "", late}, {OpUpload, "b", "", 0}}, Order{}, 1},
+		{"same file", []q{{OpUpload, "a", "", late}, {OpDelete, "a", "", 0}}, Order{}, 0},
+		{"move from it", []q{{OpUpload, "a", "", late}, {OpMove, "a", "c", 0}}, Order{}, 0},
+		{"move onto it", []q{{OpUpload, "c", "", late}, {OpMove, "a", "c", 0}}, Order{}, 0},
+		{"inside a failing mkdir", []q{{OpMkdir, "d", "", late}, {OpUpload, "d/e/f", "", 0}}, Order{}, 0},
+		{"rmdir above it", []q{{OpUpload, "d/f", "", late}, {OpRmdir, "d", "", 0}}, Order{}, 0},
+		{"move of a folder above it", []q{{OpUpload, "d/f", "", late}, {OpMove, "x", "d", 0}}, Order{}, 0},
+		{"after a move out of a failing folder", []q{{OpMkdir, "d", "", late}, {OpMove, "d/f", "g", 0}, {OpUpload, "g", "", 0}}, Order{}, 0},
+		{"through a held op", []q{{OpUpload, "a", "", late}, {OpMove, "a", "b", 0}, {OpUpload, "b", "", 0}, {OpUpload, "c", "", 0}}, Order{}, 3},
+		{"a name that starts the same", []q{{OpMkdir, "d", "", late}, {OpUpload, "d.txt", "", 0}, {OpUpload, "dd/f", "", 0}}, Order{}, 1},
+		{"case-sensitive remote", []q{{OpUpload, "A.txt", "", late}, {OpUpload, "a.txt", "", 0}}, Order{}, 1},
+		{"case-insensitive remote", []q{{OpUpload, "A.txt", "", late}, {OpUpload, "a.txt", "", 0}}, Order{FoldCase: true}, 0},
+		{"case-insensitive folder", []q{{OpMkdir, "Docs", "", late}, {OpUpload, "docs/f", "", 0}, {OpUpload, "e", "", 0}}, Order{FoldCase: true}, 2},
+		{"full: uploads wait", []q{{OpUpload, "a", "", late}, {OpUpload, "b", "", 0}, {OpDelete, "c", "", 0}}, Order{HoldUploads: true}, 2},
+		{"full: the first free upload goes", []q{{OpMkdir, "d", "", late}, {OpUpload, "d/f", "", 0}, {OpUpload, "g", "", 0}}, Order{HoldUploads: true}, 2},
+		{"full: nothing else to do", []q{{OpUpload, "a", "", late}, {OpUpload, "b", "", 0}}, Order{HoldUploads: true}, 0},
+		{"none due: the soonest free one", []q{{OpUpload, "a", "", 2 * late}, {OpMove, "a", "c", time.Minute}, {OpUpload, "b", "", late}}, Order{}, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			d := openTest(t)
+			var ids []int64
+			for _, o := range tc.ops {
+				// Inserted as is: Enqueue would merge some of these.
+				res, err := d.db.ExecContext(ctx, `INSERT INTO outbox(op, path, path2, not_before, created_at) VALUES(?, ?, ?, ?, 0)`,
+					o.kind, o.p, o.p2, timeToDB(now.Add(o.wait)))
+				if err != nil {
+					t.Fatal(err)
+				}
+				id, _ := res.LastInsertId()
+				ids = append(ids, id)
+			}
+			got, err := d.ReadyOp(ctx, now, tc.order)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.ID != ids[tc.want] {
+				t.Errorf("got %s %s (id %d), want op %d of %s", got.Kind, got.Path, got.ID, tc.want, ops(t, d))
+			}
+		})
+	}
+	if _, err := openTest(t).ReadyOp(context.Background(), now, Order{}); !errors.Is(err, ErrNotFound) {
+		t.Errorf("empty outbox: %v", err)
+	}
+}
