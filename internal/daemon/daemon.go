@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -19,6 +20,7 @@ import (
 	"github.com/PaulTrampert/fetchmount/internal/backing"
 	"github.com/PaulTrampert/fetchmount/internal/config"
 	"github.com/PaulTrampert/fetchmount/internal/conn"
+	"github.com/PaulTrampert/fetchmount/internal/foldericon"
 	"github.com/PaulTrampert/fetchmount/internal/frontend/fuse"
 	"github.com/PaulTrampert/fetchmount/internal/hydrate"
 	"github.com/PaulTrampert/fetchmount/internal/indexers"
@@ -27,6 +29,7 @@ import (
 	"github.com/PaulTrampert/fetchmount/internal/outbox"
 	"github.com/PaulTrampert/fetchmount/internal/pause"
 	"github.com/PaulTrampert/fetchmount/internal/remote"
+	"github.com/PaulTrampert/fetchmount/internal/remotecfg"
 	"github.com/PaulTrampert/fetchmount/internal/service"
 	"github.com/PaulTrampert/fetchmount/internal/space"
 	"github.com/PaulTrampert/fetchmount/internal/store"
@@ -189,6 +192,7 @@ func Run(ctx context.Context, o Options) error {
 	f, err := fuse.Mount(p.Local, fuse.Options{
 		DB: db, Lister: w, Hydrator: h, Nodes: nodes, Conn: mon, Activity: act, NoHydrate: noHydrate, Log: log,
 		FsName: "fetchmount:" + p.Name, Debug: o.FuseDebug, OnUnavailable: desk.unavailable, Profile: desk.ProfileState,
+		FolderIcons: strings.Join(foldericon.Candidates(remotecfg.Kind(p.Remote)), " "),
 	})
 	if err != nil {
 		return fmt.Errorf("mount %s: %w", p.Local, err)
