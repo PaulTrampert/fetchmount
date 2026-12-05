@@ -1,6 +1,6 @@
 ---
 description: Assign every unblocked, unassigned issue not awaiting a decision to the gh user, and implement each one as a PR from its own worktree via sub-agents.
-argument-hint: "[issue numbers to restrict to] [--dry-run]"
+argument-hint: "[issue numbers to restrict to] [--milestone <title or number>] [--dry-run]"
 allowed-tools: Bash(gh:*), Bash(git:*), Bash(.claude/scripts/provision-worktrees.sh:*), Agent, SendMessage
 ---
 
@@ -12,6 +12,9 @@ a path that already exists. Sub-agents only ever work; they never provision.
 Arguments: `$ARGUMENTS`
 
 * Any bare numbers restrict the run to those issues (they must still pass the filter in step 2).
+* `--milestone <m>` restricts the run to one milestone's issues. `<m>` is either the milestone's
+  number (an exact match: the `N` in `/milestone/N`) or part of its title, matched case-insensitively
+  (`0.0.4`, `0.0.4 release`, `m8`). Resolve it in step 1.
 * `--dry-run` stops after step 2: print the issues that would be picked up and change nothing.
 
 The repository is `PaulTrampert/fetchmount`.
@@ -44,6 +47,18 @@ Stop and tell the user how to fix it if this fails. Do not work around a failure
   when that tree is clean, and otherwise leave it and note it for the final report — the worktrees
   branch from `$BASE` either way.
 
+* If `--milestone` was given, resolve it to one milestone, open or closed:
+
+  ```bash
+  gh api 'repos/PaulTrampert/fetchmount/milestones?state=all&per_page=100' --paginate \
+    --jq '.[] | [.number, .state, .title] | @tsv'
+  ```
+
+  A number matches the milestone with that number. Anything else matches every milestone whose
+  title contains it, ignoring case. Exactly one match: carry its number and title forward. No match,
+  or several: stop and show the user the milestones, rather than guessing. A closed milestone is
+  fine to name, but say it's closed, since its open issues were probably left behind on purpose.
+
 ## 2. Find the issues
 
 An issue qualifies when it is **open**, has **no assignees**, and has **no open blocking issue**
@@ -63,7 +78,7 @@ query($endCursor: String) {
         number
         title
         labels(first: 20) { nodes { name } }
-        milestone { title }
+        milestone { number title }
         assignees(first: 1) { totalCount }
         blockedBy(first: 50) { nodes { number state } }
         closedByPullRequestsReferences(first: 10, includeClosedPrs: false) { nodes { number state } }
@@ -75,8 +90,11 @@ query($endCursor: String) {
   | select([.labels.nodes[].name] | index("needs decision") | not)
   | select([.blockedBy.nodes[] | select(.state == "OPEN")] | length == 0)
   | select([.closedByPullRequestsReferences.nodes[] | select(.state == "OPEN")] | length == 0)
-  | {number, title, milestone: .milestone.title, labels: [.labels.nodes[].name]}'
+  | {number, title, milestone: .milestone.title, milestoneNumber: .milestone.number, labels: [.labels.nodes[].name]}'
 ```
+
+With `--milestone`, keep only the issues whose `milestoneNumber` is the one resolved in step 1. You
+can add `| select(.milestone.number == <number>)` to the filter, before the last line.
 
 Print the list (number, title and milestone). If it is empty, say so and stop. If `--dry-run` was
 given, stop here.
