@@ -40,6 +40,15 @@ private Q_SLOTS:
         QCOMPARE(fetchmount::emblem(QStringLiteral("dir"), true), QStringLiteral("emblem-fetchmount-pinned"));
         QCOMPARE(fetchmount::emblem(QStringLiteral("something-new")), QString());
     }
+
+    void folderEmblems()
+    {
+        for (const char *st : {"attention", "error", "paused", "offline", "syncing", "synced"}) {
+            QCOMPARE(fetchmount::folderEmblem(QLatin1String(st)), QStringLiteral("emblem-fetchmount-folder-") + QLatin1String(st));
+        }
+        QCOMPARE(fetchmount::folderEmblem(QString()), QString());
+        QCOMPARE(fetchmount::folderEmblem(QStringLiteral("something-new")), QString());
+    }
 };
 
 QTEST_GUILESS_MAIN(FetchmountTest)

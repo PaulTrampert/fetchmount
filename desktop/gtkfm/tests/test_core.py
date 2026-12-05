@@ -48,6 +48,12 @@ class Pure(unittest.TestCase):
         self.assertEqual(fetchmount_fm.emblem("dir", True), "emblem-fetchmount-pinned")
         self.assertEqual(fetchmount_fm.emblem(""), "")
 
+    def test_folder_emblem(self):
+        for st in ("attention", "error", "paused", "offline", "syncing", "synced"):
+            self.assertEqual(fetchmount_fm.folder_emblem(st), "emblem-fetchmount-folder-" + st)
+        self.assertEqual(fetchmount_fm.folder_emblem(""), "")
+        self.assertEqual(fetchmount_fm.folder_emblem("something-new"), "")
+
     def test_kept_text(self):
         kept = [("/m/a.txt", "open"), ("/m/d/b.txt", "changed")]
         self.assertEqual(fetchmount_fm.kept_text(kept),
@@ -154,6 +160,8 @@ class WithDaemon(unittest.TestCase):
         self.core = fetchmount_fm.Core(FM, "Test")
         self.core.status = lambda p: self.statuses.get(p, "")
         self.core.pinned = lambda p: p in self.pins
+        self.profile = "synced"
+        self.core.profile_state = lambda p: self.profile if p == ROOT else ""
         self.core.mounts.read_at = time.monotonic() + 3600
         self.core.mounts.mounts = [(ROOT, "work")]
 
@@ -172,7 +180,8 @@ class WithDaemon(unittest.TestCase):
             self.core.update_file_info(fi)
         self.assertEqual(a.emblems, ["emblem-fetchmount-cloud-only"])
         self.assertEqual(other.emblems, [])
-        self.assertEqual(root.emblems, [])
+        # The mount root shows the profile's state.
+        self.assertEqual(root.emblems, ["emblem-fetchmount-folder-synced"])
         self.core.update_file_info(FileInfo("x", scheme="trash"))
         self.set("a.txt", "local")
         self.fake.do("status a.txt local")
@@ -181,6 +190,19 @@ class WithDaemon(unittest.TestCase):
         # Asked again after the invalidation, it gets the new badge.
         self.core.update_file_info(a)
         self.assertEqual(a.emblems[-1], "emblem-fetchmount-local")
+
+    def test_root_repaint(self):
+        root = FileInfo(ROOT)
+        self.core.update_file_info(root)
+        self.profile = "paused"
+        self.fake.do("status . dir")  # the daemon names the root
+        spin(lambda: root.invalidated == 1)
+        self.core.update_file_info(root)
+        self.assertEqual(root.emblems, ["emblem-fetchmount-folder-synced", "emblem-fetchmount-folder-paused"])
+        # Without the xattr (an older daemon), the root has no emblem.
+        self.profile = ""
+        self.core.update_file_info(root)
+        self.assertEqual(len(root.emblems), 2)
 
     def labels(self, items):
         out = []

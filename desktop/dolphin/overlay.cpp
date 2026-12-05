@@ -1,7 +1,8 @@
 // Dolphin status badges for fetchmount mounts (PLAN.md §10.2).
 //
 // getOverlays reads the user.fetchmount.status xattr, which the daemon serves
-// from its DB without touching the network. Badges are repainted when the
+// from its DB without touching the network; the mount root shows the
+// profile's state instead (user.fetchmount.profile). Badges are repainted when the
 // daemon's StatusChanged signal names a file Dolphin has asked about; the
 // signal is received from every profile's daemon at once.
 #include "fetchmount.h"
@@ -30,8 +31,7 @@ public:
             return {};
         }
         const QString path = url.toLocalFile();
-        const auto mount = fetchmount::Mounts::instance().find(path);
-        if (!mount || path == mount->root) {
+        if (!fetchmount::Mounts::instance().find(path)) {
             return {};
         }
         // Remembered for repainting. Dolphin never says when it forgets an

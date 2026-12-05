@@ -134,6 +134,31 @@ inline bool pinned(const QString &path)
     return n == 1 && buf[0] == '1';
 }
 
+// profileState returns the profile's state from its mount root's
+// user.fetchmount.profile xattr ("" if none).
+inline QString profileState(const QString &root)
+{
+    char buf[32];
+    const QByteArray p = QFile::encodeName(root);
+    const ssize_t n = getxattr(p.constData(), "user.fetchmount.profile", buf, sizeof buf);
+    return n > 0 ? QString::fromLatin1(buf, int(n)) : QString();
+}
+
+// folderEmblem returns the mount root's overlay icon for the profile's
+// state, or "" for none.
+inline QString folderEmblem(const QString &state)
+{
+    static const QStringList shown{
+        QStringLiteral("attention"),
+        QStringLiteral("error"),
+        QStringLiteral("paused"),
+        QStringLiteral("offline"),
+        QStringLiteral("syncing"),
+        QStringLiteral("synced"),
+    };
+    return shown.contains(state) ? QStringLiteral("emblem-fetchmount-folder-") + state : QString();
+}
+
 // emblem returns the overlay icon for a status, or "" for none. A folder
 // ("dir") has none unless it is pinned.
 inline QString emblem(const QString &status, bool isPinned = false)
@@ -178,9 +203,14 @@ inline QDBusMessage call(const QString &profile, const QString &method)
     return QDBusMessage::createMethodCall(busName(profile), ObjectPath, Iface, method);
 }
 
-// emblemFor returns path's overlay icon.
+// emblemFor returns path's overlay icon. A mount root shows the
+// profile's state.
 inline QString emblemFor(const QString &path)
 {
+    const auto mount = Mounts::instance().find(path);
+    if (mount && path == mount->root) {
+        return folderEmblem(profileState(path));
+    }
     const QString st = status(path);
     return emblem(st, st == QLatin1String("dir") && pinned(path));
 }

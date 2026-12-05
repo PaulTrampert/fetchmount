@@ -7,9 +7,12 @@ InfoProvider and MenuProvider and passes everything here.
 
 - Badges: update_file_info reads the user.fetchmount.status xattr, which the
   daemon serves from its DB without touching the network, and adds our
-  emblem-fetchmount-* emblem. The daemon's StatusChanged signal, from every
-  profile's daemon at once, repaints the files the file manager has asked
-  about (invalidate_extension_info).
+  emblem-fetchmount-* emblem. The mount root instead gets the profile's
+  state, from user.fetchmount.profile, as an emblem-fetchmount-folder-*
+  emblem. The daemon's StatusChanged signal, from every profile's daemon
+  at once, repaints the files the file manager has asked about
+  (invalidate_extension_info); it names the root when the profile's state
+  changes.
 - Context menu: Download Now, Always Keep on This Device (pin; GTK menu
   items can't show a check mark, so a pinned selection gets "✓ " in front
   of the label), Free Up Space, and on a file in conflict the conflict's
@@ -31,9 +34,12 @@ IFACE = "org.fetchmount.Daemon"
 OBJECT_PATH = "/org/fetchmount/Daemon"
 STATUS_XATTR = "user.fetchmount.status"
 PINNED_XATTR = "user.fetchmount.pinned"
+PROFILE_XATTR = "user.fetchmount.profile"
 
 # Statuses that have a badge; "dir" has none (unless it is pinned).
 SHOWN = ("cloud-only", "local", "pinned", "pending-upload", "syncing", "conflict", "error", "local-only")
+# The profile's states, on the mount root (the daemon's Profile* constants).
+FOLDER_SHOWN = ("attention", "error", "paused", "offline", "syncing", "synced")
 
 _LOG = os.environ.get("FETCHMOUNT_FM_LOG")
 
@@ -127,6 +133,19 @@ def pinned(path):
         return False
 
 
+def profile_state(root):
+    """The profile's state, from its mount root, or "" if it has none."""
+    try:
+        return os.getxattr(root, PROFILE_XATTR).decode()
+    except OSError:
+        return ""
+
+
+def folder_emblem(state):
+    """The mount root's emblem for the profile's state, or "" for none."""
+    return "emblem-fetchmount-folder-" + state if state in FOLDER_SHOWN else ""
+
+
 def emblem(st, is_pinned=False):
     if st == "dir" and is_pinned:
         return "emblem-fetchmount-pinned"
@@ -196,6 +215,7 @@ class Core:
         self.mounts = Mounts()
         self.status = status
         self.pinned = pinned
+        self.profile_state = profile_state
         self.seen = {}
         self.bus = bus
         if self.bus is None:
@@ -217,8 +237,7 @@ class Core:
         path = loc.get_path() if loc is not None else None
         if not path:
             return
-        mount = self.mounts.find(path)
-        if mount is None or path == mount[0]:
+        if self.mounts.find(path) is None:
             return
         if len(self.seen) > self.MAX_SEEN:
             self.seen.clear()
@@ -229,6 +248,9 @@ class Core:
         log("overlay", path, e)
 
     def _emblem(self, path):
+        mount = self.mounts.find(path)
+        if mount is not None and path == mount[0]:
+            return folder_emblem(self.profile_state(path))
         st = self.status(path)
         return emblem(st, st == "dir" and self.pinned(path))
 

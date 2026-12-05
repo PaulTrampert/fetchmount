@@ -146,6 +146,23 @@ else
   fail "both versions kept: $(ls $C/Shared)"
 fi
 
+echo "== top-level folder: the profile's state (#62)"
+# The folder's emblem as the file manager last asked for or repainted it.
+root_emblem_is() { grep -E "(overlay|repaint) \"?$C\"? " "$log" | tail -1 | grep -q -- "emblem-fetchmount-folder-$1"; }
+# The file manager shows the home folder, so the top-level folder is an
+# item in it. Restarted there: after the conflict window, keys typed into
+# the location bar can land in another window.
+$S/apps.sh "$HOME" > /dev/null
+eventually 10 "Dolphin badges the top-level folder as synced" root_emblem_is synced
+fetchmount pause > /dev/null
+eventually 10 "paused: Dolphin repaints the folder" root_emblem_is paused
+fetchmount resume > /dev/null
+eventually 10 "resumed: synced again" root_emblem_is synced
+sudo $S/offline.sh; fetchmount refresh > /dev/null 2>&1
+eventually 20 "offline: Dolphin repaints the folder" root_emblem_is offline
+sudo $S/online.sh; fetchmount refresh > /dev/null 2>&1
+eventually 20 "back online: synced again" root_emblem_is synced
+
 echo
 if ((failed)); then echo "SCENARIO FAILED"; exit 1; fi
 echo "SCENARIO PASSED"
