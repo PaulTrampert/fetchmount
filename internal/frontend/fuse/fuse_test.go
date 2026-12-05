@@ -1060,3 +1060,152 @@ func TestOpenKeepCache(t *testing.T) {
 		t.Error("an open of a downloaded file drops the cache")
 	}
 }
+
+// notification is a cache notification the filesystem sent the kernel.
+type notification struct {
+	kind  string
+	id    int64
+	name  string
+	errno syscall.Errno
+}
+
+// notifications records the cache notifications of a mount.
+type notifications struct {
+	mu   sync.Mutex
+	list []notification
+}
+
+func (ns *notifications) hook(o *Options) {
+	o.notified = func(kind string, id int64, name string, errno syscall.Errno) {
+		ns.mu.Lock()
+		ns.list = append(ns.list, notification{kind, id, name, errno})
+		ns.mu.Unlock()
+	}
+}
+
+func (ns *notifications) reset() { ns.mu.Lock(); ns.list = nil; ns.mu.Unlock() }
+
+// sent waits until a notification of kind for node id (and name) was
+// sent, and returns its result.
+func (ns *notifications) sent(t *testing.T, kind string, id int64, name string) syscall.Errno {
+	t.Helper()
+	var errno syscall.Errno
+	eventually(t, kind+" notification", func() bool {
+		ns.mu.Lock()
+		defer ns.mu.Unlock()
+		for _, n := range ns.list {
+			if n.kind == kind && n.id == id && n.name == name {
+				errno = n.errno
+				return true
+			}
+		}
+		return false
+	})
+	return errno
+}
+
+// lookUpAgain makes the kernel look path up again: its entry has expired
+// (1 s), so a stat sends another LOOKUP, which go-fuse answers with the
+// inode the kernel has. Notifications must still go to that inode (#57).
+func lookUpAgain(t *testing.T, path string) {
+	t.Helper()
+	time.Sleep(1500 * time.Millisecond)
+	if _, err := os.Stat(path); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A downloaded file looked up again, then freed, drops its cached pages:
+// the next read downloads it again.
+func TestFreeAfterLookupAgain(t *testing.T) {
+	var ns notifications
+	e := mountWith(t, true, ns.hook)
+	ctx := context.Background()
+	if b, err := os.ReadFile(e.p("docs/report.md")); err != nil || string(b) != "# Report\n" {
+		t.Fatalf("read = %q, %v", b, err)
+	}
+	n, err := e.db.LookupPath(ctx, "docs/report.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	lookUpAgain(t, e.p("docs/report.md"))
+	ns.reset()
+	eventually(t, "free once closed", func() bool {
+		res, err := e.nodes.Free(ctx, n.ID, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res.Files == 1
+	})
+	// Opening a placeholder drops its pages anyway (TestOpenDropsStubPages),
+	// so the read below downloads it either way: check the notification
+	// itself.
+	if errno := ns.sent(t, "content", n.ID, ""); errno != 0 {
+		t.Fatalf("invalidating the freed file's pages: %v", errno)
+	}
+	calls := e.r.Calls(remotetest.OpOpen, "docs/report.md")
+	if b, err := os.ReadFile(e.p("docs/report.md")); err != nil || string(b) != "# Report\n" {
+		t.Fatalf("read after free = %q, %v", b, err)
+	}
+	if got := e.r.Calls(remotetest.OpOpen, "docs/report.md"); got != calls+1 {
+		t.Errorf("a freed file read without downloading it (%d downloads)", got-calls)
+	}
+}
+
+// A downloaded file looked up again, then changed on the remote, shows the
+// new content.
+func TestRemoteChangeAfterLookupAgain(t *testing.T) {
+	var ns notifications
+	e := mountWith(t, true, ns.hook)
+	ctx := context.Background()
+	if b, err := os.ReadFile(e.p("hello.txt")); err != nil || string(b) != "hello, world\n" {
+		t.Fatalf("read %q, %v", b, err)
+	}
+	n, err := e.db.LookupPath(ctx, "hello.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	lookUpAgain(t, e.p("hello.txt"))
+	ns.reset()
+	e.r.SetFile("hello.txt", "hello again, world\n", time.Unix(1800000000, 0))
+	if err := e.watch.Refresh(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if errno := ns.sent(t, "content", n.ID, ""); errno != 0 {
+		t.Fatalf("invalidating the changed file: %v", errno)
+	}
+	// Within the attribute timeout of the stat above: only the
+	// invalidation shows the new size and content.
+	if b, err := os.ReadFile(e.p("hello.txt")); err != nil || string(b) != "hello again, world\n" {
+		t.Errorf("read after the change: %q, %v", b, err)
+	}
+}
+
+// A directory looked up again, then given a new entry on the remote, drops
+// the kernel's entry for it.
+func TestNewEntryAfterLookupAgain(t *testing.T) {
+	var ns notifications
+	e := mountWith(t, true, ns.hook)
+	ctx := context.Background()
+	if _, err := os.ReadDir(e.p("docs")); err != nil {
+		t.Fatal(err)
+	}
+	d, err := e.db.LookupPath(ctx, "docs")
+	if err != nil {
+		t.Fatal(err)
+	}
+	lookUpAgain(t, e.p("docs"))
+	ns.reset()
+	e.r.AddFile("docs/new.md", "new")
+	if err := e.watch.Refresh(ctx); err != nil {
+		t.Fatal(err)
+	}
+	// The announcement put new.md in the kernel's cache, so the kernel has
+	// the entry to drop.
+	if errno := ns.sent(t, "entry", d.ID, "new.md"); errno != 0 {
+		t.Fatalf("invalidating the new entry: %v", errno)
+	}
+	if b, err := os.ReadFile(e.p("docs/new.md")); err != nil || string(b) != "new" {
+		t.Errorf("read new.md: %q, %v", b, err)
+	}
+}
