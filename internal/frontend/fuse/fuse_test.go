@@ -23,6 +23,7 @@ import (
 	"time"
 	"unsafe"
 
+	"github.com/hanwen/go-fuse/v2/fuse"
 	"golang.org/x/sys/unix"
 
 	"github.com/PaulTrampert/fetchmount/internal/backing"
@@ -48,6 +49,10 @@ type env struct {
 	mu    sync.Mutex
 	down  bool // all remote calls fail
 	hang  bool // all remote calls block until cancelled
+	fsys  *FS
+	// blockInval, if set, keeps the changes it matches from reaching the
+	// mount's invalidator, as if they had been dropped.
+	blockInval func(nodemgr.Change) bool
 }
 
 func (e *env) setDown(v bool) { e.mu.Lock(); e.down = v; e.mu.Unlock() }
@@ -141,7 +146,16 @@ func mountWith(t *testing.T, walk bool, opt func(*Options)) *env {
 	// Remote changes, as the daemon wires them.
 	e.nodes = nodes
 	nodes.Host = "test"
-	nodes.OnChange = f.Invalidate
+	e.fsys = f
+	nodes.OnChange = func(c nodemgr.Change) {
+		e.mu.Lock()
+		block := e.blockInval
+		e.mu.Unlock()
+		if block != nil && block(c) {
+			return
+		}
+		f.Invalidate(c)
+	}
 	nodes.OnStale = h.Refresh
 	e.watch = watch.New(watch.Options{DB: db, R: e.r, Nodes: nodes, Conn: e.mon, Log: log, PollInterval: time.Hour})
 	ob.Relist = e.watch.Relist
@@ -951,15 +965,16 @@ func TestFreeAndPinThroughMount(t *testing.T) {
 		syscall.Stat(e.p("docs/report.md"), &st)
 		return st.Blocks == 0 && st.Size == 9
 	})
-	// The kernel's cached pages are dropped by the invalidator, after Free
-	// returns; until then a read is served from them (the same content).
+	// Opening a placeholder drops the kernel's cached pages, so the first
+	// read downloads it even before the invalidator has (see
+	// TestOpenDropsStubPages).
 	calls := e.r.Calls(remotetest.OpOpen, "docs/report.md")
-	eventually(t, "a freed file downloaded again when read", func() bool {
-		if b, err = os.ReadFile(e.p("docs/report.md")); err != nil || string(b) != "# Report\n" {
-			t.Fatalf("read after free = %q, %v", b, err)
-		}
-		return e.r.Calls(remotetest.OpOpen, "docs/report.md") == calls+1
-	})
+	if b, err = os.ReadFile(e.p("docs/report.md")); err != nil || string(b) != "# Report\n" {
+		t.Fatalf("read after free = %q, %v", b, err)
+	}
+	if got := e.r.Calls(remotetest.OpOpen, "docs/report.md"); got != calls+1 {
+		t.Errorf("read after free: %d downloads, want 1", got-calls)
+	}
 
 	d, _ := e.db.LookupPath(ctx, "docs")
 	if err := e.nodes.Pin(ctx, d.ID, true); err != nil {
@@ -973,5 +988,75 @@ func TestFreeAndPinThroughMount(t *testing.T) {
 	}
 	if st := xattr(t, e.p("docs/deep/er/file.bin")); st != StatusCloudOnly {
 		t.Errorf("status of a pinned stub %s", st)
+	}
+}
+
+// A freed file whose pages are still in the kernel's page cache, because
+// the invalidation sent when it was freed never reached the kernel, is
+// still read through the daemon, and downloaded, on the next open: Open
+// doesn't keep the cache of a placeholder.
+func TestOpenDropsStubPages(t *testing.T) {
+	e := mount(t, true)
+	ctx := context.Background()
+	const rel, want = "docs/report.md", "# Report\n"
+	n, err := e.db.LookupPath(ctx, rel)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b, err := os.ReadFile(e.p(rel)); err != nil || string(b) != want {
+		t.Fatalf("read = %q, %v", b, err)
+	}
+	e.mu.Lock()
+	e.blockInval = func(c nodemgr.Change) bool { return c.ID == n.ID && c.Content }
+	e.mu.Unlock()
+	// The kernel sends the release after close returns.
+	eventually(t, "free once closed", func() bool {
+		res, err := e.nodes.Free(ctx, n.ID, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res.Files == 1
+	})
+	calls := e.r.Calls(remotetest.OpOpen, rel)
+	if b, err := os.ReadFile(e.p(rel)); err != nil || string(b) != want {
+		t.Fatalf("read after free = %q, %v", b, err)
+	}
+	if got := e.r.Calls(remotetest.OpOpen, rel); got != calls+1 {
+		t.Errorf("read after free: %d downloads, want 1 (served from stale pages)", got-calls)
+	}
+	if st := xattr(t, e.p(rel)); st == StatusCloudOnly {
+		t.Errorf("status after reading a freed file: %s", st)
+	}
+}
+
+// Read-only opens, probes included, keep the kernel's page cache of a
+// downloaded file, and only of a downloaded one.
+func TestOpenKeepCache(t *testing.T) {
+	e := mount(t, true)
+	ctx := context.Background()
+	n, err := e.db.LookupPath(ctx, "hello.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Open is called directly: the flags of its reply can't be seen
+	// through the mount.
+	keeps := func(flags int) bool {
+		t.Helper()
+		nd := &node{fsys: e.fsys, id: n.ID}
+		fh, fl, errno := nd.Open(ctx, uint32(flags))
+		if errno != 0 {
+			t.Fatalf("open: %v", errno)
+		}
+		nd.Release(ctx, fh)
+		return fl&fuse.FOPEN_KEEP_CACHE != 0
+	}
+	if keeps(syscall.O_RDONLY) || keeps(syscall.O_RDONLY|syscall.O_NOATIME) {
+		t.Error("an open of a placeholder keeps the cache")
+	}
+	if b, err := os.ReadFile(e.p("hello.txt")); err != nil || string(b) != "hello, world\n" {
+		t.Fatalf("read = %q, %v", b, err)
+	}
+	if !keeps(syscall.O_RDONLY) || !keeps(syscall.O_RDONLY|syscall.O_NOATIME) {
+		t.Error("an open of a downloaded file drops the cache")
 	}
 }

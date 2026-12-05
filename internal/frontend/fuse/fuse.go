@@ -520,6 +520,28 @@ func (n *node) Open(ctx context.Context, flags uint32) (fs.FileHandle, uint32, s
 		h.counted = true
 	}
 	if !h.writable {
+		if n.cloudOnly(ctx) {
+			// Without FOPEN_KEEP_CACHE the kernel drops the inode's cached
+			// pages at open, so the first read reaches us and downloads
+			// the file. Pages left from before it was freed are stale: the
+			// invalidation sent when it was freed is asynchronous and can
+			// be dropped, and a read served from them would leave the file
+			// cloud-only while it looks readable.
+			//
+			// The same goes for probes: they never download, so a probe of
+			// a placeholder gets an error rather than old content.
+			//
+			// The kernel drops the pages of the whole inode, not just this
+			// handle's. Another handle reading the file then reads through
+			// us again, which downloads it once and serves the same
+			// content. A writable handle has no dirty pages to lose: the
+			// mount doesn't use writeback caching, so its writes have
+			// already reached us.
+			//
+			// If the file is downloaded between this check and the open,
+			// its pages are dropped once for nothing, which is harmless.
+			return h, 0, 0
+		}
 		// Nothing changes content under a reader except writes through
 		// this mount, which keep the kernel's page cache up to date.
 		return h, fuse.FOPEN_KEEP_CACHE, 0
@@ -535,6 +557,14 @@ func (n *node) Open(ctx context.Context, flags uint32) (fs.FileHandle, uint32, s
 	}
 	nodes.OpenWriter(n.id)
 	return h, 0, 0
+}
+
+// cloudOnly reports whether the node is a placeholder with no local
+// content, from the database alone (Open never touches the network). If
+// the lookup fails it says yes: dropping cached pages is always safe.
+func (n *node) cloudOnly(ctx context.Context) bool {
+	sn, err := n.fsys.opts.DB.Get(ctx, n.id)
+	return err != nil || sn.State == store.StateStub
 }
 
 func (n *node) file(ctx context.Context, h *handle) (*os.File, syscall.Errno) {
