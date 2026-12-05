@@ -202,6 +202,9 @@ func (e *statusError) Error() string {
 	return fmt.Sprintf("onedrive: %s: %s %s", e.text, e.code, e.message)
 }
 
+// HTTPStatus returns the reply's status, which remote.IsRefusal reads.
+func (e *statusError) HTTPStatus() int { return e.status }
+
 // decode reads a Graph response into out, or turns it into an error.
 func decode(resp *http.Response, out any) error {
 	defer resp.Body.Close()
