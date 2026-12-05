@@ -52,6 +52,7 @@ Known hangs:
 
 - **Work on a branch and open a PR per issue or fix.** Don't push to `main` unless asked.
 - **Label every issue** with the label that fits its kind (`bug`, `enhancement`, `documentation`, …). If none of the existing labels (`gh label list`) fits, ask before creating one.
+- **Record dependencies between issues as GitHub blockers**, not only in the text: when an issue can't start until another is done, mark it "blocked by" that issue. `/implement-unblocked` (`.claude/commands/`) picks up only issues with no open blocker. From the CLI: `gh api graphql -f query='mutation($i:ID!,$b:ID!){addBlockedBy(input:{issueId:$i,blockingIssueId:$b}){issue{number}}}' -f i=<blocked issue's node ID> -f b=<blocker's node ID>`; `gh issue view <n> --json id` gives a node ID.
 - **Record decisions on the issue or PR:** what was decided, what differs from the issue, known limits. Follow-up work gets its own issue. Update PLAN.md only when the architecture or requirements it describes change.
 - **No placeholder UI:** a menu or tray action is added only in the milestone whose daemon support backs it. No disabled or "coming soon" items.
 - **Status follows sync-client conventions** (OneDrive, Dropbox, …); only the branding (mark, brand colour) must be distinct. The project is MIT-licensed, so assets must be original or under a licence compatible with MIT.
