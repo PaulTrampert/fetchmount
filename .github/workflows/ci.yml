@@ -14,14 +14,17 @@
 #   PaulTrampert/github-workflows); each packaging target maps it to its
 #   distribution's format. The two lines are needed in each job because
 #   a workflow-level `env` can't read job outputs.
-# - Release files: the job uploads them with actions/upload-artifact.
-#   The Release workflow (release.yml) runs this workflow, downloads every
-#   artifact of that run and attaches every file in them to the release,
-#   so a new packaging job needs no change to release.yml. Release assets
-#   are one flat list: directories inside an artifact are dropped, and
-#   file names must be unique across all artifacts (put the version,
-#   architecture or distribution in them). An artifact whose name starts
-#   with `internal-` (logs, intermediate files) is not released.
+# - Release files: the job uploads them with actions/upload-artifact, as
+#   an artifact whose name starts with `release-` (release-tarballs,
+#   release-arch, release-deb-<distro>, release-rpm-fedora<NN>). The
+#   Release workflow (release.yml) runs this workflow, downloads the
+#   run's artifacts and attaches every file of every `release-*` artifact
+#   to the release, so a new packaging job needs no change to release.yml.
+#   Other artifacts (logs, intermediate files) are not released. Release
+#   assets are one flat list: directories inside an artifact are dropped,
+#   and file names must be unique across all artifacts (put the version,
+#   architecture or distribution in them). Upload real files, not
+#   symlinks.
 name: CI
 
 on:
@@ -69,7 +72,7 @@ jobs:
       - run: make tarball TARBALL_ARCH=arm64
       - uses: actions/upload-artifact@v4
         with:
-          name: tarballs
+          name: release-tarballs
           path: dist/*.tar.gz
           if-no-files-found: error
 

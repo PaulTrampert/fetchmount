@@ -20,7 +20,7 @@
 #
 # The run builds and packages that commit again through ci.yml, with the
 # version recalculated there, then tags v<version> and creates the release
-# with every file from the run's artifacts (the rules for those are at the
+# with every file from the run's release-* artifacts (the rules are at the
 # top of ci.yml) and notes from the commits since the previous tag. If
 # main moved since step 1, the head of main at the time of the run is what
 # gets released.
@@ -97,19 +97,17 @@ jobs:
 
       - uses: actions/download-artifact@v4
         with:
+          pattern: release-*
           path: artifacts
 
-      # Every file of every artifact, except artifacts named internal-*.
-      # Release assets are a flat list, so a file name may appear once.
+      # Every file of every release-* artifact. Release assets are a flat
+      # list, so a file name may appear once.
       - name: Collect the release files
         run: |
           shopt -s nullglob
           : > files
-          for dir in artifacts/*/; do
-            name=$(basename "$dir")
-            case $name in
-              internal-*) echo "Not released: artifact $name"; continue ;;
-            esac
+          for dir in artifacts/release-*/; do
+            echo "Released: artifact $(basename "$dir")"
             find "$dir" -type f >> files
           done
           if [ ! -s files ]; then
