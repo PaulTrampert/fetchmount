@@ -108,6 +108,56 @@ jobs:
         env:
           QT_QPA_PLATFORM: offscreen
 
+  deb:
+    name: deb packages (${{ matrix.release }})
+    runs-on: ubuntu-latest
+    # Built on each release, since the Dolphin plugins link against its KF6.
+    # These are the releases that ship both PySide6 and KF6 (#27).
+    container: ${{ matrix.image }}
+    needs: version
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { image: "debian:13", release: debian13 }
+          - { image: "ubuntu:26.04", release: ubuntu2604 }
+          - { image: "ubuntu:26.10", release: ubuntu2610 }
+    steps:
+      - name: Install build dependencies
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: >-
+          apt-get update -q && apt-get install -y -q --no-install-recommends
+          git make ca-certificates dpkg-dev lintian
+          cmake g++ extra-cmake-modules qt6-base-dev
+          libkf6kio-dev libkf6coreaddons-dev libkf6i18n-dev
+      - uses: actions/checkout@v4
+      # The checkout belongs to the runner's user, not the container's root.
+      - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: make deb
+      - name: lintian
+        run: lintian --fail-on error dist/deb/*.deb
+      # Checks that the dependencies resolve and cover the tray's imports.
+      # The mount isn't tested here: there's no /dev/fuse.
+      - name: Install the packages
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: apt-get install -y -q ./dist/deb/*.deb
+      - name: The tray's imports
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: packaging/deb/check-imports.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-deb-${{ matrix.release }}
+          path: dist/deb/*.deb
+          if-no-files-found: error
+
   arch:
     name: Arch packages and pacman repository
     runs-on: ubuntu-latest
