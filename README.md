@@ -20,6 +20,27 @@ Each synced folder is a **profile**: a folder on a **remote** (a service and an 
 
 ## Install
 
+### Debian and Ubuntu
+
+Each [release](https://github.com/PaulTrampert/fetchmount/releases) has deb packages for Debian 13, Ubuntu 26.04 and Ubuntu 26.10. These are the oldest releases that ship both PySide6 (for the tray) and KF6 (for the Dolphin plugins). Every package's version ends with the release it was built for: `+deb13`, `+ubuntu26.04` or `+ubuntu26.10`. Download the ones for your release:
+
+| Package | Contents | Install it for |
+|---|---|---|
+| `fetchmount` | the daemon, the `fetchmount` command, the systemd user unit, icons | always |
+| `fetchmount-tray` | the tray icon and the app | any desktop |
+| `fetchmount-dolphin` | emblems and menu actions in Dolphin | Plasma |
+| `fetchmount-nautilus` | emblems and menu actions in Files (Nautilus) | GNOME |
+| `fetchmount-nemo` | emblems and menu actions in Nemo | Cinnamon |
+| `fetchmount-caja` | emblems and menu actions in Caja | MATE |
+
+Then install them with apt, from the folder you downloaded them to, which also installs what they depend on:
+
+```sh
+sudo apt install ./fetchmount_*.deb ./fetchmount-tray_*.deb ./fetchmount-dolphin_*.deb
+```
+
+On GNOME, tray icons only show with the AppIndicator extension (`gnome-shell-extension-appindicator`, enabled in *Extensions*). Log out and back in afterwards so that the tray starts and the file manager loads its plugin. Debian 12 and Ubuntu 24.04 have neither PySide6 nor KF6 and get no packages. There is no apt repository yet, so updates are installed the same way.
+
 ### From source
 
 | Dependency | Version | Needed for |

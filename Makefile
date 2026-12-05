@@ -8,7 +8,7 @@ SYSCONFDIR ?= /etc
 DESTDIR ?=
 
 .PHONY: build test test-fuse test-tray test-fm test-install e2e-tools vet e2e clean tarball \
-	install install-cli install-tray install-nautilus install-nemo install-caja install-dolphin
+	deb install install-cli install-tray install-nautilus install-nemo install-caja install-dolphin
 
 # Stripped: every rclone backend is linked in, and the symbol tables
 # would add 35 MB to each binary (panics still name functions).
@@ -134,3 +134,10 @@ tarball:
 	tar -C $(DIST)/$(TARBALL)/root --owner=0 --group=0 --numeric-owner --no-recursion \
 		-T $(DIST)/$(TARBALL)/files -czf $(DIST)/$(TARBALL).tar.gz
 	rm -rf $(DIST)/$(TARBALL)
+
+# deb packages for the Debian or Ubuntu release this runs on (#27):
+# packaging/deb/build.sh, into dist/deb. VERSION becomes the Debian version
+# there (0.0.2-branch-3 becomes 0.0.2~branch.3), plus the release
+# (+deb13, +ubuntu26.04).
+deb: build
+	VERSION='$(VERSION)' BIN='$(BIN)' packaging/deb/build.sh
