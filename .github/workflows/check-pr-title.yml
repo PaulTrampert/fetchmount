@@ -1,0 +1,17 @@
+# Every PR title starts with its change level, which sets the next version
+# (#31; README.md, Versioning). The allowed prefixes are in
+# .github/pr-title-checker-config.json, read from main: during the alpha
+# only (PATCH).
+name: Check PR title
+
+on:
+  pull_request_target:
+    types: [opened, edited, reopened, synchronize]
+
+permissions:
+  pull-requests: write
+  contents: read
+
+jobs:
+  check-pr-title:
+    uses: PaulTrampert/github-workflows/.github/workflows/check-pr-title.yml@main
