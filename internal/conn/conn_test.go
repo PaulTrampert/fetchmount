@@ -335,3 +335,34 @@ func TestThrottled(t *testing.T) {
 		t.Errorf("throttling replaced AuthFailed: %v", m.State())
 	}
 }
+
+var errRefused = errors.New("invalidRequest: invalidResourceId: ObjectHandle is Invalid")
+
+// A request the remote answered with a refusal for that item counts as a
+// success: no Degraded, no probe (issue #49). A failure still degrades.
+func TestRefusalIsAnAnswer(t *testing.T) {
+	p := &fakeProbe{mode: "ok"}
+	m := start(t, p, Options{Refused: func(err error) bool { return errors.Is(err, errRefused) }})
+	waitState(t, m, Online, time.Second)
+	var changes atomic.Int32
+	m.Subscribe(func(State) { changes.Add(1) })
+	probes := p.n()
+	for range 5 {
+		m.Report(errRefused)
+	}
+	time.Sleep(50 * time.Millisecond)
+	if m.State() != Online || changes.Load() != 0 || p.n() != probes {
+		t.Errorf("after refusals: state %v, %d changes, %d probes", m.State(), changes.Load(), p.n()-probes)
+	}
+
+	// The probe hangs, so only reports move the state here.
+	p.set("hang")
+	m.Report(errors.New("connection reset by peer"))
+	if m.State() != Degraded {
+		t.Errorf("after a failure: %v", m.State())
+	}
+	m.Report(errRefused)
+	if m.State() != Online {
+		t.Errorf("after a refusal while degraded: %v", m.State())
+	}
+}

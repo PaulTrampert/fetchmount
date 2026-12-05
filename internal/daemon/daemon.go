@@ -270,6 +270,7 @@ func newMonitor(r remote.Remote, p *config.Profile, log *slog.Logger) *conn.Moni
 		Log:          log,
 		IsAuth:       remote.IsAuthError,
 		Throttle:     remote.ThrottleOf,
+		Refused:      remote.IsRefusal,
 		Probe: func(ctx context.Context) error {
 			_, err := r.List(ctx, "")
 			return err

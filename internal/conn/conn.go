@@ -113,7 +113,12 @@ type Options struct {
 	// if the remote didn't say how long to wait (default 1m): long enough
 	// not to flicker between requests that rclone retries.
 	ThrottleHold time.Duration
-	Log          *slog.Logger
+	// Refused tells an error that is the remote's answer refusing one
+	// item (forbidden, invalid for this item, …) apart from one that says
+	// something about reaching it. Report counts such an answer as a
+	// success. Nil: never.
+	Refused func(error) bool
+	Log     *slog.Logger
 }
 
 // Monitor tracks connectivity to one remote.
@@ -205,7 +210,19 @@ func (m *Monitor) Subscribe(f func(State)) {
 // offline, because one failed request may just be a bad file. Callers
 // should not report errors that say nothing about connectivity (not found,
 // cancelled by the user, …).
+//
+// An error that Options.Refused recognises as the remote refusing one item
+// counts as a success rather than as nothing: the service received the
+// request and answered it, which is the same evidence of reachability a
+// success gives (and what the change feed already does for an expired
+// cursor). It is decided here rather than by each caller so that every
+// caller follows the same rule (issue #49: a folder the remote always
+// refused to list made the state flip between Online and Degraded every
+// few seconds).
 func (m *Monitor) Report(err error) {
+	if err != nil && m.o.Refused != nil && m.o.Refused(err) {
+		err = nil
+	}
 	if err == nil {
 		m.mu.Lock()
 		m.lastOK = time.Now()
