@@ -47,6 +47,13 @@ func (e *env) download(t *testing.T, p string) int64 {
 	return n.ID
 }
 
+// settled waits for the node manager to finish the change it is making.
+// A move from the remote is committed to the database first and its
+// backing file renamed after, both under the manager's lock, so has and
+// idOf can see an item in its new place before its content is there. Gen
+// takes that lock.
+func (e *env) settled() { e.nodes.Gen() }
+
 func (e *env) content(p string) string {
 	b, _ := os.ReadFile(filepath.Join(e.root, p))
 	return string(b)
@@ -81,6 +88,7 @@ func TestFeedFollowsMoves(t *testing.T) {
 		t.Fatal(err)
 	}
 	eventually(t, "moves followed", func() bool { return e.has("renamed.txt") && e.has("e/b.txt") })
+	e.settled()
 	if e.has("a.txt") || e.has("d/b.txt") {
 		t.Error("old names still there")
 	}
@@ -99,6 +107,7 @@ func TestFeedFollowsMoves(t *testing.T) {
 		t.Fatal(err)
 	}
 	eventually(t, "folder moved into a new folder", func() bool { return e.has("new/deeper/e/b.txt") })
+	e.settled()
 	if e.idOf("new/deeper/e/b.txt") != b || e.content("new/deeper/e/b.txt") != "b" {
 		t.Error("the file in the moved folder lost its download")
 	}
