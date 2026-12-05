@@ -43,7 +43,7 @@ Each synced folder is a **profile**: a folder on a **remote** (a service and an 
 | Qt 6: Core, DBus, Widgets | 6 | `install-dolphin` |
 | KF6: KIO, CoreAddons, I18n | 6 | `install-dolphin` |
 
-`build` is `make build`. `make install` installs the CLI, the tray and the Nautilus, Nemo and Caja extensions (each extension only does something if its file manager is installed), and `make install-dolphin` installs the Dolphin plugins. "Any" means no minimum is known. Everything has been tested on Fedora 43.
+`build` is `make build`. `make install` installs the CLI, the tray and the Nautilus, Nemo and Caja extensions (each extension only does something if its file manager is installed), and `make install-dolphin` installs the Dolphin plugins. `make install` is the sum of `install-cli`, `install-tray`, `install-nautilus`, `install-nemo` and `install-caja`, the parts the packages are split into, if you want only some of them. "Any" means no minimum is known. Everything has been tested on Fedora 43.
 
 On Fedora, for example:
 

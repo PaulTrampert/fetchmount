@@ -17,7 +17,6 @@ OUT=artifacts/$PROTO
 mkdir -p "$OUT"
 : > "$OUT/e2e.log"
 
-CLIENT_VM=fetchmount-e2e-client
 CLIENT_IP=192.168.77.11
 
 vagrant up server client || exit 1
@@ -35,7 +34,7 @@ log() { echo "== $*" | tee -a "$OUT/e2e.log"; }
 
 link() {
   log "network cable: $1"
-  VBoxManage controlvm "$CLIENT_VM" setlinkstate2 "$1"
+  VBoxManage controlvm "$(cat .vagrant/machines/client/virtualbox/id)" setlinkstate2 "$1"
   sleep 2
 }
 
