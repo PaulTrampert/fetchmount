@@ -23,6 +23,8 @@ test/e2e/run.sh webdav   # re-run one protocol against the current bin/
 
 FUSE mount tests (`-tags fuse`) run **only inside the e2e VM**, never on the host.
 
+Each git worktree gets its own VMs and e2e network (`test/vm_instance.rb`), so worktrees can run the VM suites side by side. Run `vagrant destroy -f` in `test/e2e` and `test/desktop` before removing a worktree, or its VMs are left behind.
+
 ## Running long tests: check for hangs
 
 The VM suites take tens of minutes, so run them in the background. **While one runs, check on it every few minutes. Don't just wait for the completion notice.** A hung run looks exactly like a slow one until you look.
