@@ -689,6 +689,23 @@ func TestProfileXattr(t *testing.T) {
 	}
 }
 
+// The folder icon names are on the root only.
+func TestFolderIconsXattr(t *testing.T) {
+	e := mountWith(t, true, func(o *Options) { o.FolderIcons = "folder-onedrive folder-cloud folder-remote" })
+	buf := make([]byte, 128)
+	n, err := syscall.Getxattr(e.mnt, FolderIconsXattr, buf)
+	if err != nil || string(buf[:n]) != "folder-onedrive folder-cloud folder-remote" {
+		t.Errorf("folder icons = %q, %v", buf[:n], err)
+	}
+	if _, err := syscall.Getxattr(e.p("docs"), FolderIconsXattr, buf); !errors.Is(err, syscall.ENODATA) {
+		t.Errorf("folder icons on a folder: %v", err)
+	}
+	n, err = syscall.Listxattr(e.mnt, buf)
+	if err != nil || !strings.Contains(string(buf[:n]), FolderIconsXattr+"\x00") {
+		t.Errorf("listxattr on the root = %q, %v", buf[:n], err)
+	}
+}
+
 // Changes made on the remote by someone else show through the mount after
 // a refresh, including new content of a file already read (and cached by
 // the kernel).

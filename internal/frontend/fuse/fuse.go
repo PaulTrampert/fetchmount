@@ -53,6 +53,11 @@ const ConnectivityXattr = "user.fetchmount.connectivity"
 // Options.Profile). File managers badge the root with it.
 const ProfileXattr = "user.fetchmount.profile"
 
+// FolderIconsXattr, on the mount root only, lists the icon names to try
+// for the folder, best first, separated by spaces (Options.FolderIcons).
+// File managers pick the first their icon theme has.
+const FolderIconsXattr = "user.fetchmount.folder-icons"
+
 // Status values reported through StatusXattr (see package status).
 const (
 	StatusCloudOnly = status.CloudOnly
@@ -87,6 +92,8 @@ type Options struct {
 	Conn *conn.Monitor
 	// Profile, if set, returns the profile's state for ProfileXattr.
 	Profile func(ctx context.Context) (string, error)
+	// FolderIcons, if set, is the value of FolderIconsXattr.
+	FolderIcons string
 	// Activity, if set, says which files are syncing or failed to sync.
 	Activity *activity.Tracker
 	// NoHydrate, if set, names processes that get EIO instead of
@@ -1009,6 +1016,8 @@ func (n *node) Getxattr(ctx context.Context, attr string, dest []byte) (uint32, 
 		if v, err = n.fsys.opts.Profile(ctx); err != nil {
 			return 0, errno(err)
 		}
+	case attr == FolderIconsXattr && n.id == store.RootID && n.fsys.opts.FolderIcons != "":
+		v = n.fsys.opts.FolderIcons
 	default:
 		return 0, syscall.ENODATA
 	}
@@ -1033,6 +1042,9 @@ func (n *node) Listxattr(ctx context.Context, dest []byte) (uint32, syscall.Errn
 	}
 	if n.id == store.RootID && n.fsys.opts.Profile != nil {
 		v += ProfileXattr + "\x00"
+	}
+	if n.id == store.RootID && n.fsys.opts.FolderIcons != "" {
+		v += FolderIconsXattr + "\x00"
 	}
 	return xattrValue(v, dest)
 }

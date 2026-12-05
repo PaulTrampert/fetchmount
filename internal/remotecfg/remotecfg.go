@@ -182,6 +182,29 @@ func NameOf(spec string) string {
 	return p.Name
 }
 
+// Kind returns the backend type of the remote a spec names, and its
+// vendor setting (webdav), or "" for what isn't known. A connection string
+// (":sftp,host=x:path") gives its type. The type is that of the named
+// remote itself: a crypt or alias remote is "crypt" or "alias", whatever
+// it wraps.
+func Kind(spec string) (typ, vendor string) {
+	p, err := fspath.Parse(spec)
+	if err != nil || p.Name == "" {
+		return "", ""
+	}
+	if strings.HasPrefix(p.Name, ":") {
+		typ, _, _ = strings.Cut(p.Name[1:], ",")
+		return typ, ""
+	}
+	get := func(key string) string {
+		if v, ok := config.LoadedData().GetValue(p.Name, key); ok {
+			return v
+		}
+		return os.Getenv("RCLONE_CONFIG_" + strings.ToUpper(strings.ReplaceAll(p.Name, "-", "_")) + "_" + strings.ToUpper(key))
+	}
+	return get("type"), get("vendor")
+}
+
 // CheckName returns an error if name can't be used for a new remote.
 func CheckName(name string) error {
 	if err := fspath.CheckConfigName(name); err != nil {

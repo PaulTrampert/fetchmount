@@ -357,6 +357,8 @@ Status is **also** exposed as the xattr `user.fetchmount.status` on every path (
 
 The mount root also has `user.fetchmount.profile`: the profile's state as a whole, one of `attention` (conflicts, or the sign-in was refused), `error` (failed transfers), `paused`, `offline`, `syncing` (transfers running or changes waiting) and `synced`, most urgent first. It mirrors the tray's icon logic for one profile, and `GetProfileInfo` has it as `state`. When it changes, the root is named in the next `StatusChanged`, so file managers can badge the folder itself (issue #18).
 
+The mount root also has `user.fetchmount.folder-icons`: the icon names to try for the folder, best first, space-separated (`internal/foldericon`): the provider's branded folder (`folder-onedrive`, `folder-gdrive`, `folder-dropbox`, or `folder-owncloud`/`folder-nextcloud` for webdav by vendor), then `folder-cloud`, then `folder-remote`. File managers pick the first their icon theme has (issue #18).
+
 ### 10.2 Status badges
 Badge set: *cloud-only (stub)*, *available locally*, *pinned*, *syncing*, *pending upload (offline)*, *conflict*, *error*, *online-only document*. **Ship our own `emblem-fetchmount-*` SVGs in `hicolor` for every state and use only those names.** Standard names aren't portable: Breeze has no `emblem-default` or `emblem-synchronizing`, and Dolphin silently drew no overlay for them (S0, [report](docs/spikes/S0-desktop.md)). The tray icon has the same problem (`folder-cloud` is missing from Adwaita).
 

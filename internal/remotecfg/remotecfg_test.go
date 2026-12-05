@@ -92,6 +92,30 @@ func value(name, key string) string {
 	return v
 }
 
+func TestKind(t *testing.T) {
+	setup(t)
+	config.LoadedData().SetValue("od", "type", "onedrive")
+	config.LoadedData().SetValue("nc", "type", "webdav")
+	config.LoadedData().SetValue("nc", "vendor", "nextcloud")
+	config.LoadedData().SetValue("secret", "type", "crypt")
+	config.LoadedData().SetValue("secret", "remote", "od:private")
+	t.Setenv("RCLONE_CONFIG_ENV_REMOTE_TYPE", "dropbox")
+	for _, tc := range []struct{ spec, typ, vendor string }{
+		{"od:", "onedrive", ""},
+		{"nc:Documents", "webdav", "nextcloud"},
+		{"secret:", "crypt", ""},
+		{"env-remote:x", "dropbox", ""},
+		{":sftp,host=example.com:data", "sftp", ""},
+		{"missing:", "", ""},
+		{"/local/path", "", ""},
+	} {
+		typ, vendor := Kind(tc.spec)
+		if typ != tc.typ || vendor != tc.vendor {
+			t.Errorf("Kind(%q) = %q, %q; want %q, %q", tc.spec, typ, vendor, tc.typ, tc.vendor)
+		}
+	}
+}
+
 func TestDefaultPath(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", "/cfg")
 	t.Setenv(EnvPath, "")
