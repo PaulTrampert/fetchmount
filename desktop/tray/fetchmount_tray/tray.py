@@ -123,7 +123,12 @@ class Tray(QObject):
         m.addAction("Quit").triggered.connect(self._quit)
 
     def _submenu(self, title: str) -> QMenu:
-        sub = self.menu.addMenu(title)
+        # Made in Python rather than with addMenu(title): PySide isn't told
+        # when Qt deletes a menu Qt made, and on PySide6 6.10 (Fedora 43)
+        # the wrappers of such submenus were later marked deleted while the
+        # menus were still alive, so deleteLater() on them raised.
+        sub = QMenu(title, self.menu)
+        self.menu.addMenu(sub)
         self._submenus.append(sub)
         return sub
 
