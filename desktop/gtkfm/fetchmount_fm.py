@@ -17,6 +17,15 @@ InfoProvider and MenuProvider and passes everything here.
   items can't show a check mark, so a pinned selection gets "✓ " in front
   of the label), Free Up Space, and on a file in conflict the conflict's
   choices. A pinned folder shows the pinned emblem (its status is "dir").
+- Folder icon: the mount root gets an icon from the user's theme (a
+  branded or cloud folder), through GVfs metadata
+  (metadata::custom-icon-name). The daemon lists the names to try in the
+  root's user.fetchmount.folder-icons xattr; the first one the file
+  manager's own icon theme has wins, so it follows theme changes. An icon
+  the user set is never replaced: metadata::fetchmount-icon records the
+  name we set, and the icon is changed only while it is empty or still
+  ours. GVfs keeps the metadata by path, so the icon stays while the
+  daemon is stopped.
 
 Entries that come or go on the remote need nothing here: the daemon makes
 the kernel raise inotify events for them, which the file manager watches.
@@ -35,6 +44,9 @@ OBJECT_PATH = "/org/fetchmount/Daemon"
 STATUS_XATTR = "user.fetchmount.status"
 PINNED_XATTR = "user.fetchmount.pinned"
 PROFILE_XATTR = "user.fetchmount.profile"
+FOLDER_ICONS_XATTR = "user.fetchmount.folder-icons"
+ICON_KEY = "metadata::custom-icon-name"
+OURS_KEY = "metadata::fetchmount-icon"
 
 # Statuses that have a badge; "dir" has none (unless it is pinned).
 SHOWN = ("cloud-only", "local", "pinned", "pending-upload", "syncing", "conflict", "error", "local-only")
@@ -144,6 +156,71 @@ def profile_state(root):
 def folder_emblem(state):
     """The mount root's emblem for the profile's state, or "" for none."""
     return "emblem-fetchmount-folder-" + state if state in FOLDER_SHOWN else ""
+def folder_icons(root):
+    """The icon names the daemon suggests for a mount root, best first."""
+    try:
+        return os.getxattr(root, FOLDER_ICONS_XATTR).decode().split()
+    except OSError:
+        return []
+
+
+def theme_has_icon(name):
+    """Whether the file manager's icon theme (or one it inherits from) has
+    an icon called name; None if there is no theme to ask."""
+    try:
+        from gi.repository import Gtk
+        if Gtk.get_major_version() >= 4:
+            from gi.repository import Gdk
+            display = Gdk.Display.get_default()
+            if display is None:
+                return None
+            theme = Gtk.IconTheme.get_for_display(display)
+        else:
+            theme = Gtk.IconTheme.get_default()
+        if theme is None:
+            return None
+        return theme.has_icon(name)
+    except Exception as e:  # no GTK loaded in this process
+        log("no icon theme", e)
+        return None
+
+
+def pick_icon(names, has):
+    """The first of names the theme has, "" for none, or None if the theme
+    can't be asked."""
+    for n in names:
+        found = has(n)
+        if found is None:
+            return None
+        if found:
+            return n
+    return ""
+
+
+def icon_change(current, ours, want):
+    """What to set metadata::custom-icon-name to ("" to unset it), or None
+    to leave it: it is right already, or it is the user's own."""
+    if current and current != ours:
+        return None
+    if current == want and ours == want:
+        return None
+    return want
+
+
+def read_icon_metadata(path):
+    """The folder's (custom-icon-name, fetchmount-icon) metadata."""
+    info = Gio.File.new_for_path(path).query_info("metadata::*", Gio.FileQueryInfoFlags.NONE, None)
+    return info.get_attribute_string(ICON_KEY) or "", info.get_attribute_string(OURS_KEY) or ""
+
+
+def write_icon_metadata(path, name):
+    """Sets (or with name "", removes) our icon and its marker."""
+    f = Gio.File.new_for_path(path)
+    for key in (ICON_KEY, OURS_KEY):
+        if name:
+            f.set_attribute_string(key, name, Gio.FileQueryInfoFlags.NONE, None)
+        else:
+            f.set_attribute(key, Gio.FileAttributeType.INVALID, None, Gio.FileQueryInfoFlags.NONE, None)
 
 
 def emblem(st, is_pinned=False):
@@ -216,6 +293,10 @@ class Core:
         self.status = status
         self.pinned = pinned
         self.profile_state = profile_state
+        self.folder_icons = folder_icons
+        self.has_icon = theme_has_icon
+        self.read_icon = read_icon_metadata
+        self.write_icon = write_icon_metadata
         self.seen = {}
         self.bus = bus
         if self.bus is None:
@@ -237,8 +318,11 @@ class Core:
         path = loc.get_path() if loc is not None else None
         if not path:
             return
-        if self.mounts.find(path) is None:
+        mount = self.mounts.find(path)
+        if mount is None:
             return
+        if path == mount[0]:
+            self._folder_icon(path)
         if len(self.seen) > self.MAX_SEEN:
             self.seen.clear()
         self.seen[path] = fi
@@ -246,6 +330,28 @@ class Core:
         if e:
             fi.add_emblem(e)
         log("overlay", path, e)
+
+    def _folder_icon(self, root):
+        """Sets the mount root's icon from the theme, unless the user set
+        one. Resolved again each time the root is shown, which follows
+        icon theme changes."""
+        names = self.folder_icons(root)
+        if not names:
+            return  # a daemon without the xattr
+        want = pick_icon(names, self.has_icon)
+        if want is None:
+            return
+        try:
+            current, ours = self.read_icon(root)
+            change = icon_change(current, ours, want)
+            if change is None:
+                if current != ours:
+                    log("folder icon", root, "kept the user's", current)
+                return
+            self.write_icon(root, change)
+            log("folder icon", root, change or "(none)")
+        except GLib.Error as e:
+            log("folder icon failed", root, e.message)
 
     def _emblem(self, path):
         mount = self.mounts.find(path)
