@@ -20,6 +20,7 @@ import (
 
 	"github.com/PaulTrampert/fetchmount/internal/backing"
 	"github.com/PaulTrampert/fetchmount/internal/config"
+	"github.com/PaulTrampert/fetchmount/internal/daemon"
 	"github.com/PaulTrampert/fetchmount/internal/dbusapi"
 	"github.com/PaulTrampert/fetchmount/internal/remotecfg"
 	"github.com/PaulTrampert/fetchmount/internal/store"
@@ -424,8 +425,13 @@ func profileRemoveCmd(cfgPath *string) *cobra.Command {
 					return err
 				}
 				fmt.Fprintf(out, "Deleted %s.\n", p.Local)
-			} else if err := keepFiles(p.Local, out); err != nil {
-				return err
+			} else {
+				if err := removeFolderIcon(p.Local); err != nil {
+					return err
+				}
+				if err := keepFiles(p.Local, out); err != nil {
+					return err
+				}
 			}
 			if err := os.RemoveAll(stateDir); err != nil {
 				return err
@@ -437,6 +443,22 @@ func profileRemoveCmd(cfgPath *string) *cobra.Command {
 	cmd.Flags().BoolVar(&force, "force", false, "remove it even if changes haven't been sent to the remote")
 	cmd.Flags().BoolVarP(&yes, "yes", "y", false, "don't ask before deleting the local folder")
 	return cmd
+}
+
+// removeFolderIcon takes the icon fetchmount set out of the folder's
+// .directory, and removes the file if nothing else is left in it. An icon
+// the user set is kept. Call it with the folder unmounted.
+func removeFolderIcon(root string) error {
+	if _, err := os.Stat(filepath.Join(root, backing.InternalDir)); err != nil {
+		return nil // never used as a store: nothing of ours
+	}
+	back, err := backing.Open(root)
+	if err != nil {
+		return err
+	}
+	defer back.Close()
+	_, err = daemon.UpdateFolderIcon(back, "", false)
+	return err
 }
 
 // keepFiles turns a profile's folder into a plain one: stubs (cloud-only

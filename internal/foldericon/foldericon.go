@@ -190,12 +190,7 @@ func (t Theme) has(theme, name string) bool {
 // kdeglobals that sets it ($XDG_CONFIG_HOME, then $XDG_CONFIG_DIRS), else
 // breeze.
 func KDETheme() string {
-	var dirs []string
-	if d := os.Getenv("XDG_CONFIG_HOME"); d != "" {
-		dirs = append(dirs, d)
-	} else if home, err := os.UserHomeDir(); err == nil {
-		dirs = append(dirs, filepath.Join(home, ".config"))
-	}
+	dirs := []string{ConfigHome()}
 	cfgDirs := os.Getenv("XDG_CONFIG_DIRS")
 	if cfgDirs == "" {
 		cfgDirs = "/etc/xdg"

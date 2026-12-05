@@ -163,6 +163,51 @@ eventually 20 "offline: Dolphin repaints the folder" root_emblem_is offline
 sudo $S/online.sh; fetchmount refresh > /dev/null 2>&1
 eventually 20 "back online: synced again" root_emblem_is synced
 
+echo "== top-level folder: icon from KDE's theme (#64)"
+# The icon of Dolphin's item for the folder, as our plugin logs it when the
+# item's menu opens: AT-SPI doesn't expose item icons.
+root_icon_is() {
+  local before; before=$(wc -l < "$log")
+  # (No actions are offered with the daemon stopped: only the icons line.)
+  $S/context_menu.sh Cloud > /dev/null 2>&1; escape
+  tail -n +"$((before + 1))" "$log" | grep "fetchmount.dolphin: icons" | tail -1 | grep -qF "\"$C=$1\""
+}
+dir_icon_is() { grep -qx "Icon=$1" $C/.directory; }
+remote_has_no_directory() { sudo test ! -e /home/remote/data/.directory; }
+set_theme() { kwriteconfig6 --file kdeglobals --group Icons --key Theme "$1"; }
+# The profile is SFTP (no branded name): Breeze has folder-cloud.
+eventually 10 "Dolphin shows the folder with Breeze's folder-cloud" root_icon_is folder-cloud
+{ echo "mine" >> $C/.directory; } 2> /dev/null && fail "the root's .directory is read-only" || pass "the root's .directory is read-only"
+fetchmount refresh > /dev/null
+remote_has_no_directory && pass "the root's .directory isn't uploaded" || fail "the root's .directory isn't uploaded"
+set_theme Adwaita   # only folder-remote
+eventually 10 "a theme change rewrites it (Adwaita: folder-remote)" dir_icon_is folder-remote
+eventually 10 "and Dolphin shows the new icon" root_icon_is folder-remote
+set_theme breeze
+eventually 10 "back to Breeze: folder-cloud" root_icon_is folder-cloud
+# The file is real, underneath the mount: Dolphin shows the icon while
+# the daemon is stopped too.
+systemctl --user stop fetchmountd@work
+eventually 10 "the daemon stopped" bash -c "! mountpoint -q $C"
+$S/apps.sh "$HOME" > /dev/null
+eventually 20 "daemon stopped: Dolphin still shows folder-cloud" root_icon_is folder-cloud
+# An icon the user set (while stopped: the file is read-only in the mount)
+# is kept.
+printf '[Desktop Entry]\nIcon=folder-red\n' > $C/.directory
+systemctl --user start fetchmountd@work
+eventually 10 "the daemon started" bash -c "mountpoint -q $C"
+set_theme Adwaita
+sleep 3
+dir_icon_is folder-red && pass "an icon the user set is kept" || fail "an icon the user set is kept: $(grep Icon= $C/.directory)"
+set_theme breeze
+$S/apps.sh "$HOME" > /dev/null
+eventually 10 "Dolphin shows the user's icon" root_icon_is folder-red
+# Back to ours, for the next run.
+systemctl --user stop fetchmountd@work
+rm -f $C/.directory
+systemctl --user start fetchmountd@work
+kwriteconfig6 --file kdeglobals --group Icons --key Theme --delete
+
 echo
 if ((failed)); then echo "SCENARIO FAILED"; exit 1; fi
 echo "SCENARIO PASSED"

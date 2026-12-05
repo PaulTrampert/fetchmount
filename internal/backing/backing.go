@@ -306,6 +306,33 @@ func (d *Dir) createIn(dir, prefix string) (*os.File, string, error) {
 	return nil, "", fmt.Errorf("backing: can't create a file in %s", dir)
 }
 
+// WriteFile replaces rel with a file holding data, atomically: it is
+// written in .fetchmount/tmp first, so a reader never sees half of it and
+// the node manager never finds a stray file at the root.
+func (d *Dir) WriteFile(rel string, data []byte, mode uint32) error {
+	f, tmp, err := d.createIn(TmpDir, "write")
+	if err != nil {
+		return err
+	}
+	if _, err := f.Write(data); err != nil {
+		d.Discard(f, tmp)
+		return err
+	}
+	if err := f.Chmod(os.FileMode(mode & 0o777)); err != nil {
+		d.Discard(f, tmp)
+		return err
+	}
+	if err := f.Close(); err != nil {
+		unix.Unlinkat(d.fd, tmp, 0)
+		return err
+	}
+	if err := d.Rename(tmp, rel); err != nil {
+		unix.Unlinkat(d.fd, tmp, 0)
+		return err
+	}
+	return nil
+}
+
 // Discard closes and removes a temporary file.
 func (d *Dir) Discard(f *os.File, rel string) {
 	f.Close()

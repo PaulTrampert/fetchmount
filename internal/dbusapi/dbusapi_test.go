@@ -199,6 +199,31 @@ func TestNotRunning(t *testing.T) {
 	}
 }
 
+func TestFolderIconChanged(t *testing.T) {
+	s, _, _, cc := setup(t)
+	cc.AddMatchSignal(dbus.WithMatchInterface(KDirNotify))
+	cc.AddMatchSignal(dbus.WithMatchInterface(Iface), dbus.WithMatchMember("StatusChanged"))
+	ch := make(chan *dbus.Signal, 10)
+	cc.Signal(ch)
+	s.FolderIconChanged()
+	got := map[string]any{}
+	timeout := time.After(2 * time.Second)
+	for len(got) < 2 {
+		select {
+		case sig := <-ch:
+			got[sig.Name] = sig.Body[0]
+		case <-timeout:
+			t.Fatalf("signals %v", got)
+		}
+	}
+	if v, _ := got[KDirNotify+".FilesChanged"].([]string); len(v) != 1 || v[0] != "file:///home/u/Cloud" {
+		t.Errorf("FilesChanged %v", got[KDirNotify+".FilesChanged"])
+	}
+	if v, _ := got[Iface+".StatusChanged"].([]string); len(v) != 1 || v[0] != "/home/u/Cloud" {
+		t.Errorf("StatusChanged %v", got[Iface+".StatusChanged"])
+	}
+}
+
 func TestDirChanged(t *testing.T) {
 	s, _, _, cc := setup(t)
 	cc.AddMatchSignal(dbus.WithMatchInterface(KDirNotify))

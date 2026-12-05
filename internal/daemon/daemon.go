@@ -123,6 +123,9 @@ func Run(ctx context.Context, o Options) error {
 	if err := nodes.Recover(ctx); err != nil {
 		return fmt.Errorf("recover: %w", err)
 	}
+	// After Recover, which forgets a .directory synced before the name
+	// was reserved.
+	writeFolderIcon(back, p, log)
 	// M0 kept content in a cache under the state directory; it has been
 	// reconciled away (those files are stubs again).
 	if err := os.RemoveAll(filepath.Join(o.StateDir, "cache")); err != nil {
@@ -221,6 +224,15 @@ func Run(ctx context.Context, o Options) error {
 		desk.connectivity(s)
 	})
 	go mon.Run(wctx)
+	// KDE's icon theme may change while the daemon runs.
+	if err := foldericon.WatchKDE(wctx, time.Second, func() {
+		if writeFolderIcon(back, p, log) {
+			f.FolderIconChanged()
+			desk.folderIconChanged()
+		}
+	}); err != nil {
+		log.Warn("not watching KDE's icon theme", "err", err)
+	}
 	// rclone waits out throttling inside its calls; its responses say so.
 	go remote.ThrottleWatch(2*time.Second, wctx.Done(), func() { mon.Throttled(0) })
 	go watcher.Run(wctx, w.Done())

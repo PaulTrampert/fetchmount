@@ -102,7 +102,8 @@ tree_matches() { # every manifest entry exists with the right type and size
     fi
   done < "$WORK/manifest.tree"
   # Work/, Shared/ and Space/ are where the tests make changes; they aren't in the manifest.
-  [ "$(find "$MNT" -mindepth 1 \( -path "$MNT/Work" -o -path "$MNT/Shared" -o -path "$MNT/Space" \) -prune -o -print | wc -l)" = "$(wc -l < "$WORK/manifest.tree")" ] ||
+  # Nor is the root's .directory, the daemon's own (the folder's icon in Dolphin).
+  [ "$(find "$MNT" -mindepth 1 \( -path "$MNT/Work" -o -path "$MNT/Shared" -o -path "$MNT/Space" -o -path "$MNT/.directory" \) -prune -o -print | wc -l)" = "$(wc -l < "$WORK/manifest.tree")" ] ||
     { echo "  entry count differs"; bad=1; }
   [ "$bad" = 0 ]
 }

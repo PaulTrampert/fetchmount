@@ -205,9 +205,12 @@ func TestNodeMutations(t *testing.T) {
 	d.ApplyListing(ctx, RootID, []Entry{
 		{Name: "old", Kind: KindFile, Size: 3, MTime: mt, RemoteID: "rid", Hash: "md5:o"},
 		{Name: ReservedName, Kind: KindDir},
+		{Name: FolderIconName, Kind: KindFile, Size: 3},
 	})
-	if _, err := d.Lookup(ctx, RootID, ReservedName); !errors.Is(err, ErrNotFound) {
-		t.Error("reserved name listed at the root")
+	for _, name := range []string{ReservedName, FolderIconName} {
+		if _, err := d.Lookup(ctx, RootID, name); !errors.Is(err, ErrNotFound) {
+			t.Errorf("reserved name %s listed at the root", name)
+		}
 	}
 	old, _ := d.Lookup(ctx, RootID, "old")
 	if !old.OnRemote || old.LocalOnly {
