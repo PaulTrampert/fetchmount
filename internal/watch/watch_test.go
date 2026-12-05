@@ -198,7 +198,7 @@ func TestListingFailure(t *testing.T) {
 	var fail atomic.Bool
 	fail.Store(true)
 	e.r.SetFault(func(ctx context.Context, op, p string) error {
-		if op == remotetest.OpList && p == "d" && fail.Load() {
+		if op == remotetest.OpList && p == "" && fail.Load() {
 			return errors.New("boom")
 		}
 		return nil
@@ -210,6 +210,90 @@ func TestListingFailure(t *testing.T) {
 	fail.Store(false)
 	if err := e.w.Refresh(context.Background()); err != nil || !e.has("d/b.txt") {
 		t.Errorf("after recovery: %v", err)
+	}
+}
+
+// A folder the remote never lets us list (a OneDrive Personal Vault) is
+// skipped, keeping what is known of it, and the rest is listed (#50).
+func TestPollSkipsUnlistableFolder(t *testing.T) {
+	e := setup(t, Options{})
+	ctx := context.Background()
+	e.r.AddFile("e/c.txt", "c")
+	e.run(t)
+	e.firstListing(t)
+	var fail atomic.Bool
+	fail.Store(true)
+	e.r.SetFault(func(ctx context.Context, op, p string) error {
+		if op == remotetest.OpList && p == "d" && fail.Load() {
+			return errors.New("access denied")
+		}
+		return nil
+	})
+	e.r.AddFile("d/sub/new.txt", "n")
+	e.r.AddFile("e/new.txt", "n")
+	e.r.AddFile("top.txt", "t")
+	before := e.r.Calls(remotetest.OpList, "d")
+	if err := e.w.Refresh(ctx); err != nil {
+		t.Fatalf("a folder that can't be listed failed the poll: %v", err)
+	}
+	if !e.has("e/new.txt") || !e.has("top.txt") {
+		t.Error("other folders not listed")
+	}
+	if !e.has("d/b.txt") {
+		t.Error("the skipped folder's contents were dropped")
+	}
+	if e.has("d/sub") {
+		t.Error("the skipped folder was listed")
+	}
+	if n := e.r.Calls(remotetest.OpList, "d") - before; n != 2 {
+		t.Errorf("d listed %d times in one poll, want 2", n)
+	}
+	fail.Store(false)
+	if err := e.w.Refresh(ctx); err != nil || !e.has("d/sub/new.txt") {
+		t.Errorf("after recovery: %v", err)
+	}
+}
+
+// A folder that failed for a moment is tried again before the poll ends.
+func TestPollRetriesSkippedFolder(t *testing.T) {
+	e := setup(t, Options{})
+	var fails atomic.Int32
+	fails.Store(1)
+	e.r.SetFault(func(ctx context.Context, op, p string) error {
+		if op == remotetest.OpList && p == "d" && fails.Add(-1) >= 0 {
+			return errors.New("connection reset")
+		}
+		return nil
+	})
+	e.run(t)
+	if err := e.w.Refresh(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if !e.has("d/b.txt") {
+		t.Error("the folder wasn't listed on the second try")
+	}
+}
+
+// If the remote stops answering during a poll, the folders that failed
+// aren't skipped: the poll fails, to be tried again.
+func TestPollFailsWhenRemoteStopsAnswering(t *testing.T) {
+	e := setup(t, Options{})
+	var down atomic.Bool
+	e.r.SetFault(func(ctx context.Context, op, p string) error {
+		if op != remotetest.OpList {
+			return nil
+		}
+		if p == "" && e.r.Calls(remotetest.OpList, "") > 1 {
+			down.Store(true)
+		}
+		if p == "d" || down.Load() {
+			return errors.New("network down")
+		}
+		return nil
+	})
+	e.run(t)
+	if err := e.w.Refresh(context.Background()); err == nil {
+		t.Error("the poll succeeded while the remote wasn't answering")
 	}
 }
 

@@ -2,6 +2,7 @@ package watch
 
 import (
 	"context"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -227,5 +228,28 @@ func TestFeedSameIDInTwoPlaces(t *testing.T) {
 	}
 	if e.idOf("d/b.txt") != b {
 		t.Error("an item still in its place was moved")
+	}
+}
+
+// A folder that can't be listed doesn't stop the feed: the cursor is
+// stored after a full listing that skipped it, and later changes next to
+// it are applied (#50).
+func TestFeedWithUnlistableFolder(t *testing.T) {
+	e := setupFeed(t)
+	e.r.SetFault(func(ctx context.Context, op, p string) error {
+		if op == remotetest.OpList && p == "d" {
+			return errors.New("access denied")
+		}
+		return nil
+	})
+	e.run(t)
+	eventually(t, "cursor stored", func() bool { return e.w.storedCursor(context.Background()) != "" })
+	if !e.has("a.txt") || !e.has("d") {
+		t.Error("the first listing is incomplete")
+	}
+	e.r.AddFile("later.txt", "x")
+	eventually(t, "a change next to the folder", func() bool { return e.has("later.txt") })
+	if e.polls.Load() != 1 {
+		t.Errorf("%d full listings, want 1", e.polls.Load())
 	}
 }

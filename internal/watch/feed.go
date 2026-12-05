@@ -196,7 +196,7 @@ func (w *Watcher) applyChanges(ctx context.Context, changes []service.Change) er
 			return out, err
 		}
 		for _, id := range dirs {
-			if _, err := w.walkWith(ctx, id, unlisted, before); err != nil {
+			if _, _, err := w.walkWith(ctx, id, unlisted, before); err != nil {
 				return err
 			}
 		}

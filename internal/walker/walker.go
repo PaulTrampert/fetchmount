@@ -32,6 +32,12 @@ type Walker struct {
 	// Retry policy for background listings that fail.
 	MaxAttempts int
 	Backoff     func(attempt int) time.Duration
+	// MaxRetries is how many times Retry gives a directory that was given
+	// up on a new round of attempts. Some directories can never be listed
+	// (a OneDrive Personal Vault), and until a refusal can be told apart
+	// from a lost connection, each of their failures can make the remote
+	// look offline and come back, which calls Retry again.
+	MaxRetries int
 	// OnListed, if set, is called after each directory's listing is in the
 	// DB (the node manager creates the new stubs in the local directory).
 	OnListed func(ctx context.Context, dir int64) error
@@ -43,6 +49,8 @@ type Walker struct {
 	queued   map[int64]bool
 	inflight map[int64]bool
 	attempts map[int64]int
+	given    map[int64]bool // given up on (counted in failed)
+	retries  map[int64]int  // rounds Retry has given a directory
 	waiters  map[int64][]chan error
 	pending  int // queued + in flight + waiting to retry
 	failed   int
@@ -60,12 +68,15 @@ func New(db *store.DB, r remote.Remote, workers int, log *slog.Logger) *Walker {
 	w := &Walker{
 		db: db, r: r, workers: workers, log: log,
 		MaxAttempts: 5,
+		MaxRetries:  3,
 		Backoff: func(a int) time.Duration {
 			return min(time.Second<<a, time.Minute)
 		},
 		queued:   map[int64]bool{},
 		inflight: map[int64]bool{},
 		attempts: map[int64]int{},
+		given:    map[int64]bool{},
+		retries:  map[int64]int{},
 		waiters:  map[int64][]chan error{},
 		done:     make(chan struct{}),
 	}
@@ -109,8 +120,11 @@ func (w *Walker) Start(ctx context.Context) error {
 }
 
 // Retry queues again every directory that is still unlisted, e.g. those
-// that were given up on while the remote was offline. It does nothing
-// before Start or after the walker stops.
+// that were given up on while the remote was offline. A directory that was
+// given up on gets a fresh round of attempts, but only MaxRetries times:
+// one that fails every round is left until the next start or until it is
+// opened (WaitListed). The watcher's full listings still try it too. It
+// does nothing before Start or after the walker stops.
 func (w *Walker) Retry() {
 	w.mu.Lock()
 	ctx, stopped := w.ctx, w.stopped
@@ -125,16 +139,26 @@ func (w *Walker) Retry() {
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	n := 0
+	n, kept := 0, 0
 	for _, id := range ids {
-		if !w.queued[id] && !w.inflight[id] {
-			w.enqueueLocked(id, false)
-			n++
+		if w.queued[id] || w.inflight[id] {
+			continue
 		}
+		if w.given[id] {
+			if w.retries[id] >= w.MaxRetries {
+				kept++
+				continue
+			}
+			w.retries[id]++
+			delete(w.given, id)
+			delete(w.attempts, id)
+			w.failed--
+		}
+		w.enqueueLocked(id, false)
+		n++
 	}
 	if n > 0 {
-		w.failed = 0
-		w.log.Info("retrying unlisted directories", "dirs", n)
+		w.log.Info("retrying unlisted directories", "dirs", n, "still_given_up", kept)
 	}
 }
 
@@ -257,12 +281,22 @@ func (w *Walker) worker(ctx context.Context) {
 		case err == nil, ctx.Err() != nil:
 			delete(w.attempts, id)
 			w.pending--
+			if err == nil {
+				delete(w.retries, id)
+				if w.given[id] {
+					delete(w.given, id)
+					w.failed--
+				}
+			}
 		default:
 			w.attempts[id]++
 			a := w.attempts[id]
 			if a >= w.MaxAttempts || errors.Is(err, remote.ErrNotFound) || errors.Is(err, store.ErrNotFound) {
 				w.log.Warn("listing failed; giving up until next start or access", "node", id, "attempts", a, "err", err)
-				w.failed++
+				if !w.given[id] {
+					w.given[id] = true
+					w.failed++
+				}
 				w.pending--
 			} else {
 				d := w.Backoff(a)
