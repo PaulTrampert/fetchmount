@@ -21,6 +21,39 @@ Each synced folder is a **profile**: a folder on a **remote** (a service and an 
 
 ## Install
 
+### Which packages
+
+The packages are split by what they depend on, not by desktop. Install `fetchmount` and the packages for the desktop and file manager you use:
+
+| Package | Contents | Install it for |
+|---|---|---|
+| `fetchmount` | the daemon, the CLI, the systemd user unit, icons | always; on its own for a headless machine |
+| `fetchmount-tray` | the tray icon and the app | any desktop |
+| `fetchmount-dolphin` | emblems and menu actions in Dolphin | Plasma |
+| `fetchmount-nautilus` | emblems and menu actions in Files | GNOME |
+| `fetchmount-nemo` | emblems and menu actions in Nemo | Cinnamon |
+| `fetchmount-caja` | emblems and menu actions in Caja | MATE |
+
+The Nautilus, Nemo and Caja packages bring in the tray. The Dolphin one doesn't, so install `fetchmount-tray` with it. On GNOME, the tray icon also needs the AppIndicator extension (`gnome-shell-extension-appindicator`), enabled. Log out and back in after installing, so that the tray starts and the file manager loads its extension.
+
+### Arch Linux
+
+The releases carry a pacman repository, for x86_64 only so far. Add it to `/etc/pacman.conf`:
+
+```ini
+[fetchmount]
+SigLevel = Optional TrustAll
+Server = https://github.com/PaulTrampert/fetchmount/releases/latest/download
+```
+
+The packages and the repository aren't signed yet, which is what `SigLevel = Optional TrustAll` allows: pacman trusts whatever the server sends. Then install, for example on Plasma:
+
+```sh
+sudo pacman -Sy fetchmount fetchmount-tray fetchmount-dolphin
+```
+
+The repository always points at the newest release. To stay on an older one, use `Server = https://github.com/PaulTrampert/fetchmount/releases/download/v<version>` instead.
+
 ### From source
 
 | Dependency | Version | Needed for |
