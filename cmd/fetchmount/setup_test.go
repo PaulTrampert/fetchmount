@@ -32,6 +32,8 @@ func setupCLI(t *testing.T) (run func(in string, args ...string) (string, error)
 	t.Setenv("RCLONE_CONFIG", filepath.Join(dir, "rclone.conf"))
 	// Never the real session's daemons.
 	t.Setenv("DBUS_SESSION_BUS_ADDRESS", "unix:path="+filepath.Join(dir, "no-bus"))
+	// Nor the real session's GVfs metadata (profile remove).
+	fakeGIO(t)
 	return func(in string, args ...string) (string, error) {
 		root := rootCmd()
 		var out bytes.Buffer

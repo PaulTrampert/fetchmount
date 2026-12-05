@@ -217,7 +217,9 @@ class FolderRow(QFrame):
             login.toggled.connect(lambda on: self.act("login-on" if on else "login-off"))
             m.addAction(login)
             m.addAction(icon("text-x-log", "utilities-log-viewer"), "Show Log", lambda: self.act("log"))
-            m.addSeparator()
+        # Running or not: the CLI writes the folder's icon either way.
+        m.addAction(icon("folder-cloud", "folder"), "Reset Folder Icon", lambda: self.act("reset-icon"))
+        m.addSeparator()
         if self.provider is not None and self.f.remote_name:
             if self.provider.oauth:
                 m.addAction(icon("dialog-password"), "Sign In Again…", lambda: self.act("signin"))
@@ -439,6 +441,13 @@ class MainWindow(QWidget):
             self._unit(f, ["enable" if what == "login-on" else "disable", f.name], "Changing start at login")
         elif what == "log":
             self.open_dialog(LogDialog(f.name, self))
+        elif what == "reset-icon":
+            # Quick, and nothing in the row changes: no busy state.
+            def done(ok: bool, out: str, err: str) -> None:
+                if not ok:
+                    self.error(f"Resetting the folder icon of {f.name} failed", cli.error_text(err))
+
+            cli.run(["folder-icon", "reset", f.name], done, self)
         elif what == "resolve":
             self.conflicts.present(f.live.bus_name if f.live is not None else None)
         elif what == "sync" and f.live is not None:

@@ -105,6 +105,11 @@ func (c *Client) Pause(ctx context.Context, paused bool) error {
 	return c.call(ctx, "Pause", paused).Err
 }
 
+// ResetFolderIcon sets the folder's icon again, over one the user set.
+func (c *Client) ResetFolderIcon(ctx context.Context) error {
+	return c.call(ctx, "ResetFolderIcon").Err
+}
+
 // Activity returns the recent events, newest first.
 func (c *Client) Activity(ctx context.Context) ([]ActivityEntry, error) {
 	var out []ActivityEntry
