@@ -49,10 +49,11 @@ func TestRefusedListingKeepsOnline(t *testing.T) {
 	refusal.ErrorInfo.Message = "ObjectHandle is Invalid"
 	setErr(fmt.Errorf("couldn't list files: %w", refusal))
 	ctx := context.Background()
+	// Whether Refresh fails doesn't matter here: since #50 a listing skips
+	// a folder it can't list and carries on. What matters is that the
+	// folder was tried and the profile stayed online.
 	for range 3 {
-		if err := m.watch.Refresh(ctx); err == nil {
-			t.Fatal("refused listing not reported")
-		}
+		m.watch.Refresh(ctx)
 	}
 	if r.Calls(remotetest.OpList, "vault") == 0 {
 		t.Fatal("the vault was never listed")
