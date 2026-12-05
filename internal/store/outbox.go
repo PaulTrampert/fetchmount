@@ -4,6 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"path"
+	"strings"
 	"time"
 )
 
@@ -11,8 +13,8 @@ import (
 type OpKind string
 
 // Outbox operations. Paths are remote paths captured when the op is
-// queued; ops run strictly in order, so replaying them on the remote
-// reproduces the local sequence of changes.
+// queued; ops run in order per path (see ReadyOp), so replaying them on the
+// remote reproduces the local sequence of changes to every path.
 const (
 	// OpUpload sends the node's current content to Path.
 	OpUpload OpKind = "upload"
@@ -171,6 +173,111 @@ func (t *Tx) FinishOp(id int64) error {
 // NextOp returns the op at the head of the outbox, or ErrNotFound.
 func (d *DB) NextOp(ctx context.Context) (*Op, error) {
 	return scanOp(d.db.QueryRowContext(ctx, `SELECT `+opCols+` FROM outbox ORDER BY id LIMIT 1`))
+}
+
+// Order is how ReadyOp chooses among the queued ops.
+type Order struct {
+	// FoldCase: the remote is case-insensitive, so paths that differ only
+	// in case are the same path.
+	FoldCase bool
+	// HoldUploads: the account is full. Every upload would fail as the
+	// last one did, so only the first upload that may run is offered (it
+	// finds out when there is space again); the others wait behind it.
+	// Other ops still run: a delete frees space, and mkdirs, moves and
+	// rmdirs take none.
+	HoldUploads bool
+}
+
+// ReadyOp returns the op to run next, or ErrNotFound if the outbox is
+// empty: the first op that is due and that no earlier op holds, or, if
+// none is due, the free op that is due soonest (to wait for).
+//
+// An op is held by every earlier op still queued (waiting, failing or
+// running) that touches any of its paths (its path or destination, as for
+// touching: the same path, an ancestor or a descendant). So the remote sees each path's changes in
+// the order they were made, a move waits for the ops on both of its paths,
+// and an op in a folder waits for the folder's mkdir; but one change the
+// remote keeps refusing (PLAN.md §8.9) doesn't hold changes to other
+// paths.
+//
+// Cost: the head of the queue is never held, so while it is due (almost
+// always, unless something is failing or waiting for its debounce) this is
+// one indexed row. Otherwise the queue is read in order, stopping at the
+// first op that can run, keeping a set of the paths seen so far and their
+// ancestors: O(n·d) for n queued ops at depth d, with no query per op.
+func (d *DB) ReadyOp(ctx context.Context, now time.Time, o Order) (*Op, error) {
+	head, err := d.NextOp(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if !head.NotBefore.After(now) {
+		return head, nil
+	}
+	rows, err := d.db.QueryContext(ctx, `SELECT `+opCols+` FROM outbox ORDER BY id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var (
+		seen   = map[string]bool{} // paths of earlier ops
+		inside = map[string]bool{} // their ancestors
+		upload bool                // HoldUploads: an earlier upload is free
+		next   *Op                 // the free op due soonest
+	)
+	for rows.Next() {
+		op, err := scanOp(rows)
+		if err != nil {
+			return nil, err
+		}
+		ps := []string{op.Path}
+		if op.Path2 != "" {
+			ps = append(ps, op.Path2)
+		}
+		if o.FoldCase {
+			for i, p := range ps {
+				ps[i] = strings.ToLower(p)
+			}
+		}
+		held := false
+		for _, p := range ps {
+			held = held || seen[p] || inside[p] || hasAncestor(seen, p)
+		}
+		if !held && o.HoldUploads && op.Kind == OpUpload {
+			held, upload = upload, true
+		}
+		for _, p := range ps {
+			seen[p] = true
+			for a := path.Dir(p); a != "." && a != "/" && !inside[a]; a = path.Dir(a) {
+				inside[a] = true
+			}
+		}
+		switch {
+		case held:
+		case !op.NotBefore.After(now):
+			return op, nil
+		case next == nil || op.NotBefore.Before(next.NotBefore):
+			next = op
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if next == nil {
+		// Unreachable (the head is never held), unless the queue changed
+		// between the two reads.
+		return head, nil
+	}
+	return next, nil
+}
+
+// hasAncestor reports whether any ancestor of p is in set.
+func hasAncestor(set map[string]bool, p string) bool {
+	for a := path.Dir(p); a != "." && a != "/"; a = path.Dir(a) {
+		if set[a] {
+			return true
+		}
+	}
+	return false
 }
 
 // ClaimOp marks an op as running, so it isn't merged with or dropped.

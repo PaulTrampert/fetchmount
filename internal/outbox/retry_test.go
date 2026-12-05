@@ -32,27 +32,28 @@ func (e *env) attempted(t *testing.T, n int) *store.Op {
 }
 
 // A change that fails for far longer than the old give-up point (#76) is
-// kept, with the changes behind it, and goes through once the fault
-// clears. Every kind of op.
+// kept, and goes through once the fault clears; an unrelated change queued
+// behind it doesn't wait for it (#79). Every kind of op.
 func TestNeverGivesUp(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
 		fault string
+		fp    string // the path the fault hook sees
 		op    func(*testing.T, *env) store.Op
 		done  func(*env) bool
 	}{
-		{"upload", remotetest.OpPut,
+		{"upload", remotetest.OpPut, "new.txt",
 			func(t *testing.T, e *env) store.Op {
 				return store.Op{Kind: store.OpUpload, NodeID: e.file(t, "new.txt", "data"), Path: "new.txt"}
 			},
 			func(e *env) bool { c, _ := e.r.Content("new.txt"); return c == "data" }},
-		{"mkdir", remotetest.OpMkdir,
+		{"mkdir", remotetest.OpMkdir, "d",
 			func(*testing.T, *env) store.Op { return store.Op{Kind: store.OpMkdir, Path: "d"} },
 			func(e *env) bool { return e.r.HasDir("d") }},
-		{"delete", remotetest.OpDelete,
+		{"delete", remotetest.OpDelete, "old.txt",
 			func(*testing.T, *env) store.Op { return store.Op{Kind: store.OpDelete, Path: "old.txt"} },
 			func(e *env) bool { _, ok := e.r.Content("old.txt"); return !ok }},
-		{"move", remotetest.OpMove,
+		{"move", remotetest.OpMove, "old.txt -> moved.txt",
 			func(*testing.T, *env) store.Op {
 				return store.Op{Kind: store.OpMove, Path: "old.txt", Path2: "moved.txt"}
 			},
@@ -64,19 +65,17 @@ func TestNeverGivesUp(t *testing.T) {
 			var fail atomic.Bool
 			fail.Store(true)
 			e.r.SetFault(func(ctx context.Context, op, p string) error {
-				if op == tc.fault && fail.Load() {
+				if op == tc.fault && p == tc.fp && fail.Load() {
 					return errors.New("permission denied")
 				}
 				return nil
 			})
 			e.run(t)
 			e.enqueue(t, tc.op(t, e), store.Op{Kind: store.OpMkdir, Path: "after"})
+			until(t, "the change behind the failing one ran", func() bool { return e.r.HasDir("after") })
 			e.attempted(t, 10)
-			if ops, _ := e.db.Outbox(context.Background()); len(ops) != 2 {
+			if ops, _ := e.db.Outbox(context.Background()); len(ops) != 1 {
 				t.Fatalf("queue %+v: a failing change was dropped", ops)
-			}
-			if e.r.HasDir("after") {
-				t.Error("the change behind the failing one ran first")
 			}
 			fail.Store(false)
 			e.drained(t)

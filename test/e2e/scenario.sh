@@ -309,6 +309,25 @@ writes)
     test -z "$(remote "find data -name '*.swp' -o -name '*~' -o -name 4913 -o -name '.goutputstream-*'")"
   check "synced files show as local" eventually 10 status_is Work/vim-me.txt local
   check "remote Work/ matches local Work/" eventually 10 work_trees_match
+
+  # A change the remote refuses holds only the changes on its own paths
+  # (#79): a file in a folder the server won't let us write to keeps
+  # failing, and a file saved after it elsewhere still goes up. Once the
+  # folder is writable again, Sync Now (refresh) sends it at once.
+  mkdir "$W/locked"
+  check "a new folder reaches the remote" eventually 30 remote test -d data/Work/locked
+  remote chmod 555 data/Work/locked
+  printf 'refused\n' > "$W/locked/refused.txt"
+  printf 'not held\n' > "$W/after-refused.txt"
+  check "an upload the server refuses shows as an error" eventually 30 status_is Work/locked/refused.txt error
+  check "a change saved after it elsewhere still reaches the remote" \
+    eventually 30 remote_is Work/after-refused.txt "not held"
+  check "the refused upload still waits" remote_gone Work/locked/refused.txt
+  remote chmod 755 data/Work/locked
+  check "Sync Now" sh -c "fetchmount refresh $PROFILE > /dev/null"
+  check "the refused upload goes once the server takes it" eventually 10 remote_is Work/locked/refused.txt refused
+  check "and is synced" eventually 10 status_is Work/locked/refused.txt local
+  check "remote Work/ still matches local Work/" eventually 10 work_trees_match
   ls -R "$MNT" > "$WORK/ls-R.online" # the baseline for the offline listing
   ;;
 
