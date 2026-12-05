@@ -1,6 +1,7 @@
 # fetchmount
 
 [![CI](https://github.com/PaulTrampert/fetchmount/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/PaulTrampert/fetchmount/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/PaulTrampert/fetchmount)](https://github.com/PaulTrampert/fetchmount/releases/latest)
 
 fetchmount makes a folder on a remote store look like a local folder on Linux. Every file and folder shows up straight away, and a file's content is downloaded the first time a program reads it. From then on it stays on the device and syncs both ways. It works with OneDrive, Google Drive, Nextcloud, SFTP, SMB, WebDAV and the other services rclone supports, uses rclone's code as a library (the `rclone` program isn't needed), and comes with a tray app and status emblems for Dolphin, Files (Nautilus), Nemo and Caja.
 
@@ -104,6 +105,26 @@ fetchmount profile remove docs
 ```
 
 Inside a profile's folder, or with only one profile, commands don't need the profile's name. `fetchmount --help` lists every command. [docs/remotes.md](docs/remotes.md) covers setting up each kind of service, where remotes are kept, and the `--json` output for scripts.
+
+## Versioning
+
+Versions are `MAJOR.MINOR.PATCH`, and the number says how far along fetchmount is:
+
+| Phase | Versions | What it means |
+|---|---|---|
+| Alpha | `0.0.x`, from `0.0.1` | It can lose data, and anything can change between releases, including the configuration and the database. Every release only increases the last number. |
+| Beta | `0.1.0` and up | The features are in and it is being hardened. A release that breaks something (configuration, the CLI, the D-Bus API) increases the middle number. |
+| Stable | `1.0.0` and up | Semantic versioning: breaking changes increase the first number, new features the middle one, fixes the last. |
+
+Releases are tagged `v<version>` and published on the [releases page](https://github.com/PaulTrampert/fetchmount/releases), with the tarballs and packages. None is marked as a pre-release, alpha and beta included: the version number says what phase it is from, and the pacman repository is served from the latest release.
+
+For contributors: the version is worked out from the titles of the PRs merged since the last release, each of which starts with its change level. Several merges between releases still make one step.
+
+- During the alpha, every PR title starts with `(PATCH)`, and the PR title check accepts nothing else.
+- The PR that starts the beta is titled `(MINOR)`. Before it, a `(PATCH)` PR adds `(MINOR)` to `.github/pr-title-checker-config.json`, because the check reads its settings from `main`. In beta, PRs that break something are `(MINOR)` and everything else `(PATCH)`.
+- The PR that starts the stable series is titled `(MAJOR)`, after a PR that adds `(MAJOR)` to the settings. From then on, `(MAJOR)`, `(MINOR)` and `(PATCH)` follow semantic versioning.
+
+Merging to `main` builds and packages with the next version, as workflow artifacts, but never tags or releases. A maintainer releases by running the *Release* workflow on `main` after running the VM tests against it. The checklist is at the top of [.github/workflows/release.yml](.github/workflows/release.yml).
 
 ## Building and testing
 
