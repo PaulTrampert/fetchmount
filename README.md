@@ -21,18 +21,42 @@ Each synced folder is a **profile**: a folder on a **remote** (a service and an 
 
 ## Install
 
-### Fedora
+### Which packages
 
-Each [release](https://github.com/PaulTrampert/fetchmount/releases) has rpms for Fedora 43. Download the ones for your desktop into an empty folder and install them with dnf, which pulls in what they depend on:
+The packages are split by what they depend on, not by desktop. Install `fetchmount` and the packages for the desktop and file manager you use:
 
 | Package | Contents | Install it for |
 |---|---|---|
-| `fetchmount` | the daemon, the CLI, the systemd user unit, icons | always |
-| `fetchmount-tray` | the tray app and its window | a desktop session (`fetchmount` recommends it) |
-| `fetchmount-dolphin` | badges and menu actions in Dolphin | Plasma |
-| `fetchmount-nautilus` | badges and menu actions in GNOME Files | GNOME |
-| `fetchmount-nemo` | badges and menu actions in Nemo | Cinnamon |
-| `fetchmount-caja` | badges and menu actions in Caja | MATE |
+| `fetchmount` | the daemon, the CLI, the systemd user unit, icons | always; on its own for a headless machine |
+| `fetchmount-tray` | the tray icon and the app | any desktop |
+| `fetchmount-dolphin` | emblems and menu actions in Dolphin | Plasma |
+| `fetchmount-nautilus` | emblems and menu actions in Files | GNOME |
+| `fetchmount-nemo` | emblems and menu actions in Nemo | Cinnamon |
+| `fetchmount-caja` | emblems and menu actions in Caja | MATE |
+
+The Nautilus, Nemo and Caja packages bring in the tray. The Dolphin one doesn't, so install `fetchmount-tray` with it. On GNOME, the tray icon also needs the AppIndicator extension (`gnome-shell-extension-appindicator`), enabled. Log out and back in after installing, so that the tray starts and the file manager loads its extension.
+
+### Arch Linux
+
+The releases carry a pacman repository, for x86_64 only so far. Add it to `/etc/pacman.conf`:
+
+```ini
+[fetchmount]
+SigLevel = Optional TrustAll
+Server = https://github.com/PaulTrampert/fetchmount/releases/latest/download
+```
+
+The packages and the repository aren't signed yet, which is what `SigLevel = Optional TrustAll` allows: pacman trusts whatever the server sends. Then install, for example on Plasma:
+
+```sh
+sudo pacman -Sy fetchmount fetchmount-tray fetchmount-dolphin
+```
+
+The repository always points at the newest release. To stay on an older one, use `Server = https://github.com/PaulTrampert/fetchmount/releases/download/v<version>` instead.
+
+### Fedora
+
+Each [release](https://github.com/PaulTrampert/fetchmount/releases) has rpms for Fedora 43 (x86_64), named as in [Which packages](#which-packages). Download the ones for your desktop into an empty folder and install them with dnf, which pulls in what they depend on:
 
 ```sh
 # Plasma
@@ -41,7 +65,7 @@ sudo dnf install ./fetchmount-0*.rpm ./fetchmount-tray-*.rpm ./fetchmount-dolphi
 sudo dnf install ./fetchmount-0*.rpm ./fetchmount-tray-*.rpm ./fetchmount-nautilus-*.rpm
 ```
 
-On GNOME, dnf also installs the AppIndicator extension, which the tray needs. Enable it in the Extensions app. The packages aren't signed, and there is no dnf repository yet, so updates are installed the same way. Log out and back in afterwards so that the tray starts and the file manager loads its plugin. `sudo dnf remove 'fetchmount*'` removes them again, and leaves your settings in `~/.config/fetchmount` and the downloaded files in your folders.
+On Fedora, `fetchmount` and `fetchmount-dolphin` recommend the tray, and on GNOME dnf also installs the AppIndicator extension; enable it in the Extensions app. The packages aren't signed, and there is no dnf repository yet, so updates are installed the same way. `sudo dnf remove 'fetchmount*'` removes them again, and leaves your settings in `~/.config/fetchmount` and the downloaded files in your folders.
 
 ### From source
 

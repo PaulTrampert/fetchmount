@@ -9,7 +9,8 @@ DESTDIR ?=
 
 .PHONY: build test test-fuse test-tray test-fm test-install e2e-tools vet e2e clean tarball rpm \
 	install install-cli install-tray install-nautilus install-nemo install-caja install-dolphin \
-	uninstall uninstall-cli uninstall-tray uninstall-nautilus uninstall-nemo uninstall-caja uninstall-dolphin
+	uninstall uninstall-cli uninstall-tray uninstall-nautilus uninstall-nemo uninstall-caja uninstall-dolphin \
+	arch-repo
 
 # Stripped: every rclone backend is linked in, and the symbol tables
 # would add 35 MB to each binary (panics still name functions).
@@ -181,6 +182,12 @@ tarball:
 	tar -C $(DIST)/$(TARBALL)/root --owner=0 --group=0 --numeric-owner --no-recursion \
 		-T $(DIST)/$(TARBALL)/files -czf $(DIST)/$(TARBALL).tar.gz
 	rm -rf $(DIST)/$(TARBALL)
+
+# The Arch packages and a pacman repository of them, in dist/arch/repo
+# (packaging/arch/build.sh). On Arch, as a user other than root. VERSION
+# maps to pkgver as packaging/arch/pkgver.sh describes.
+arch-repo:
+	packaging/arch/build.sh '$(VERSION)'
 
 # The rpms (#28), on Fedora: every package of the split, Dolphin plugins
 # included, into dist/rpm/. VERSION is mapped to an rpm Version by

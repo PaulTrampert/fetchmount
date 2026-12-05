@@ -1,0 +1,113 @@
+# Split packages for Arch (#26), one per set of dependencies rather than
+# per desktop: the tray is the same app everywhere, and Nautilus, Nemo and
+# Caja each serve more than one desktop. Built by `make arch-repo`
+# (packaging/arch/build.sh), which sets pkgver from VERSION and supplies
+# the source tarball from the checkout.
+pkgbase=fetchmount
+pkgname=(fetchmount fetchmount-tray fetchmount-dolphin fetchmount-nautilus fetchmount-nemo fetchmount-caja)
+pkgver=0.0.0
+pkgrel=1
+pkgdesc='On-demand sync of rclone remotes into a local folder'
+arch=(x86_64)
+url='https://github.com/PaulTrampert/fetchmount'
+license=(MIT)
+makedepends=(go cmake extra-cmake-modules qt6-base kio kcoreaddons ki18n)
+# The Go binaries are already stripped (-s -w): no debug package.
+options=(!debug)
+source=("$pkgbase-$pkgver.tar.gz")
+sha256sums=(SKIP)
+
+prepare() {
+  cd "$pkgbase-$pkgver"
+  export GOPATH="$srcdir/gopath"
+  go mod download
+}
+
+build() {
+  cd "$pkgbase-$pkgver"
+  export GOPATH="$srcdir/gopath"
+  # Arch's Go flags. With the Makefile's CGO_ENABLED=0 and -buildmode=pie,
+  # the binaries link no libraries but need glibc's dynamic loader to be
+  # relocated. Go's own linker gives them partial RELRO only, which namcap
+  # warns about.
+  export GOFLAGS='-buildmode=pie -mod=readonly -modcacherw'
+  make build
+  # Configured as install-dolphin does, so that package() doesn't rebuild.
+  cmake -S desktop/dolphin -B desktop/dolphin/build -DCMAKE_INSTALL_PREFIX=/usr \
+    -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF -Wno-dev
+  cmake --build desktop/dolphin/build
+}
+
+_license() {
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}
+
+package_fetchmount() {
+  pkgdesc='On-demand sync of rclone remotes into a local folder: daemon and CLI'
+  depends=(glibc fuse3 systemd hicolor-icon-theme)
+  optdepends=(
+    'fetchmount-tray: tray icon and app'
+    'fetchmount-dolphin: emblems and menu actions in Dolphin'
+    'fetchmount-nautilus: emblems and menu actions in GNOME Files'
+    'fetchmount-nemo: emblems and menu actions in Nemo'
+    'fetchmount-caja: emblems and menu actions in Caja'
+    'xdg-utils: open Google Docs link files in the browser'
+  )
+  cd "$pkgbase-$pkgver"
+  make install-cli PREFIX=/usr DESTDIR="$pkgdir"
+  _license
+}
+
+package_fetchmount-tray() {
+  pkgdesc='fetchmount tray icon and app'
+  arch=(any)
+  depends=(fetchmount python pyside6 shiboken6 python-dbus)
+  optdepends=(
+    'gnome-shell-extension-appindicator: tray icons on GNOME'
+    'meld: compare the two versions of a conflict (or kompare, kdiff3, diffuse)'
+  )
+  cd "$pkgbase-$pkgver"
+  make install-tray PREFIX=/usr SYSCONFDIR=/etc DESTDIR="$pkgdir"
+  _license
+}
+
+# The plugins talk only to the daemon, over D-Bus: the tray is suggested,
+# not required.
+package_fetchmount-dolphin() {
+  pkgdesc='fetchmount emblems and menu actions in Dolphin'
+  depends=(fetchmount qt6-base kio kcoreaddons ki18n glibc libstdc++)
+  optdepends=('fetchmount-tray: tray icon, app window and notifications')
+  cd "$pkgbase-$pkgver"
+  make install-dolphin PREFIX=/usr DESTDIR="$pkgdir"
+  _license
+}
+
+# The GTK file managers' extensions are shims around fetchmount_fm.py,
+# which comes with the tray. It needs PyGObject, which these packages bring
+# in: the tray itself doesn't use it (namcap flags it on the tray anyway).
+package_fetchmount-nautilus() {
+  pkgdesc='fetchmount emblems and menu actions in GNOME Files (Nautilus)'
+  arch=(any)
+  depends=(fetchmount-tray nautilus-python python python-gobject glib2)
+  cd "$pkgbase-$pkgver"
+  make install-nautilus PREFIX=/usr DESTDIR="$pkgdir"
+  _license
+}
+
+package_fetchmount-nemo() {
+  pkgdesc='fetchmount emblems and menu actions in Nemo'
+  arch=(any)
+  depends=(fetchmount-tray nemo-python python python-gobject glib2)
+  cd "$pkgbase-$pkgver"
+  make install-nemo PREFIX=/usr DESTDIR="$pkgdir"
+  _license
+}
+
+package_fetchmount-caja() {
+  pkgdesc='fetchmount emblems and menu actions in Caja'
+  arch=(any)
+  depends=(fetchmount-tray python-caja python python-gobject glib2)
+  cd "$pkgbase-$pkgver"
+  make install-caja PREFIX=/usr DESTDIR="$pkgdir"
+  _license
+}
