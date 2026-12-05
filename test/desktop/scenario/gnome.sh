@@ -180,8 +180,10 @@ fi
 echo "== top-level folder: the profile's state (#62)"
 # The folder's emblem as the file manager last asked for or repainted it.
 root_emblem_is() { grep -E "(overlay|repaint) \"?$C\"? " "$log" | tail -1 | grep -q -- "emblem-fetchmount-folder-$1"; }
-# GNOME Files shows the home folder, so the top-level folder is an item in it.
-go "$HOME"
+# The file manager shows the home folder, so the top-level folder is an
+# item in it. Restarted there: after the conflict window, keys typed into
+# the location bar can land in another window.
+$S/apps.sh "$HOME" > /dev/null
 eventually 10 "GNOME Files badges the top-level folder as synced" root_emblem_is synced
 fetchmount pause > /dev/null
 eventually 10 "paused: GNOME Files repaints the folder" root_emblem_is paused

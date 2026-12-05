@@ -149,10 +149,10 @@ fi
 echo "== top-level folder: the profile's state (#62)"
 # The folder's emblem as the file manager last asked for or repainted it.
 root_emblem_is() { grep -E "(overlay|repaint) \"?$C\"? " "$log" | tail -1 | grep -q -- "emblem-fetchmount-folder-$1"; }
-# Dolphin shows the home folder, so the top-level folder is an item in it.
-key 29:1 38:1 38:0 29:0; sleep 0.3          # Ctrl+L: the location bar
-ydotool type "$HOME" > /dev/null; key 28:1 28:0
-escape
+# The file manager shows the home folder, so the top-level folder is an
+# item in it. Restarted there: after the conflict window, keys typed into
+# the location bar can land in another window.
+$S/apps.sh "$HOME" > /dev/null
 eventually 10 "Dolphin badges the top-level folder as synced" root_emblem_is synced
 fetchmount pause > /dev/null
 eventually 10 "paused: Dolphin repaints the folder" root_emblem_is paused
