@@ -114,6 +114,9 @@ jobs:
     # Built on each release, since the Dolphin plugins link against its KF6.
     # These are the releases that ship both PySide6 and KF6 (#27).
     container: ${{ matrix.image }}
+    needs: version
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
     strategy:
       fail-fast: false
       matrix:
@@ -131,9 +134,6 @@ jobs:
           cmake g++ extra-cmake-modules qt6-base-dev
           libkf6kio-dev libkf6coreaddons-dev libkf6i18n-dev
       - uses: actions/checkout@v4
-        with:
-          # git describe in make's default VERSION needs the tags.
-          fetch-depth: 0
       # The checkout belongs to the runner's user, not the container's root.
       - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
       - uses: actions/setup-go@v5
