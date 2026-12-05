@@ -124,6 +124,9 @@ func TestConflicts(t *testing.T) {
 	if len(open) != 1 || open[0].ID != id1 || len(all) != 2 {
 		t.Errorf("open %d, all %d", len(open), len(all))
 	}
+	if n, err := d.ConflictCount(ctx); n != 1 || err != nil {
+		t.Errorf("ConflictCount = %d, %v", n, err)
+	}
 
 	// Deleting the copy settles it.
 	d.Update(ctx, func(tx *Tx) error { return tx.ResolveConflictsOf(8) })

@@ -46,6 +46,8 @@ type desktop struct {
 	bus *dbus.Conn
 	svc *dbusapi.Service
 	n   *notify.Notifier
+	// kick wakes watchProfile (see profileChanged).
+	kick chan struct{}
 }
 
 // SessionBus connects to the session bus (a variable for tests).
@@ -55,7 +57,7 @@ func newDesktop(ctx context.Context, p *config.Profile, log *slog.Logger, db *st
 	h *hydrate.Hydrator, watcher *watch.Watcher, mon *conn.Monitor, act *activity.Tracker, gate *pause.Gate,
 	keeper *space.Keeper, resumed func()) *desktop {
 	d := &desktop{p: p, log: log, db: db, nodes: nodes, h: h, watcher: watcher, mon: mon, act: act, gate: gate,
-		keeper: keeper, resumed: resumed}
+		keeper: keeper, resumed: resumed, kick: make(chan struct{}, 1)}
 	act.OnChange = d.activityChanged
 	act.OnEvent = func(activity.Event) {
 		if d.svc != nil {
@@ -70,6 +72,8 @@ func newDesktop(ctx context.Context, p *config.Profile, log *slog.Logger, db *st
 	d.bus = bus
 	if d.svc, err = dbusapi.Serve(bus, p.Name, p.Local, d); err != nil {
 		log.Warn("D-Bus API not available", "err", err)
+	} else {
+		go d.watchProfile(ctx)
 	}
 	d.n, err = notify.New(notify.Options{Conn: bus, Log: log, Profile: p.Name, Root: p.Local,
 		Resolve: func(id int64, keep string) error { return nodes.Resolve(context.Background(), id, keep) }})
@@ -90,6 +94,7 @@ func (d *desktop) close() {
 
 // changed is the node manager's OnChange (called with its lock held).
 func (d *desktop) changed(c node.Change) {
+	d.profileChanged() // the outbox, or a conflict copy
 	if d.svc == nil {
 		return
 	}
@@ -105,6 +110,7 @@ func (d *desktop) changed(c node.Change) {
 
 // conflict is the node manager's OnConflict (called with its lock held).
 func (d *desktop) conflict(c *store.Conflict) {
+	d.profileChanged()
 	if d.n != nil {
 		d.n.Conflict(c)
 	}
@@ -115,6 +121,7 @@ func (d *desktop) conflict(c *store.Conflict) {
 
 // resolved is the node manager's OnResolved (called with its lock held).
 func (d *desktop) resolved(id int64) {
+	d.profileChanged()
 	if d.n != nil {
 		d.n.Resolved(id)
 	}
@@ -131,6 +138,7 @@ func (d *desktop) unavailable(id int64) {
 }
 
 func (d *desktop) connectivity(s conn.State) {
+	d.profileChanged()
 	if d.n != nil {
 		if s == conn.AuthFailed {
 			d.n.AuthFailed()
@@ -146,6 +154,7 @@ func (d *desktop) connectivity(s conn.State) {
 // activityChanged is the tracker's OnChange: node id started or stopped
 // syncing, or failed.
 func (d *desktop) activityChanged(id int64) {
+	d.profileChanged()
 	if d.svc == nil {
 		return
 	}
@@ -268,10 +277,14 @@ func (d *desktop) Info(ctx context.Context) (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
+	// What the mount root's user.fetchmount.profile xattr says.
+	state := profileState(profileFacts{conflicts: len(cs), errors: errs, syncing: syncing, pending: len(ops),
+		paused: d.gate.Paused(), conn: d.mon.State()})
 	return map[string]any{
 		"name":          d.p.Name,
 		"local":         d.p.Local,
 		"remote":        d.p.Remote,
+		"state":         state,
 		"connectivity":  d.mon.State().String(),
 		"auth_error":    d.mon.AuthError(),
 		"watching":      watching,
@@ -331,6 +344,7 @@ func (d *desktop) Pause(ctx context.Context, paused bool) error {
 		return nil
 	}
 	d.log.Info("syncing paused", "paused", paused)
+	d.profileChanged()
 	if !paused && d.resumed != nil {
 		d.resumed()
 	}

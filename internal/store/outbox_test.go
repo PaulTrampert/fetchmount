@@ -128,6 +128,9 @@ func TestOutboxLifecycle(t *testing.T) {
 	}
 	enqueue(t, d, Op{Kind: OpMkdir, NodeID: 3, Path: "d"})
 	enqueue(t, d, Op{Kind: OpUpload, NodeID: 4, Path: "d/f"})
+	if n, err := d.OutboxLen(ctx); n != 2 || err != nil {
+		t.Errorf("OutboxLen = %d, %v", n, err)
+	}
 	o := mustHead(t, d)
 	if o.Kind != OpMkdir || o.NodeID != 3 || o.Running {
 		t.Errorf("head = %+v", o)

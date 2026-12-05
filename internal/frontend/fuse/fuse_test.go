@@ -18,6 +18,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -646,6 +647,45 @@ func TestConnectivityXattr(t *testing.T) {
 	}
 	if _, err := syscall.Getxattr(e.p("hello.txt"), ConnectivityXattr, buf); !errors.Is(err, syscall.ENODATA) {
 		t.Errorf("connectivity xattr on a file: %v", err)
+	}
+}
+
+// The profile's state is on the root only, as Options.Profile says it.
+func TestProfileXattr(t *testing.T) {
+	var state atomic.Value
+	state.Store("synced")
+	e := mountWith(t, true, func(o *Options) {
+		o.Profile = func(context.Context) (string, error) { return state.Load().(string), nil }
+	})
+	get := func(p string) (string, error) {
+		buf := make([]byte, 32)
+		n, err := syscall.Getxattr(p, ProfileXattr, buf)
+		if err != nil {
+			return "", err
+		}
+		return string(buf[:n]), nil
+	}
+	if v, err := get(e.mnt); v != "synced" || err != nil {
+		t.Errorf("profile = %q, %v", v, err)
+	}
+	state.Store("paused")
+	if v, _ := get(e.mnt); v != "paused" {
+		t.Errorf("profile after a change = %q", v)
+	}
+	if _, err := get(e.p("hello.txt")); !errors.Is(err, syscall.ENODATA) {
+		t.Errorf("profile xattr on a file: %v", err)
+	}
+	if _, err := get(e.p("docs")); !errors.Is(err, syscall.ENODATA) {
+		t.Errorf("profile xattr on a folder: %v", err)
+	}
+	buf := make([]byte, 256)
+	n, err := syscall.Listxattr(e.mnt, buf)
+	if err != nil || !strings.Contains(string(buf[:n]), ProfileXattr+"\x00") {
+		t.Errorf("listxattr on the root = %q, %v", buf[:n], err)
+	}
+	n, _ = syscall.Listxattr(e.p("hello.txt"), buf)
+	if strings.Contains(string(buf[:n]), ProfileXattr) {
+		t.Errorf("listxattr on a file = %q", buf[:n])
 	}
 }
 
