@@ -20,6 +20,28 @@ Each synced folder is a **profile**: a folder on a **remote** (a service and an 
 
 ## Install
 
+### Fedora
+
+Each [release](https://github.com/PaulTrampert/fetchmount/releases) has rpms for Fedora 43. Download the ones for your desktop into an empty folder and install them with dnf, which pulls in what they depend on:
+
+| Package | Contents | Install it for |
+|---|---|---|
+| `fetchmount` | the daemon, the CLI, the systemd user unit, icons | always |
+| `fetchmount-tray` | the tray app and its window | a desktop session (`fetchmount` recommends it) |
+| `fetchmount-dolphin` | badges and menu actions in Dolphin | Plasma |
+| `fetchmount-nautilus` | badges and menu actions in GNOME Files | GNOME |
+| `fetchmount-nemo` | badges and menu actions in Nemo | Cinnamon |
+| `fetchmount-caja` | badges and menu actions in Caja | MATE |
+
+```sh
+# Plasma
+sudo dnf install ./fetchmount-0*.rpm ./fetchmount-tray-*.rpm ./fetchmount-dolphin-*.rpm
+# GNOME
+sudo dnf install ./fetchmount-0*.rpm ./fetchmount-tray-*.rpm ./fetchmount-nautilus-*.rpm
+```
+
+On GNOME, dnf also installs the AppIndicator extension, which the tray needs. Enable it in the Extensions app. The packages aren't signed, and there is no dnf repository yet, so updates are installed the same way. Log out and back in afterwards so that the tray starts and the file manager loads its plugin. `sudo dnf remove 'fetchmount*'` removes them again, and leaves your settings in `~/.config/fetchmount` and the downloaded files in your folders.
+
 ### From source
 
 | Dependency | Version | Needed for |

@@ -72,3 +72,36 @@ jobs:
         run: ctest --test-dir desktop/dolphin/build --output-on-failure
         env:
           QT_QPA_PLATFORM: offscreen
+
+  rpm:
+    name: rpm packages (Fedora 43)
+    runs-on: ubuntu-latest
+    # The Dolphin plugins link against Fedora's KF6, so the rpms are built
+    # per Fedora release (#28).
+    container: fedora:43
+    steps:
+      - name: Install dependencies
+        run: >-
+          dnf -y -q install --setopt=install_weak_deps=False
+          git make tar gzip rpm-build rpmlint systemd-rpm-macros
+          cmake gcc-c++ extra-cmake-modules qt6-qtbase-devel
+          kf6-kio-devel kf6-kcoreaddons-devel kf6-ki18n-devel
+      - uses: actions/checkout@v4
+        with:
+          # git describe, for VERSION's default, needs the tags.
+          fetch-depth: 0
+      - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      # Fedora's golang is older than go.mod's.
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: packaging/rpm/version_test.sh
+      - run: make rpm
+      - run: rpmlint -r packaging/rpm/fetchmount.rpmlintrc dist/rpm/*.rpm
+      # Attached to a release by the Release workflow (#31). Binary rpms
+      # only: no source rpm is built (packaging/rpm/build.sh).
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-rpm-fedora43
+          path: dist/rpm/*.rpm
+          if-no-files-found: error

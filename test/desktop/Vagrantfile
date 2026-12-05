@@ -40,8 +40,10 @@ Vagrant.configure("2") do |config|
       m.vm.provision "shell", path: "provision/common.sh"
       m.vm.provision "shell", path: script
       # fetchmount itself, from the host's bin/ and sources (run `make build
-      # e2e-tools` first). Re-run after `vagrant rsync` to update.
-      m.vm.provision "fetchmount", type: "shell", path: "provision/fetchmount.sh"
+      # e2e-tools` first), or with FETCHMOUNT_INSTALL=rpm from the rpms in
+      # dist/rpm/ (`make rpm`). Re-run after `vagrant rsync` to update.
+      m.vm.provision "fetchmount", type: "shell", path: "provision/fetchmount.sh",
+        env: { "FETCHMOUNT_INSTALL" => ENV.fetch("FETCHMOUNT_INSTALL", "make") }
     end
   end
 

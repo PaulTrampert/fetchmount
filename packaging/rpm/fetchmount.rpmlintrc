@@ -1,0 +1,15 @@
+# rpmlint findings that are intended (rpmlint -r packaging/rpm/fetchmount.rpmlintrc).
+
+# The daemon and the CLI are pure Go, built with CGO_ENABLED=0: static on
+# purpose, so the same binaries go in the tarballs and every package.
+addFilter("statically-linked-binary")
+addFilter("position-independent-executable-suggested")
+# Not a misspelling.
+addFilter("spelling-error .*rclone")
+# The changelog isn't kept in the spec: each release's notes have it, and
+# the version comes from the build.
+addFilter("no-version-in-last-changelog")
+# The app icon and the tray's idle icon are the same picture.
+addFilter("files-duplicate .*fetchmount-tray-idle.svg .*apps/fetchmount.svg")
+# No man pages yet: `fetchmount --help` documents the commands.
+addFilter("no-manual-page-for-binary")
