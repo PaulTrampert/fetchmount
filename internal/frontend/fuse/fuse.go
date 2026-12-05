@@ -94,6 +94,10 @@ type Options struct {
 	// FsName is shown as the mount source (e.g. "fetchmount:work").
 	FsName string
 	Debug  bool
+
+	// notified, if set, is called with the result of every cache
+	// notification sent to the kernel (tests).
+	notified func(kind string, id int64, name string, errno syscall.Errno)
 }
 
 // FS is a mounted fetchmount filesystem.
@@ -108,9 +112,11 @@ type FS struct {
 	stopInval sync.Once
 
 	// inodes maps node IDs to the kernel's live inodes, for invalidation:
-	// the kernel's node IDs are go-fuse's own, not ours.
+	// the kernel's node IDs are go-fuse's own, not ours. gen numbers the
+	// inodes made for them (see childInode).
 	imu    sync.Mutex
 	inodes map[int64]*fs.Inode
+	gen    uint64
 
 	rmu         sync.Mutex
 	refusedSeen map[string]bool // logged no-hydrate refusals
@@ -129,11 +135,37 @@ type entry struct {
 	name   string
 }
 
-// track remembers in as node id's live inode, and returns it.
-func (f *FS) track(id int64, in *fs.Inode) *fs.Inode {
+// childInode returns the inode to answer a lookup (or create) of node id
+// in n with, and tracks it for invalidation.
+//
+// It is the inode the kernel already has for the node, if there is one.
+// go-fuse's NewInode always makes a new inode, with a new kernel node ID.
+// Only after the request returns does go-fuse find the inode it already
+// gave the kernel for the same StableAttr, send that one instead and drop
+// the new one. Tracking the new one would send every later notification to
+// a node ID the kernel never got (issue #57).
+//
+// A tracked inode the kernel is forgetting at this moment is returned all
+// the same: go-fuse gives it to the kernel again (addNewChild takes the
+// inode it was given when it no longer knows one for the StableAttr), and
+// OnForget leaves it tracked once it is back. If OnForget dropped it just
+// before, a lookup that got it earlier still revives it, and the next
+// lookup makes a new inode while the kernel holds the old one. So each new
+// inode gets its own generation, which go-fuse matches along with the
+// inode number: the kernel gets the new, tracked one, and replaces the old
+// one with it at its next lookup of the name. Until then, notifications
+// miss the old one, as they did before this lookup.
+func (n *node) childInode(ctx context.Context, id int64, st fs.StableAttr) *fs.Inode {
+	f := n.fsys
 	f.imu.Lock()
+	defer f.imu.Unlock()
+	if in := f.inodes[id]; in != nil {
+		return in
+	}
+	f.gen++
+	st.Gen = f.gen
+	in := n.NewInode(ctx, &node{fsys: f, id: id}, st)
 	f.inodes[id] = in
-	f.imu.Unlock()
 	return in
 }
 
@@ -144,13 +176,46 @@ func (f *FS) lookupInode(id int64) *fs.Inode {
 }
 
 // OnForget implements fs.NodeOnForgetter: the kernel dropped the inode.
+// go-fuse calls it after releasing its locks, so a lookup may have given
+// the inode to the kernel again in between (see childInode): it stays
+// tracked then. Forgotten is deprecated in favour of OnForget, but it is
+// the only way to see that.
 func (n *node) OnForget() {
 	f := n.fsys
 	f.imu.Lock()
-	if in, ok := f.inodes[n.id]; ok && in == n.EmbeddedInode() {
+	if in, ok := f.inodes[n.id]; ok && in == n.EmbeddedInode() && in.Forgotten() {
 		delete(f.inodes, n.id)
 	}
 	f.imu.Unlock()
+}
+
+// notifyContent drops the pages and attributes the kernel caches for node
+// id (see fs.Inode.NotifyContent).
+func (f *FS) notifyContent(id int64, in *fs.Inode, off, size int64) {
+	f.notifyDone("content", id, "", in.NotifyContent(off, size))
+}
+
+// notifyEntry drops the kernel's cached entry name in directory id.
+func (f *FS) notifyEntry(id int64, in *fs.Inode, name string) {
+	f.notifyDone("entry", id, name, in.NotifyEntry(name))
+}
+
+// notifyDone logs a failed notification: it was sent to an inode the
+// kernel doesn't know, so the kernel may still serve what it caches.
+func (f *FS) notifyDone(kind string, id int64, name string, errno syscall.Errno) {
+	if f.opts.notified != nil {
+		f.opts.notified(kind, id, name, errno)
+	}
+	switch errno {
+	case 0:
+	case syscall.ENOENT:
+		// Expected now and then: the kernel forgot the inode while the
+		// notification was on its way, or (for an entry) doesn't have the
+		// entry cached. Either way it has nothing to drop.
+		f.opts.Log.Debug("cache notification for something the kernel doesn't have", "kind", kind, "node", id, "name", name)
+	default:
+		f.opts.Log.Warn("cache notification failed", "kind", kind, "node", id, "name", name, "err", errno)
+	}
 }
 
 type node struct {
@@ -209,7 +274,7 @@ func Mount(dir string, o Options) (*FS, error) {
 		return nil, err
 	}
 	f.server = srv
-	f.track(store.RootID, root.EmbeddedInode())
+	f.inodes[store.RootID] = root.EmbeddedInode()
 	f.inval = make(chan nodemgr.Change, 1024)
 	f.done = make(chan struct{})
 	go f.invalidator()
@@ -251,7 +316,7 @@ func (f *FS) invalidator() {
 		// have nothing cached.
 		if c.Content && c.ID != 0 {
 			if in := f.lookupInode(c.ID); in != nil {
-				in.NotifyContent(0, 0) // a size of 0: to the end
+				f.notifyContent(c.ID, in, 0, 0) // a size of 0: to the end
 			}
 		}
 		if c.Name == "" {
@@ -266,7 +331,7 @@ func (f *FS) invalidator() {
 		if c.Gone || c.Added {
 			f.announce(c)
 		}
-		parent.NotifyEntry(c.Name)
+		f.notifyEntry(c.Parent, parent, c.Name)
 	}
 }
 
@@ -454,7 +519,7 @@ func (n *node) Lookup(ctx context.Context, name string, out *fuse.EntryOut) (*fs
 		return nil, errno(err)
 	}
 	n.fsys.fillAttr(ctx, child, &out.Attr)
-	return n.fsys.track(child.ID, n.NewInode(ctx, &node{fsys: n.fsys, id: child.ID}, n.fsys.stable(child))), 0
+	return n.childInode(ctx, child.ID, n.fsys.stable(child)), 0
 }
 
 // Getattr implements fs.NodeGetattrer.
@@ -625,7 +690,7 @@ func (n *node) fileLocked(ctx context.Context, h *handle) (*os.File, syscall.Err
 		// Invalidate the kernel's cached attributes; a negative offset
 		// leaves the page cache alone. Done asynchronously: notifications
 		// must not be sent from inside a request for the same inode.
-		go n.NotifyContent(-1, 0)
+		go n.fsys.notifyContent(n.id, n.EmbeddedInode(), -1, 0)
 	}
 	return f, 0
 }
@@ -807,7 +872,7 @@ func (n *node) Setattr(ctx context.Context, fh fs.FileHandle, in *fuse.SetAttrIn
 // newChild returns the inode for a node just created in n.
 func (n *node) newChild(ctx context.Context, c *store.Node, out *fuse.EntryOut) *fs.Inode {
 	n.fsys.fillAttr(ctx, c, &out.Attr)
-	return n.fsys.track(c.ID, n.NewInode(ctx, &node{fsys: n.fsys, id: c.ID}, n.fsys.stable(c)))
+	return n.childInode(ctx, c.ID, n.fsys.stable(c))
 }
 
 // existing returns the node announce is creating.
@@ -831,10 +896,7 @@ func (n *node) goneChild(ctx context.Context, a announcement, out *fuse.EntryOut
 		st.Mode = fuse.S_IFDIR
 		out.Attr.Mode, out.Attr.Nlink = fuse.S_IFDIR|0o700, 2
 	}
-	if in := n.fsys.lookupInode(a.id); in != nil {
-		return in
-	}
-	return n.NewInode(ctx, &node{fsys: n.fsys, id: a.id}, st)
+	return n.childInode(ctx, a.id, st)
 }
 
 // Create implements fs.NodeCreater.
