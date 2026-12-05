@@ -1,30 +1,65 @@
 # Builds everything and runs every test that works without a VM (#25).
 # The VM suites (make e2e, test/desktop) need nested virtualization and
 # stay manual. Packaging jobs (#26, #27, #28) go next to these.
+#
+# Versions and release files (#31). A job that builds or packages
+# something follows two rules:
+#
+# - Version: the job says `needs: version` and
+#     env:
+#       VERSION: ${{ needs.version.outputs.version }}
+#   and builds through make, whose `VERSION ?=` takes it from the
+#   environment. It is X.Y.Z on main (and in a release) and
+#   X.Y.Z-<branch>-<n> elsewhere (version.yml from
+#   PaulTrampert/github-workflows); each packaging target maps it to its
+#   distribution's format. The two lines are needed in each job because
+#   a workflow-level `env` can't read job outputs.
+# - Release files: the job uploads them with actions/upload-artifact, as
+#   an artifact whose name starts with `release-` (release-tarballs,
+#   release-arch, release-deb-<distro>, release-rpm-fedora<NN>). The
+#   Release workflow (release.yml) runs this workflow, downloads the
+#   run's artifacts and attaches every file of every `release-*` artifact
+#   to the release, so a new packaging job needs no change to release.yml.
+#   Other artifacts (logs, intermediate files) are not released. Release
+#   assets are one flat list: directories inside an artifact are dropped,
+#   and file names must be unique across all artifacts (put the version,
+#   architecture or distribution in them). Upload real files, not
+#   symlinks.
 name: CI
 
 on:
   pull_request:
   push:
     branches: [main]
+  # The Release workflow builds the release through this workflow.
+  workflow_call:
+    outputs:
+      version:
+        description: The version this run built.
+        value: ${{ jobs.version.outputs.version }}
 
 permissions:
   contents: read
 
 # A new push to a PR replaces its running build. Pushes to main all run.
+# When the Release workflow calls this one, github.workflow is "Release",
+# so a release neither waits on nor cancels a CI run of the same commit.
 concurrency:
-  group: ci-${{ github.event_name == 'pull_request' && github.head_ref || github.sha }}
+  group: ci-${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.head_ref || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  version:
+    uses: PaulTrampert/github-workflows/.github/workflows/version.yml@main
+
   go:
     name: Go build, vet, unit tests, tarballs
     runs-on: ubuntu-latest
+    needs: version
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
     steps:
       - uses: actions/checkout@v4
-        with:
-          # git describe in `make tarball` needs the tags.
-          fetch-depth: 0
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
@@ -37,7 +72,7 @@ jobs:
       - run: make tarball TARBALL_ARCH=arm64
       - uses: actions/upload-artifact@v4
         with:
-          name: tarballs
+          name: release-tarballs
           path: dist/*.tar.gz
           if-no-files-found: error
 
@@ -79,6 +114,9 @@ jobs:
     # The Dolphin plugins link against Fedora's KF6, so the rpms are built
     # per Fedora release (#28).
     container: fedora:43
+    needs: version
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
     steps:
       - name: Install dependencies
         run: >-
@@ -87,9 +125,6 @@ jobs:
           cmake gcc-c++ extra-cmake-modules qt6-qtbase-devel
           kf6-kio-devel kf6-kcoreaddons-devel kf6-ki18n-devel
       - uses: actions/checkout@v4
-        with:
-          # git describe, for VERSION's default, needs the tags.
-          fetch-depth: 0
       - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
       # Fedora's golang is older than go.mod's.
       - uses: actions/setup-go@v5

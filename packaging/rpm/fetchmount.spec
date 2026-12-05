@@ -62,6 +62,9 @@ activity, and the app window that adds, edits and removes synced folders.
 Summary:        Dolphin badges and menu actions for fetchmount
 License:        MIT
 Requires:       fetchmount%{?_isa} = %{version}-%{release}
+# The plugins talk only to the daemon, over D-Bus, so the tray isn't
+# required; a Plasma install still gets it by default.
+Recommends:     fetchmount-tray = %{version}-%{release}
 Supplements:    (fetchmount and dolphin)
 
 %description dolphin
