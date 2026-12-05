@@ -31,6 +31,7 @@ jobs:
       - run: make build
       - run: make vet
       - run: make test
+      - run: make test-install
       # The binaries are static (CGO_ENABLED=0), so arm64 is a cross build.
       - run: make tarball TARBALL_ARCH=amd64
       - run: make tarball TARBALL_ARCH=arm64

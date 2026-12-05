@@ -7,7 +7,8 @@ PREFIX ?= /usr/local
 SYSCONFDIR ?= /etc
 DESTDIR ?=
 
-.PHONY: build test test-fuse test-tray test-fm e2e-tools vet e2e clean install install-dolphin tarball
+.PHONY: build test test-fuse test-tray test-fm test-install e2e-tools vet e2e clean tarball \
+	install install-cli install-tray install-nautilus install-nemo install-caja install-dolphin
 
 # Stripped: every rclone backend is linked in, and the symbol tables
 # would add 35 MB to each binary (panics still name functions).
@@ -50,10 +51,27 @@ e2e: build test-fuse e2e-tools
 clean:
 	rm -rf $(BIN) $(DIST) desktop/dolphin/build
 
-# Installs what `make build` built, the systemd user unit, icons, the
-# tray and the GTK file manager extensions (PLAN.md §12). The Dolphin plugins have their own target. Packagers:
-#   make build && make install PREFIX=/usr DESTDIR=$$pkgdir
-install:
+# Installs what `make build` built, split the way the packages are (#26):
+#   install-cli       daemon, CLI, systemd user unit, icons, link MIME type
+#   install-tray      tray and app, launchers, autostart, D-Bus activation,
+#                     and fetchmount_fm.py, which the GTK extensions share
+#   install-nautilus, install-nemo, install-caja   one extension shim each
+#   install-dolphin   the Dolphin plugins (built here, against KF6)
+# `install` is all of them but Dolphin (PLAN.md §12). Packagers:
+#   make build && make install-cli PREFIX=/usr DESTDIR=$$pkgdir
+FM_EXTENSIONS := nautilus nemo caja
+
+install: install-cli install-tray $(addprefix install-,$(FM_EXTENSIONS))
+
+# Into a package's tree (DESTDIR set), the caches are the package
+# manager's job.
+define refresh_caches
+	if [ -z "$(DESTDIR)" ]; then gtk-update-icon-cache -q -t $(PREFIX)/share/icons/hicolor 2>/dev/null || true; fi
+	if [ -z "$(DESTDIR)" ]; then update-mime-database $(PREFIX)/share/mime 2>/dev/null || true; fi
+	if [ -z "$(DESTDIR)" ]; then update-desktop-database -q $(PREFIX)/share/applications 2>/dev/null || true; fi
+endef
+
+install-cli:
 	install -Dm755 $(BIN)/fetchmountd $(DESTDIR)$(PREFIX)/bin/fetchmountd
 	install -Dm755 $(BIN)/fetchmount $(DESTDIR)$(PREFIX)/bin/fetchmount
 	install -dm755 $(DESTDIR)$(PREFIX)/lib/systemd/user
@@ -62,6 +80,13 @@ install:
 	for d in apps emblems status; do \
 		install -Dm644 -t $(DESTDIR)$(PREFIX)/share/icons/hicolor/scalable/$$d desktop/icons/hicolor/scalable/$$d/*.svg; \
 	done
+	install -Dm644 desktop/links/fetchmount-links.xml $(DESTDIR)$(PREFIX)/share/mime/packages/fetchmount-links.xml
+	install -dm755 $(DESTDIR)$(PREFIX)/share/applications
+	sed 's|^Exec=fetchmount |Exec=$(PREFIX)/bin/fetchmount |' desktop/links/fetchmount-open-link.desktop \
+		> $(DESTDIR)$(PREFIX)/share/applications/fetchmount-open-link.desktop
+	$(refresh_caches)
+
+install-tray:
 	install -Dm644 -t $(DESTDIR)$(PREFIX)/share/fetchmount/tray/fetchmount_tray desktop/tray/fetchmount_tray/*.py
 	install -dm755 $(DESTDIR)$(PREFIX)/bin
 	sed 's|/usr/share/fetchmount/tray|$(PREFIX)/share/fetchmount/tray|' desktop/tray/fetchmount-tray \
@@ -73,17 +98,17 @@ install:
 	sed 's|/usr/bin/fetchmount-tray|$(PREFIX)/bin/fetchmount-tray|' desktop/tray/org.fetchmount.Tray.service \
 		> $(DESTDIR)$(PREFIX)/share/dbus-1/services/org.fetchmount.Tray.service
 	install -Dm644 -t $(DESTDIR)$(PREFIX)/share/fetchmount/fm desktop/gtkfm/fetchmount_fm.py
-	for fm in nautilus nemo caja; do \
-		install -dm755 $(DESTDIR)$(PREFIX)/share/$$fm-python/extensions; \
-		sed 's|/usr/share/fetchmount/fm|$(PREFIX)/share/fetchmount/fm|' desktop/gtkfm/$$fm/fetchmount.py \
-			> $(DESTDIR)$(PREFIX)/share/$$fm-python/extensions/fetchmount.py; \
-	done
-	install -Dm644 desktop/links/fetchmount-links.xml $(DESTDIR)$(PREFIX)/share/mime/packages/fetchmount-links.xml
-	sed 's|^Exec=fetchmount |Exec=$(PREFIX)/bin/fetchmount |' desktop/links/fetchmount-open-link.desktop \
-		> $(DESTDIR)$(PREFIX)/share/applications/fetchmount-open-link.desktop
-	if [ -z "$(DESTDIR)" ]; then gtk-update-icon-cache -q -t $(PREFIX)/share/icons/hicolor 2>/dev/null || true; fi
-	if [ -z "$(DESTDIR)" ]; then update-mime-database $(PREFIX)/share/mime 2>/dev/null || true; fi
-	if [ -z "$(DESTDIR)" ]; then update-desktop-database -q $(PREFIX)/share/applications 2>/dev/null || true; fi
+	$(refresh_caches)
+
+$(addprefix install-,$(FM_EXTENSIONS)): install-%:
+	install -dm755 $(DESTDIR)$(PREFIX)/share/$*-python/extensions
+	sed 's|/usr/share/fetchmount/fm|$(PREFIX)/share/fetchmount/fm|' desktop/gtkfm/$*/fetchmount.py \
+		> $(DESTDIR)$(PREFIX)/share/$*-python/extensions/fetchmount.py
+
+# Checks that the per-package targets together install exactly what
+# `install` does, with no file in two packages. No root needed.
+test-install:
+	test/install/split.sh
 
 # The Dolphin plugins (KF6; needs extra-cmake-modules and the KIO headers).
 install-dolphin:
