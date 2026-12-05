@@ -17,13 +17,14 @@ frames="$out/.frames"
 mkdir -p "$out"
 case $cmd in
 start)
+  id=$(cat "$(dirname "$0")/.vagrant/machines/$vm/virtualbox/id")
   rm -rf "$frames"
   mkdir -p "$frames"
   (
     i=0
     while [ ! -f "$frames/stop" ]; do
       f=$(printf '%05d' $i)
-      VBoxManage controlvm "fetchmount-$vm" screenshotpng "$frames/$f.png" 2> /dev/null &&
+      VBoxManage controlvm "$id" screenshotpng "$frames/$f.png" 2> /dev/null &&
         date +%s.%N > "$frames/$f.t"
       i=$((i + 1))
     done

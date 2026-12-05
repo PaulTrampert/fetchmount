@@ -4,5 +4,5 @@ set -eu
 vm=$1 name=$2
 out="$(dirname "$0")/artifacts/$vm"
 mkdir -p "$out"
-VBoxManage controlvm "fetchmount-$vm" screenshotpng "$out/$name.png"
+VBoxManage controlvm "$(cat "$(dirname "$0")/.vagrant/machines/$vm/virtualbox/id")" screenshotpng "$out/$name.png"
 echo "$out/$name.png"

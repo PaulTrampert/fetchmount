@@ -5,3 +5,5 @@ __pycache__/
 rclone.conf
 rclone.conf.*
 dist/
+# Agent worktrees (git worktree add .claude/worktrees/<name>).
+/.claude/worktrees/
