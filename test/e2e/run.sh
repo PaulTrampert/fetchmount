@@ -41,7 +41,9 @@ link() {
 # Server-side faults (PLAN.md §8.9), see provision/fault.sh.
 fault() {
   log "server fault: $1"
-  vagrant ssh server -c "sudo bash -s $1 $CLIENT_IP $PORT" < provision/fault.sh 2> /dev/null
+  # A fault that wasn't put in place would make its phase test nothing.
+  vagrant ssh server -c "sudo bash -s $1 $CLIENT_IP $PORT" < provision/fault.sh 2> "$OUT/fault.err" ||
+    { cat "$OUT/fault.err" | tee -a "$OUT/e2e.log"; failed+=("fault-$1"); }
 }
 
 failed=()
