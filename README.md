@@ -54,6 +54,16 @@ sudo pacman -Sy fetchmount fetchmount-tray fetchmount-dolphin
 
 The repository always points at the newest release. To stay on an older one, use `Server = https://github.com/PaulTrampert/fetchmount/releases/download/v<version>` instead.
 
+### Debian and Ubuntu
+
+Each [release](https://github.com/PaulTrampert/fetchmount/releases) has deb packages for Debian 13, Ubuntu 26.04 and Ubuntu 26.10, the oldest releases that ship both PySide6 (for the tray) and KF6 (for the Dolphin plugins). Debian 12 and Ubuntu 24.04 have neither and get no packages. The packages are the ones in the table above. Each version ends with the release it was built for (`+deb13`, `+ubuntu26.04` or `+ubuntu26.10`), so download the ones for your release, and install them with apt from the folder you downloaded them to. apt also installs what they depend on. For example, on Plasma:
+
+```sh
+sudo apt install ./fetchmount_*.deb ./fetchmount-tray_*.deb ./fetchmount-dolphin_*.deb
+```
+
+On Debian and Ubuntu, `fetchmount-dolphin` recommends `fetchmount-tray`, so apt installs the tray with it unless recommends are turned off. There is no apt repository yet, so updates are installed the same way.
+
 ### Fedora
 
 Each [release](https://github.com/PaulTrampert/fetchmount/releases) has rpms for Fedora 43 (x86_64), named as in [Which packages](#which-packages). Download the ones for your desktop into an empty folder and install them with dnf, which pulls in what they depend on:

@@ -8,7 +8,7 @@ SYSCONFDIR ?= /etc
 DESTDIR ?=
 
 .PHONY: build test test-fuse test-tray test-fm test-install e2e-tools vet e2e clean tarball rpm \
-	install install-cli install-tray install-nautilus install-nemo install-caja install-dolphin \
+	deb install install-cli install-tray install-nautilus install-nemo install-caja install-dolphin \
 	uninstall uninstall-cli uninstall-tray uninstall-nautilus uninstall-nemo uninstall-caja uninstall-dolphin \
 	arch-repo
 
@@ -182,6 +182,13 @@ tarball:
 	tar -C $(DIST)/$(TARBALL)/root --owner=0 --group=0 --numeric-owner --no-recursion \
 		-T $(DIST)/$(TARBALL)/files -czf $(DIST)/$(TARBALL).tar.gz
 	rm -rf $(DIST)/$(TARBALL)
+
+# deb packages for the Debian or Ubuntu release this runs on (#27):
+# packaging/deb/build.sh, into dist/deb. VERSION becomes the Debian version
+# there (0.0.2-branch-3 becomes 0.0.2~branch.3), plus the release
+# (+deb13, +ubuntu26.04).
+deb: build
+	VERSION='$(VERSION)' BIN='$(BIN)' packaging/deb/build.sh
 
 # The Arch packages and a pacman repository of them, in dist/arch/repo
 # (packaging/arch/build.sh). On Arch, as a user other than root. VERSION
