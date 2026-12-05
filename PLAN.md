@@ -360,6 +360,8 @@ The mount root also has `user.fetchmount.profile`: the profile's state as a whol
 
 The mount root also has `user.fetchmount.folder-icons`: the icon names to try for the folder, best first, space-separated (`internal/foldericon`): the provider's branded folder (`folder-onedrive`, `folder-gdrive`, `folder-dropbox`, or `folder-owncloud`/`folder-nextcloud` for webdav by vendor), then `folder-cloud`, then `folder-remote`. File managers pick the first their icon theme has (issue #18).
 
+For Dolphin, the daemon also keeps a `.directory` at the root of the local directory, with `Icon=` the first of those names KDE's icon theme has (`[Icons] Theme` in `kdeglobals`, which it watches), and a comment line recording the name it set: an icon the user set instead is never replaced (issue #64). The name is reserved at the root only, as `.fetchmount` is (`store.Reserved`): it is never uploaded, a remote `.directory` there isn't shown, and the mount serves the file read-only. A `.directory` in any other folder syncs as usual. Because it is a real file underneath the mount, Dolphin shows the icon while the daemon is stopped too. `fetchmount profile remove` takes the icon out again if it is still ours.
+
 ### 10.2 Status badges
 Badge set: *cloud-only (stub)*, *available locally*, *pinned*, *syncing*, *pending upload (offline)*, *conflict*, *error*, *online-only document*. **Ship our own `emblem-fetchmount-*` SVGs in `hicolor` for every state and use only those names.** Standard names aren't portable: Breeze has no `emblem-default` or `emblem-synchronizing`, and Dolphin silently drew no overlay for them (S0, [report](docs/spikes/S0-desktop.md)). The tray icon has the same problem (`folder-cloud` is missing from Adwaita).
 

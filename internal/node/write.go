@@ -93,7 +93,7 @@ func dirFor(tx *store.Tx, parent int64, name string) (string, error) {
 	if !p.IsDir() {
 		return "", syscall.ENOTDIR
 	}
-	if parent == store.RootID && name == store.ReservedName {
+	if store.Reserved(parent, name) {
 		return "", syscall.EPERM
 	}
 	return tx.LocalPath(parent)

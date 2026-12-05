@@ -48,6 +48,20 @@ const (
 // local target. A remote entry with this name at the root is not shown.
 const ReservedName = ".fetchmount"
 
+// FolderIconName is the root's .directory, which the daemon keeps for KDE:
+// it gives the folder its icon (issue #64). It is local-only, like
+// ReservedName, but only at the root: a .directory in a subfolder is the
+// user's and syncs as any other file.
+const FolderIconName = ".directory"
+
+// Reserved reports whether name in directory dir belongs to fetchmount
+// rather than to the synced tree: it is never uploaded, a remote entry of
+// that name is not shown, and nothing can be created under it. Only names
+// at the root are reserved.
+func Reserved(dir int64, name string) bool {
+	return dir == RootID && (name == ReservedName || name == FolderIconName)
+}
+
 // ErrNotFound is returned when a node doesn't exist.
 var ErrNotFound = errors.New("store: node not found")
 
@@ -523,8 +537,7 @@ func nodePath(ctx context.Context, q querier, id int64, remote bool) (string, er
 // transaction: new entries are inserted as stubs, existing entries get their
 // remote metadata refreshed (stat fields too, for stubs), and dir is marked
 // listed. Entries that disappeared are left alone; remote deletes are handled
-// by the sync engine (M2). An entry called ReservedName at the root is
-// skipped.
+// by the sync engine (M2). Reserved names at the root are skipped.
 func (d *DB) ApplyListing(ctx context.Context, dir int64, entries []Entry) error {
 	tx, err := d.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -549,7 +562,7 @@ func (d *DB) ApplyListing(ctx context.Context, dir int64, entries []Entry) error
 	}
 	defer ins.Close()
 	for _, e := range entries {
-		if dir == RootID && e.Name == ReservedName {
+		if Reserved(dir, e.Name) {
 			continue
 		}
 		if _, err := ins.ExecContext(ctx, entryArgs(dir, e)...); err != nil {

@@ -16,6 +16,7 @@ import (
 
 	"github.com/PaulTrampert/fetchmount/internal/config"
 	"github.com/PaulTrampert/fetchmount/internal/daemon"
+	"github.com/PaulTrampert/fetchmount/internal/foldericon"
 	"github.com/PaulTrampert/fetchmount/internal/store"
 	"github.com/PaulTrampert/fetchmount/internal/units"
 )
@@ -320,6 +321,43 @@ func TestProfileListAndRemove(t *testing.T) {
 	}
 	if out, _ := run("", "profile", "list"); strings.Contains(out, "work") {
 		t.Errorf("still listed:\n%s", out)
+	}
+}
+
+// profile remove takes fetchmount's folder icon away (issue #64), and
+// keeps one the user set.
+func TestProfileRemoveFolderIcon(t *testing.T) {
+	for _, tc := range []struct {
+		name, content, want string
+	}{
+		{"ours", "", ""},
+		{"ours among other settings", "[Dolphin]\nViewMode=1\n", "[Desktop Entry]\n\n[Dolphin]\nViewMode=1\n"},
+		{"the user's", "[Desktop Entry]\nIcon=folder-red\n", "[Desktop Entry]\nIcon=folder-red\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			run, dir := setupCLI(t)
+			mounted := false
+			stubbed(t, &mounted)
+			local, _ := makeProfile(t, run, dir, "work")
+			content := []byte(tc.content)
+			if data, ok := foldericon.Directory(content, "folder-cloud", false); ok {
+				content = data
+			}
+			os.WriteFile(filepath.Join(local, ".directory"), content, 0o644)
+			if out, err := run("", "profile", "remove", "work"); err != nil {
+				t.Fatalf("remove: %v\n%s", err, out)
+			}
+			got, err := os.ReadFile(filepath.Join(local, ".directory"))
+			if tc.want == "" {
+				if err == nil {
+					t.Errorf(".directory left behind:\n%s", got)
+				}
+				return
+			}
+			if string(got) != tc.want {
+				t.Errorf(".directory:\n%s\nwant:\n%s", got, tc.want)
+			}
+		})
 	}
 }
 

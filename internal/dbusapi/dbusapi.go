@@ -112,6 +112,7 @@ type Service struct {
 	mu       sync.Mutex
 	pending  map[string]bool
 	dirs     map[string]bool // for KDirNotify
+	files    map[string]bool // for KDirNotify's FilesChanged
 	activity bool            // an ActivityChanged is due
 	timer    *time.Timer
 }
@@ -122,7 +123,7 @@ var Interval = 100 * time.Millisecond
 // Serve exports the API on conn under profile's bus name. root is the
 // mount's absolute path.
 func Serve(conn *dbus.Conn, profile, root string, b Backend) (*Service, error) {
-	s := &Service{conn: conn, b: b, root: filepath.Clean(root), pending: map[string]bool{}, dirs: map[string]bool{}}
+	s := &Service{conn: conn, b: b, root: filepath.Clean(root), pending: map[string]bool{}, dirs: map[string]bool{}, files: map[string]bool{}}
 	if err := conn.Export(api{s}, Path, Iface); err != nil {
 		return nil, err
 	}
@@ -191,6 +192,19 @@ func (s *Service) DirChanged(rel string) {
 	s.schedule()
 }
 
+// FolderIconChanged reports that the mount root's icon changed: a
+// StatusChanged for the root, for the plugins, and KIO's
+// org.kde.KDirNotify FilesChanged for it, which makes Dolphin read its
+// .directory again (KDE's properties dialog does the same after changing
+// a folder's icon). Signals are batched with StatusChanged.
+func (s *Service) FolderIconChanged() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.pending[s.root] = true
+	s.files[s.root] = true
+	s.schedule()
+}
+
 // KDirNotify is KIO's interface for telling directory listers about
 // changes; its signals may come from any object path.
 const KDirNotify = "org.kde.KDirNotify"
@@ -221,9 +235,14 @@ func (s *Service) flush() {
 	for d := range s.dirs {
 		dirs = append(dirs, d)
 	}
+	var files []string
+	for f := range s.files {
+		files = append(files, (&url.URL{Scheme: "file", Path: f}).String())
+	}
 	act := s.activity
 	s.pending = map[string]bool{}
 	s.dirs = map[string]bool{}
+	s.files = map[string]bool{}
 	s.activity = false
 	s.timer = nil
 	s.mu.Unlock()
@@ -233,6 +252,9 @@ func (s *Service) flush() {
 	for _, d := range dirs {
 		u := url.URL{Scheme: "file", Path: d}
 		s.conn.Emit("/", KDirNotify+".FilesAdded", u.String())
+	}
+	if len(files) > 0 {
+		s.conn.Emit("/", KDirNotify+".FilesChanged", files)
 	}
 	if act {
 		s.conn.Emit(Path, Iface+".ActivityChanged")

@@ -108,6 +108,14 @@ func (d *desktop) changed(c node.Change) {
 	}
 }
 
+// folderIconChanged tells file managers that the mount root's icon
+// changed.
+func (d *desktop) folderIconChanged() {
+	if d.svc != nil {
+		d.svc.FolderIconChanged()
+	}
+}
+
 // conflict is the node manager's OnConflict (called with its lock held).
 func (d *desktop) conflict(c *store.Conflict) {
 	d.profileChanged()

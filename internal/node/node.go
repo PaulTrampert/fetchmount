@@ -198,6 +198,9 @@ func (m *Manager) Recover(ctx context.Context) error {
 	if err := m.replay(ctx); err != nil {
 		return err
 	}
+	if err := m.forgetReserved(ctx); err != nil {
+		return err
+	}
 	if err := m.back.CleanTemp(); err != nil {
 		return err
 	}
@@ -212,6 +215,31 @@ func (m *Manager) Recover(ctx context.Context) error {
 		queue = append(queue, dirs...)
 	}
 	return nil
+}
+
+// forgetReserved drops the files the DB has under names reserved since
+// they were synced (store.FolderIconName): the file there is fetchmount's
+// own now. The local file is left alone and the remote one is untouched,
+// just no longer shown. A directory of that name is left as it is: it
+// keeps syncing, and fetchmount doesn't write its file there.
+func (m *Manager) forgetReserved(ctx context.Context) error {
+	return m.db.Update(ctx, func(tx *store.Tx) error {
+		n, err := tx.Lookup(store.RootID, store.FolderIconName)
+		if errors.Is(err, store.ErrNotFound) || (err == nil && n.IsDir()) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		m.log.Info("no longer syncing a file whose name is now fetchmount's", "path", n.Name)
+		if err := tx.DropPending(n.ID); err != nil {
+			return err
+		}
+		if err := tx.ResolveConflictsOf(n.ID); err != nil {
+			return err
+		}
+		return tx.Delete(n.ID)
+	})
 }
 
 // Materialize creates backing entries for a directory's children that
@@ -315,7 +343,7 @@ func (m *Manager) adopt(ctx context.Context, dir int64, dirRel, name string) (in
 	if err != nil {
 		return 0, err
 	}
-	if dir == store.RootID && name == store.ReservedName {
+	if store.Reserved(dir, name) {
 		return 0, nil
 	}
 	isDir := backing.IsDir(st)

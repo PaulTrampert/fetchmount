@@ -142,7 +142,7 @@ func (m *Manager) ApplyRemote(ctx context.Context, dir int64, entries []store.En
 
 		seen := make(map[string]bool, len(entries))
 		for _, e := range entries {
-			if dir == store.RootID && e.Name == store.ReservedName {
+			if store.Reserved(dir, e.Name) {
 				continue
 			}
 			seen[e.Name] = true
@@ -201,7 +201,7 @@ func (m *Manager) ApplyRemote(ctx context.Context, dir int64, entries []store.En
 		}
 		for _, k := range kids {
 			name := remoteName(k)
-			if seen[name] || k.LocalOnly || !k.OnRemote || (dir == store.RootID && name == store.ReservedName) {
+			if seen[name] || k.LocalOnly || !k.OnRemote || store.Reserved(dir, name) {
 				continue
 			}
 			if busy, err := tx.Touching(path.Join(drem, name)); err != nil || busy {
@@ -343,7 +343,7 @@ func (m *Manager) MoveRemote(ctx context.Context, id, parent int64, name string,
 	if m.gen != gen {
 		return false, ErrStale
 	}
-	if id == store.RootID || (parent == store.RootID && name == store.ReservedName) {
+	if id == store.RootID || store.Reserved(parent, name) {
 		return false, nil
 	}
 	var gone, added Change

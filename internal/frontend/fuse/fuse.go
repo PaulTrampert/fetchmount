@@ -131,6 +131,12 @@ type FS struct {
 	imu    sync.Mutex
 	inodes map[int64]*fs.Inode
 	gen    uint64
+	// folderIcon is the root's .directory, once looked up (see
+	// lookupFolderIcon).
+	folderIcon *fs.Inode
+	// iconChanged is when the daemon last changed the root's .directory
+	// (unix nanoseconds; see FolderIconChanged).
+	iconChanged atomic.Int64
 
 	rmu         sync.Mutex
 	refusedSeen map[string]bool // logged no-hydrate refusals
@@ -444,6 +450,11 @@ func (f *FS) fillAttr(ctx context.Context, n *store.Node, a *fuse.Attr) {
 	if n.IsDir() {
 		a.Mode = fuse.S_IFDIR | n.Mode
 		a.Nlink = 2
+		// The size local filesystems give a small directory. KIO reads
+		// a folder's .directory (its icon in Dolphin) only if the folder
+		// has a size: one of 0 marks an autofs mount point not mounted
+		// yet (issue #64).
+		a.Size = dirSize
 	} else {
 		a.Mode = fuse.S_IFREG | n.Mode
 		a.Nlink = 1
@@ -458,10 +469,21 @@ func (f *FS) fillAttr(ctx context.Context, n *store.Node, a *fuse.Attr) {
 			a.Blocks = (a.Size + 511) / 512
 		}
 	}
-	if !n.MTime.IsZero() {
-		a.SetTimes(&n.MTime, &n.MTime, &n.MTime)
+	mt := n.MTime
+	if n.ID == store.RootID {
+		// Its .directory changed: the root's time changes, as a local
+		// directory's does when an entry is replaced. KIO refreshes an
+		// item (and reads its icon again) only if its attributes changed.
+		if t := f.iconChanged.Load(); t > mt.UnixNano() {
+			mt = time.Unix(0, t)
+		}
+	}
+	if !mt.IsZero() {
+		a.SetTimes(&mt, &mt, &mt)
 	}
 }
+
+const dirSize = 4096
 
 func (f *FS) stable(n *store.Node) fs.StableAttr {
 	mode := uint32(fuse.S_IFREG)
@@ -519,6 +541,9 @@ func (n *node) Lookup(ctx context.Context, name string, out *fuse.EntryOut) (*fs
 	}
 	db := n.fsys.opts.DB
 	child, err := db.Lookup(ctx, n.id, name)
+	if errors.Is(err, store.ErrNotFound) && n.isFolderIcon(name) {
+		return n.lookupFolderIcon(ctx, out)
+	}
 	if errors.Is(err, store.ErrNotFound) {
 		parent, e := n.get(ctx)
 		if e != 0 {
@@ -557,10 +582,19 @@ func (n *node) Readdir(ctx context.Context) (fs.DirStream, syscall.Errno) {
 	if err != nil {
 		return nil, errno(err)
 	}
-	ents := make([]fuse.DirEntry, 0, len(kids))
+	ents := make([]fuse.DirEntry, 0, len(kids)+1)
+	icon := n.id == store.RootID
 	for _, k := range kids {
 		st := n.fsys.stable(k)
 		ents = append(ents, fuse.DirEntry{Name: k.Name, Ino: st.Ino, Mode: st.Mode})
+		if k.Name == store.FolderIconName {
+			icon = false // a synced directory of that name (node.Manager.Recover)
+		}
+	}
+	if icon {
+		if _, e := n.fsys.statFolderIcon(); e == 0 {
+			ents = append(ents, fuse.DirEntry{Name: store.FolderIconName, Ino: folderIconIno, Mode: fuse.S_IFREG})
+		}
 	}
 	return fs.NewListDirStream(ents), 0
 }
@@ -952,7 +986,24 @@ func (n *node) Unlink(ctx context.Context, name string) syscall.Errno {
 	if _, ok := n.fsys.announced(ctx, n.id, name); ok {
 		return 0
 	}
-	return errno(n.fsys.opts.Nodes.Unlink(ctx, n.id, name))
+	return n.refuseFolderIcon(name, errno(n.fsys.opts.Nodes.Unlink(ctx, n.id, name)))
+}
+
+// isFolderIcon reports whether name in n is the root's .directory (when
+// the DB has no node of that name: see node.Manager.Recover).
+func (n *node) isFolderIcon(name string) bool {
+	return n.id == store.RootID && name == store.FolderIconName
+}
+
+// refuseFolderIcon turns ENOENT for the root's .directory, which has no
+// node, into EPERM if the file is there: it is the daemon's.
+func (n *node) refuseFolderIcon(name string, e syscall.Errno) syscall.Errno {
+	if e == syscall.ENOENT && n.isFolderIcon(name) {
+		if _, e2 := n.fsys.statFolderIcon(); e2 == 0 {
+			return syscall.EPERM
+		}
+	}
+	return e
 }
 
 // Rmdir implements fs.NodeRmdirer.
@@ -973,7 +1024,7 @@ func (n *node) Rename(ctx context.Context, name string, newParent fs.InodeEmbedd
 	if !ok {
 		return syscall.EXDEV
 	}
-	return errno(n.fsys.opts.Nodes.Rename(ctx, n.id, name, np.id, newName, flags&noReplace != 0))
+	return n.refuseFolderIcon(name, errno(n.fsys.opts.Nodes.Rename(ctx, n.id, name, np.id, newName, flags&noReplace != 0)))
 }
 
 // Link implements fs.NodeLinker: hard links aren't supported (§8.6).

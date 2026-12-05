@@ -6,6 +6,7 @@
 #include "fetchmount.h"
 
 #include <KAbstractFileItemActionPlugin>
+#include <KFileItem>
 #include <KFileItemListProperties>
 #include <KLocalizedString>
 #include <KPluginFactory>
@@ -139,6 +140,16 @@ public:
 
     QList<QAction *> actions(const KFileItemListProperties &props, QWidget *parentWidget) override
     {
+        if (fetchmountLog().isDebugEnabled()) {
+            // The icons Dolphin shows for the items, in a mount or not:
+            // the scenarios check the top-level folder's, mounted and with
+            // the daemon stopped (AT-SPI doesn't expose icons).
+            QStringList icons;
+            for (const KFileItem &item : props.items()) {
+                icons << item.localPath() + QLatin1Char('=') + item.iconName();
+            }
+            qCDebug(fetchmountLog) << "icons" << icons;
+        }
         QStringList paths;
         QString profile;
         bool download = false, freeable = false, pinnable = true, allPinned = true;
