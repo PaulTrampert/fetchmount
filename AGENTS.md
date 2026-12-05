@@ -55,4 +55,5 @@ Known hangs:
 - **No placeholder UI:** a menu or tray action is added only in the milestone whose daemon support backs it. No disabled or "coming soon" items.
 - **Status follows sync-client conventions** (OneDrive, Dropbox, …); only the branding (mark, brand colour) must be distinct. The project is MIT-licensed, so assets must be original or under a licence compatible with MIT.
 - **PR media:** GIFs only (no mp4s), on the orphan `pr-media` branch, linked from the PR.
+- **Screenshots of UI changes:** a PR that changes anything visible (tray, app window, file-manager icons, emblems or menus) shows it in its own body: before and after, or only after when the change adds something with no meaningful before state. Take them from the desktop VMs (`test/desktop/shot.sh`, `record.sh`). A link to another PR's screenshot doesn't count.
 - **Comments and docs:** explain why. Keep the existing style: plain sentences, no marketing tone.
