@@ -21,26 +21,48 @@ Each synced folder is a **profile**: a folder on a **remote** (a service and an 
 
 ## Install
 
-### Debian and Ubuntu
+### Which packages
 
-Each [release](https://github.com/PaulTrampert/fetchmount/releases) has deb packages for Debian 13, Ubuntu 26.04 and Ubuntu 26.10. These are the oldest releases that ship both PySide6 (for the tray) and KF6 (for the Dolphin plugins). Every package's version ends with the release it was built for: `+deb13`, `+ubuntu26.04` or `+ubuntu26.10`. Download the ones for your release:
+The packages are split by what they depend on, not by desktop. Install `fetchmount` and the packages for the desktop and file manager you use:
 
 | Package | Contents | Install it for |
 |---|---|---|
-| `fetchmount` | the daemon, the `fetchmount` command, the systemd user unit, icons | always |
+| `fetchmount` | the daemon, the CLI, the systemd user unit, icons | always; on its own for a headless machine |
 | `fetchmount-tray` | the tray icon and the app | any desktop |
 | `fetchmount-dolphin` | emblems and menu actions in Dolphin | Plasma |
-| `fetchmount-nautilus` | emblems and menu actions in Files (Nautilus) | GNOME |
+| `fetchmount-nautilus` | emblems and menu actions in Files | GNOME |
 | `fetchmount-nemo` | emblems and menu actions in Nemo | Cinnamon |
 | `fetchmount-caja` | emblems and menu actions in Caja | MATE |
 
-Then install them with apt, from the folder you downloaded them to, which also installs what they depend on:
+The Nautilus, Nemo and Caja packages bring in the tray. The Dolphin one doesn't, so install `fetchmount-tray` with it. On GNOME, the tray icon also needs the AppIndicator extension (`gnome-shell-extension-appindicator`), enabled. Log out and back in after installing, so that the tray starts and the file manager loads its extension.
+
+### Arch Linux
+
+The releases carry a pacman repository, for x86_64 only so far. Add it to `/etc/pacman.conf`:
+
+```ini
+[fetchmount]
+SigLevel = Optional TrustAll
+Server = https://github.com/PaulTrampert/fetchmount/releases/latest/download
+```
+
+The packages and the repository aren't signed yet, which is what `SigLevel = Optional TrustAll` allows: pacman trusts whatever the server sends. Then install, for example on Plasma:
+
+```sh
+sudo pacman -Sy fetchmount fetchmount-tray fetchmount-dolphin
+```
+
+The repository always points at the newest release. To stay on an older one, use `Server = https://github.com/PaulTrampert/fetchmount/releases/download/v<version>` instead.
+
+### Debian and Ubuntu
+
+Each [release](https://github.com/PaulTrampert/fetchmount/releases) has deb packages for Debian 13, Ubuntu 26.04 and Ubuntu 26.10, the oldest releases that ship both PySide6 (for the tray) and KF6 (for the Dolphin plugins). Debian 12 and Ubuntu 24.04 have neither and get no packages. The packages are the ones in the table above. Each version ends with the release it was built for (`+deb13`, `+ubuntu26.04` or `+ubuntu26.10`), so download the ones for your release, and install them with apt from the folder you downloaded them to. apt also installs what they depend on. For example, on Plasma:
 
 ```sh
 sudo apt install ./fetchmount_*.deb ./fetchmount-tray_*.deb ./fetchmount-dolphin_*.deb
 ```
 
-On GNOME, tray icons only show with the AppIndicator extension (`gnome-shell-extension-appindicator`, enabled in *Extensions*). Log out and back in afterwards so that the tray starts and the file manager loads its plugin. Debian 12 and Ubuntu 24.04 have neither PySide6 nor KF6 and get no packages. There is no apt repository yet, so updates are installed the same way.
+On Debian and Ubuntu, `fetchmount-dolphin` recommends `fetchmount-tray`, so apt installs the tray with it unless recommends are turned off. There is no apt repository yet, so updates are installed the same way.
 
 ### From source
 
