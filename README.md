@@ -1,5 +1,7 @@
 # fetchmount
 
+[![CI](https://github.com/PaulTrampert/fetchmount/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/PaulTrampert/fetchmount/actions/workflows/ci.yml)
+
 fetchmount makes a folder on a remote store look like a local folder on Linux. Every file and folder shows up straight away, and a file's content is downloaded the first time a program reads it. From then on it stays on the device and syncs both ways. It works with OneDrive, Google Drive, Nextcloud, SFTP, SMB, WebDAV and the other services rclone supports, uses rclone's code as a library (the `rclone` program isn't needed), and comes with a tray app and status emblems for Dolphin, Files (Nautilus), Nemo and Caja.
 
 > [!WARNING]
