@@ -7,15 +7,16 @@ PREFIX ?= /usr/local
 SYSCONFDIR ?= /etc
 DESTDIR ?=
 
-.PHONY: build test test-fuse test-tray test-fm test-install e2e-tools vet e2e clean tarball \
+.PHONY: build test test-fuse test-tray test-fm test-install e2e-tools vet e2e clean tarball rpm \
 	deb install install-cli install-tray install-nautilus install-nemo install-caja install-dolphin \
 	uninstall uninstall-cli uninstall-tray uninstall-nautilus uninstall-nemo uninstall-caja uninstall-dolphin \
 	arch-repo
 
 # Stripped: every rclone backend is linked in, and the symbol tables
 # would add 35 MB to each binary (panics still name functions).
+GO_LDFLAGS ?= -s -w
 build:
-	$(GO) build -trimpath -ldflags='-s -w' -o $(BIN)/ ./cmd/...
+	$(GO) build -trimpath -ldflags='$(GO_LDFLAGS)' -o $(BIN)/ ./cmd/...
 
 vet:
 	$(GO) vet ./...
@@ -194,3 +195,9 @@ deb: build
 # maps to pkgver as packaging/arch/pkgver.sh describes.
 arch-repo:
 	packaging/arch/build.sh '$(VERSION)'
+
+# The rpms (#28), on Fedora: every package of the split, Dolphin plugins
+# included, into dist/rpm/. VERSION is mapped to an rpm Version by
+# packaging/rpm/version.sh (0.0.2-branch-3 becomes 0.0.2~branch.3).
+rpm:
+	packaging/rpm/build.sh '$(VERSION)'

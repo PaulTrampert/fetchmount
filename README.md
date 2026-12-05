@@ -64,6 +64,19 @@ sudo apt install ./fetchmount_*.deb ./fetchmount-tray_*.deb ./fetchmount-dolphin
 
 On Debian and Ubuntu, `fetchmount-dolphin` recommends `fetchmount-tray`, so apt installs the tray with it unless recommends are turned off. There is no apt repository yet, so updates are installed the same way.
 
+### Fedora
+
+Each [release](https://github.com/PaulTrampert/fetchmount/releases) has rpms for Fedora 43 (x86_64), named as in [Which packages](#which-packages). Download the ones for your desktop into an empty folder and install them with dnf, which pulls in what they depend on:
+
+```sh
+# Plasma
+sudo dnf install ./fetchmount-0*.rpm ./fetchmount-tray-*.rpm ./fetchmount-dolphin-*.rpm
+# GNOME
+sudo dnf install ./fetchmount-0*.rpm ./fetchmount-tray-*.rpm ./fetchmount-nautilus-*.rpm
+```
+
+On Fedora, `fetchmount` and `fetchmount-dolphin` recommend the tray, and on GNOME dnf also installs the AppIndicator extension; enable it in the Extensions app. The packages aren't signed, and there is no dnf repository yet, so updates are installed the same way. `sudo dnf remove 'fetchmount*'` removes them again, and leaves your settings in `~/.config/fetchmount` and the downloaded files in your folders.
+
 ### From source
 
 | Dependency | Version | Needed for |

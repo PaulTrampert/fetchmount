@@ -42,10 +42,12 @@ daemon_log() { journalctl --user -u fetchmountd@work --no-pager -o cat --since "
 echo "== setup"
 escape
 $S/reset.sh || { echo "reset failed"; exit 1; }
+# Before Dolphin starts: its thumbnailer can run before the checks below
+# see Dolphin on the accessibility bus.
+start=$(date '+%Y-%m-%d %H:%M:%S')
 $S/apps.sh $C/Photos > /dev/null
 eventually 15 "tray item registered" $T info
 eventually 15 "Dolphin on the accessibility bus" $A has dolphin "list item" photo-1.jpg
-start=$(date '+%Y-%m-%d %H:%M:%S')
 
 echo "== badges"
 eventually 10 "cloud-only badges on every photo" bash -c "[ \$(grep -c 'overlay \".*/photo-.*emblem-fetchmount-cloud-only' $log) -ge 6 ]"

@@ -2,7 +2,12 @@
 # Installs fetchmount in a desktop VM and sets up a profile (PLAN.md §13.1).
 # Re-run after `vagrant rsync <vm>` to install a new build:
 #   vagrant ssh plasma -c 'sudo /vagrant/provision/fetchmount.sh'
-# The binaries come from the host's bin/ (make build e2e-tools).
+# By default it installs the host's build: bin/ (make build e2e-tools) and
+# `make install`, the quickest way to try a change. With FETCHMOUNT_INSTALL=rpm
+# it installs the rpms in dist/rpm/ instead (`make rpm`, on Fedora 43), the
+# way users do:
+#   FETCHMOUNT_INSTALL=rpm vagrant provision plasma --provision-with fetchmount
+#   vagrant ssh plasma -c 'sudo FETCHMOUNT_INSTALL=rpm /vagrant/provision/fetchmount.sh'
 #
 # The remote is SFTP to user `remote` on this VM (~remote/data), so the
 # remote can be cut off without touching the desktop's own network:
@@ -18,25 +23,54 @@ if [ -z "$desktop" ]; then
   echo "$desktop" > /etc/fetchmount-test-desktop
 fi
 
-dnf -y -q install --setopt=install_weak_deps=False fuse3 attr make openssh-server nftables \
-  python3-dbus python3-pyside6 python3-pyatspi
+install=${FETCHMOUNT_INSTALL:-make}
+# What the scenarios use besides fetchmount: the remote, offline.sh, AT-SPI,
+# and the apps opened from the file manager.
+dnf -y -q install --setopt=install_weak_deps=False attr openssh-server nftables python3-pyatspi
 if [ "$desktop" = gnome ]; then
   # Nemo and Caja too: the extension's core is shared (PLAN.md §10.2).
-  dnf -y -q install --setopt=install_weak_deps=False nautilus-python nemo nemo-python caja python3-caja \
-    gnome-shell-extension-appindicator meld
-fi
-if [ "$desktop" = plasma ]; then
-  dnf -y -q install --setopt=install_weak_deps=False extra-cmake-modules kf6-kio-devel kf6-ki18n-devel \
-    kf6-kcoreaddons-devel qt6-qtbase-devel gcc-c++ cmake kompare gwenview
+  dnf -y -q install --setopt=install_weak_deps=False nemo caja meld
+else
+  dnf -y -q install --setopt=install_weak_deps=False kompare gwenview
 fi
 
-make -C /fetchmount install PREFIX=/usr
-if [ "$desktop" = plasma ]; then
-  make -C /fetchmount install-dolphin PREFIX=/usr
-  # The plugins' unit tests need KF6, which only the VM has.
-  QT_QPA_PLATFORM=offscreen ctest --test-dir /fetchmount/desktop/dolphin/build --output-on-failure
-fi
-gtk-update-icon-cache -f -q /usr/share/icons/hicolor || true
+case $install in
+rpm)
+  # As a user would: the packages for this desktop, with their dependencies
+  # and weak dependencies (the AppIndicator extension on GNOME) pulled in by
+  # dnf (README, "Fedora").
+  rpms=(/fetchmount/dist/rpm/fetchmount-[0-9]*.fc43.x86_64.rpm /fetchmount/dist/rpm/fetchmount-tray-*.rpm)
+  if [ "$desktop" = gnome ]; then
+    rpms+=(/fetchmount/dist/rpm/fetchmount-{nautilus,nemo,caja}-*.rpm)
+  else
+    rpms+=(/fetchmount/dist/rpm/fetchmount-dolphin-*.rpm)
+  fi
+  # reinstall too: the same version, rebuilt, is installed again.
+  dnf -y -q install "${rpms[@]}"
+  dnf -y -q reinstall "${rpms[@]}" 2> /dev/null || true
+  ;;
+make)
+  dnf -y -q install --setopt=install_weak_deps=False fuse3 make python3-dbus python3-pyside6
+  if [ "$desktop" = gnome ]; then
+    dnf -y -q install --setopt=install_weak_deps=False nautilus-python nemo-python python3-caja \
+      gnome-shell-extension-appindicator
+  else
+    dnf -y -q install --setopt=install_weak_deps=False extra-cmake-modules kf6-kio-devel kf6-ki18n-devel \
+      kf6-kcoreaddons-devel qt6-qtbase-devel gcc-c++ cmake
+  fi
+  make -C /fetchmount install PREFIX=/usr
+  if [ "$desktop" = plasma ]; then
+    make -C /fetchmount install-dolphin PREFIX=/usr
+    # The plugins' unit tests need KF6, which only the VM has.
+    QT_QPA_PLATFORM=offscreen ctest --test-dir /fetchmount/desktop/dolphin/build --output-on-failure
+  fi
+  gtk-update-icon-cache -f -q /usr/share/icons/hicolor || true
+  ;;
+*)
+  echo "FETCHMOUNT_INSTALL is make or rpm, not $install" >&2
+  exit 1
+  ;;
+esac
 
 # The remote: user `remote` over SFTP on localhost.
 id remote >/dev/null 2>&1 || useradd -m remote
