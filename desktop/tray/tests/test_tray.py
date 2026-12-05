@@ -13,7 +13,7 @@ import dbus.mainloop.glib
 dbus.mainloop.glib.DBusGMainLoop(set_as_default=True)
 
 from PySide6.QtCore import QEventLoop, QTimer  # noqa: E402
-from PySide6.QtWidgets import QApplication, QPushButton  # noqa: E402
+from PySide6.QtWidgets import QApplication, QMenu, QPushButton  # noqa: E402
 
 from fetchmount_tray import state  # noqa: E402
 from fetchmount_tray.conflicts import ConflictWindow  # noqa: E402
@@ -118,10 +118,21 @@ class TrayTest(unittest.TestCase):
     def test_activity(self):
         self.fake.do("event upload d/report.txt")
         self.fake.do("event download d/big.bin quota exceeded")
-        until("activity", lambda: "Recent Activity ▸" in self.labels())
-        sub = self.action("Recent Activity").menu()
-        self.assertEqual([a.text() for a in sub.actions()],
-                         ["Download failed: d/big.bin — just now", "Uploaded d/report.txt — just now"])
+        want = ["Download failed: d/big.bin — just now", "Uploaded d/report.txt — just now"]
+
+        # The submenu is found among the menu's children rather than with
+        # QAction.menu(): on PySide6 6.10 (Fedora 43) that returns a wrapper
+        # already marked deleted while the submenu is still alive. Rebuilds
+        # leave earlier submenus behind as children, so the current one is
+        # the one whose menu action is in the menu now.
+        def activity():
+            current = self.tray.menu.actions()
+            for sub in self.tray.menu.findChildren(QMenu):
+                if sub.title() == "Recent Activity" and sub.menuAction() in current:
+                    return [a.text() for a in sub.actions()]
+            return []
+
+        until("both events in Recent Activity", lambda: activity() == want)
 
     def test_conflicts(self):
         self.fake.do("conflict both-changed d/a.txt d/a (conflict).txt")
