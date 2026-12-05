@@ -21,7 +21,14 @@ mkdir -p "$work" "$repo"
 git ls-files -z --cached --others --exclude-standard |
   while IFS= read -r -d '' f; do [ -e "$f" ] && printf '%s\0' "$f"; done |
   tar --null -T - --transform "s|^|fetchmount-$pkgver/|" -czf "$work/fetchmount-$pkgver.tar.gz"
-sed "s/^pkgver=.*/pkgver=$pkgver/" packaging/arch/PKGBUILD > "$work/PKGBUILD"
+# VERSION as it is goes to _fmversion: shell-quoted for the PKGBUILD, then
+# escaped for sed's replacement.
+fmversion=$(printf %q "$1")
+fmversion=${fmversion//\\/\\\\}
+fmversion=${fmversion//&/\\&}
+fmversion=${fmversion//|/\\|}
+sed -e "s/^pkgver=.*/pkgver=$pkgver/" -e "s|^_fmversion=.*|_fmversion=$fmversion|" \
+  packaging/arch/PKGBUILD > "$work/PKGBUILD"
 
 (cd "$work" && PKGDEST="$repo" PKGEXT=.pkg.tar.zst makepkg -f --noconfirm)
 

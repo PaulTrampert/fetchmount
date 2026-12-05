@@ -22,6 +22,7 @@ import (
 	"github.com/PaulTrampert/fetchmount/internal/frontend/fuse"
 	"github.com/PaulTrampert/fetchmount/internal/remote"
 	"github.com/PaulTrampert/fetchmount/internal/remotecfg"
+	"github.com/PaulTrampert/fetchmount/internal/version"
 )
 
 func main() {
@@ -49,7 +50,11 @@ func rootCmd() *cobra.Command {
 		Use:          "fetchmount",
 		Short:        "On-demand sync of remote storage into a local directory",
 		SilenceUsage: true,
+		Version:      version.Version,
 	}
+	// The bare version, not cobra's "fetchmount version X", so that
+	// scripts (and CI) can compare it as it is.
+	root.SetVersionTemplate("{{.Version}}\n")
 	root.PersistentFlags().StringVar(&cfgPath, "config", defCfg, "fetchmount config file")
 	root.PersistentFlags().StringVar(&rcloneCfg, "rclone-config", "",
 		"rclone config file with the remotes (default: $"+remotecfg.EnvPath+" or ~/.config/fetchmount/remotes.conf)")

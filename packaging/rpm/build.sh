@@ -21,5 +21,6 @@ rpmbuild -bb --build-in-place \
   --define "_rpmdir $out" \
   --define "_build_name_fmt %%{NAME}-%%{VERSION}-%%{RELEASE}.%%{ARCH}.rpm" \
   --define "fm_version $version" \
+  --define "fm_build_version $1" \
   packaging/rpm/fetchmount.spec
 ls "$out"/*.rpm
