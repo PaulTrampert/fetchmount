@@ -125,6 +125,39 @@ class WindowTest(unittest.TestCase):
         until("all", lambda: cw.summary.text() == "2 unresolved conflicts")
         cw.close()
 
+    def reload(self, **st):
+        self.write(st)
+        self.win.reload()
+        until("listed again", lambda: self.win._listing is None)
+
+    def test_unshown_change_keeps_rows(self):
+        # The daemon's details the row doesn't show (here connectivity
+        # flipping to degraded, and its file count) don't rebuild the rows:
+        # a rebuild closes an open menu (#48).
+        row = dict(SFTP_ROW, state="running", active="active",
+                   daemon={"connectivity": "online", "files": 10, "local_size": 1024})
+        self.load(rows=[row])
+        before = self.win._rows[0]
+        self.reload(rows=[dict(row, daemon=dict(row["daemon"], connectivity="degraded", files=11))])
+        self.assertIs(self.win._rows[0], before)
+        # What it does show still does.
+        self.reload(rows=[dict(row, daemon=dict(row["daemon"], local_size=2048))])
+        self.assertIsNot(self.win._rows[0], before)
+        self.assertEqual(self.row("nas").findChild(QLabel, "usage").text(), "2 KiB on this device")
+
+    def test_open_menu_defers_rebuild(self):
+        # With a row's menu open, a change waits until the menu closes.
+        self.load(rows=[SFTP_ROW])
+        row = self.win._rows[0]
+        row.more_menu.popup(row.mapToGlobal(row.rect().center()))
+        until("menu open", row.more_menu.isVisible)
+        self.reload(rows=[dict(SFTP_ROW, failing=True, state="failed (exit-code)")])
+        self.assertIs(self.win._rows[0], row)
+        self.assertTrue(row.more_menu.isVisible())
+        row.more_menu.hide()
+        until("rebuilt", lambda: self.win._rows[0] is not row)
+        self.assertEqual(self.row("nas").findChild(QLabel, "status").text(), "Stopped after an error")
+
     def test_add_sftp(self):
         local = os.path.join(self.dir, "Cloud", "Nas")
         self.load(rows=[], remotes=[{"name": "SFTP-SSH", "type": "sftp", "used_by": []}],

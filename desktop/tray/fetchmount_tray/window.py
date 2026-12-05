@@ -98,8 +98,31 @@ class ProblemLine(QWidget):
         lay.addWidget(text, 1)
 
 
+def shown(f: Folder, busy: bool) -> dict:
+    """What a folder's row shows or bases its actions on (FolderRow): the
+    window rebuilds the rows only when this changes. Not the raw row: the
+    daemon's details in it (file counts, sizes, connectivity) change on
+    their own, and a rebuild closes an open menu."""
+    prov = providers.for_remote(str(f.row.get("remote_type", "")), str(f.row.get("vendor", "")))
+    label = prov.label if prov else ""
+    local = str(f.row.get("local", ""))
+    return {
+        "name": f.name, "status": f.status(), "usage": f.usage(),
+        # The emblem and the row's buttons follow from the problems.
+        "problems": [(p.kind, p.severity, p.text, p.actions) for p in f.problems(label)],
+        "where": f"{f.account(label)} · {f.remote_path}  →  {state.home_path(local)}",
+        "provider": prov.id if prov else None, "remote_name": f.remote_name,
+        "running": f.running, "local": local,
+        "systemd": bool(f.row.get("systemd")), "at_login": bool(f.row.get("at_login")),
+        "active": f.row.get("active"),
+        "live": f.live and (f.live.paused, f.live.offline),
+        "busy": busy,
+    }
+
+
 class FolderRow(QFrame):
-    """One profile."""
+    """One profile. What it shows must be in shown(), or a change to it
+    doesn't reach the window."""
 
     def __init__(self, win: "MainWindow", f: Folder, parent: QWidget | None = None):
         super().__init__(parent)
@@ -167,6 +190,7 @@ class FolderRow(QFrame):
         # event loop, and an accessibility tool pressing it waits until the
         # menu closes.
         self.more_menu = self._menu()
+        self.more_menu.aboutToHide.connect(win.menu_closed)
         more.clicked.connect(lambda: self.more_menu.popup(more.mapToGlobal(QPoint(0, more.height()))))
         top.addWidget(more, 0, Qt.AlignmentFlag.AlignTop)
 
@@ -264,6 +288,8 @@ class MainWindow(QWidget):
         self._listing: cli.Run | None = None
         self._again = False
         self._shape: object = None
+        self._rows: list[FolderRow] = []
+        self._render_due = False  # a render waits for a row's menu to close
         self._pending_signin = ""
         self.dialog: QDialog | None = None  # the dialog open over the window
         self.setObjectName("fetchmount-window")
@@ -356,11 +382,16 @@ class MainWindow(QWidget):
         fs = self.folders()
         # Rebuild only when something shown changed: a rebuild closes an
         # open menu.
-        shape = [(f.row, f.status(), f.usage(), [(p.kind, p.text, p.actions) for p in f.problems()],
-                  f.live and (f.live.paused, f.live.offline), f.name in self.busy) for f in fs]
-        shape = [json.dumps(r, sort_keys=True, default=str) for r in shape] + [str(self.loaded)]
+        shape = [json.dumps(shown(f, f.name in self.busy), sort_keys=True, default=str) for f in fs]
+        shape += [str(self.loaded)]
         if shape == self._shape:
             return
+        if any(r.more_menu.isVisible() for r in self._rows):
+            # Not under the user's pointer: the rows are rebuilt once the
+            # menu closes (menu_closed).
+            self._render_due = True
+            return
+        self._render_due = False
         if log.isEnabledFor(logging.DEBUG) and self._shape:
             # What changed: a rebuild closes an open menu.
             log.debug("rows rebuilt: %s", _changes(self._shape, shape))
@@ -383,12 +414,21 @@ class MainWindow(QWidget):
             b.clicked.connect(self.add)
             b.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
             lay.addWidget(b, 0, Qt.AlignmentFlag.AlignHCenter)
+        self._rows = []
         for f in fs:
             row = FolderRow(self, f)
             row.setEnabled(f.name not in self.busy)
             lay.addWidget(row)
+            self._rows.append(row)
         lay.addStretch(1)
         self.scroll.setWidget(box)
+
+    def menu_closed(self) -> None:
+        """A row's menu is closing: do the render it held back. Later, so
+        that the action picked from it runs first, on the rows it was
+        picked from."""
+        if self._render_due:
+            QTimer.singleShot(0, self.render)
 
     # -- actions -----------------------------------------------------------
 
