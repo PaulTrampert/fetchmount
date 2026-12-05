@@ -83,7 +83,8 @@ const touching = `(path = :p OR (path2 != '' AND path2 = :p)
 // where that's safe:
 //
 //   - an upload right behind a pending upload of the same node and path is
-//     folded into it (its delay is extended, for the debounce);
+//     folded into it (its delay is extended, for the debounce; a failed
+//     one waiting to be retried is retried after the new debounce);
 //   - an upload (mkdir) of path P cancels a pending delete (rmdir) of P if
 //     nothing queued after that delete touches P: delete-then-create is a
 //     content update, which keeps the remote file's identity and history.
@@ -95,7 +96,13 @@ func (t *Tx) Enqueue(op Op) error {
 			return err
 		}
 		if last != nil && last.Kind == OpUpload && !last.Running && last.NodeID == op.NodeID && last.Path == op.Path {
-			if op.NotBefore.After(last.NotBefore) {
+			// A failed upload may be waiting up to an hour for its next
+			// try; an edit (perhaps the fix) is tried after its own
+			// debounce instead. It keeps its attempts, so if it fails
+			// again it goes back to waiting as long as before: edits
+			// can't make a change that keeps failing hit the remote
+			// more often than they come.
+			if op.NotBefore.After(last.NotBefore) || last.Attempts > 0 {
 				_, err = t.tx.ExecContext(t.ctx, `UPDATE outbox SET not_before = ? WHERE id = ?`, timeToDB(op.NotBefore), last.ID)
 			}
 			return err
@@ -197,8 +204,18 @@ func (d *DB) RetryOp(ctx context.Context, id int64, attempts int, notBefore time
 	return err
 }
 
-// RetryAllNow makes every waiting op due now (Sync Now), keeping its
-// attempts.
+// RetryFailedNow makes every op that failed due now (at start-up),
+// however far into its backoff, keeping its attempts. Ops that are only
+// waiting for their debounce keep waiting.
+func (d *DB) RetryFailedNow(ctx context.Context) error {
+	_, err := d.db.ExecContext(ctx, `UPDATE outbox SET not_before = ? WHERE running = 0 AND last_error != ''`,
+		timeToDB(time.Time{}))
+	return err
+}
+
+// RetryAllNow makes every waiting op due now (Sync Now), however far into
+// its backoff. It keeps the attempts, so an op that
+// fails again waits as long as it did before.
 func (d *DB) RetryAllNow(ctx context.Context) error {
 	_, err := d.db.ExecContext(ctx, `UPDATE outbox SET not_before = ? WHERE running = 0`, timeToDB(time.Time{}))
 	return err
