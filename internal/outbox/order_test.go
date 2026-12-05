@@ -9,6 +9,7 @@ import (
 
 	"github.com/PaulTrampert/fetchmount/internal/remote"
 	"github.com/PaulTrampert/fetchmount/internal/remote/remotetest"
+	"github.com/PaulTrampert/fetchmount/internal/service"
 	"github.com/PaulTrampert/fetchmount/internal/store"
 )
 
@@ -156,6 +157,30 @@ func TestFullHoldsUploadsNotDeletes(t *testing.T) {
 	e.drained(t)
 	if !e.uploaded("a.txt", "a")() || !e.uploaded("b.txt", "b")() || e.w.Full() {
 		t.Errorf("a %v, b %v, full %v", e.uploaded("a.txt", "a")(), e.uploaded("b.txt", "b")(), e.w.Full())
+	}
+}
+
+// A request to slow down is about the whole client, not one change: no
+// other op runs until the wait is over, even on unrelated paths.
+func TestThrottleHoldsEveryOp(t *testing.T) {
+	e := setup(t)
+	const wait = 300 * time.Millisecond
+	var asked, other atomic.Int64 // when "a" was refused, when "b" ran
+	e.r.SetFault(func(ctx context.Context, op, p string) error {
+		switch {
+		case op == remotetest.OpMkdir && p == "a" && asked.Load() == 0:
+			asked.Store(time.Now().UnixNano())
+			return &service.ThrottledError{RetryAfter: wait}
+		case op == remotetest.OpMkdir && p == "b":
+			other.CompareAndSwap(0, time.Now().UnixNano())
+		}
+		return nil
+	})
+	e.run(t)
+	e.enqueue(t, store.Op{Kind: store.OpMkdir, Path: "a"}, store.Op{Kind: store.OpMkdir, Path: "b"})
+	e.drained(t)
+	if d := time.Duration(other.Load() - asked.Load()); d < wait-50*time.Millisecond {
+		t.Errorf("b ran %v after the remote asked to wait %v", d, wait)
 	}
 }
 

@@ -73,6 +73,9 @@ type Worker struct {
 
 	wake chan struct{}
 	full atomic.Bool
+	// slowUntil (Unix nanoseconds) is when the wait the remote last asked
+	// for is over: no op runs before then.
+	slowUntil atomic.Int64
 }
 
 // Full reports whether the last upload was refused because the remote's
@@ -129,6 +132,7 @@ func (w *Worker) Wake() {
 // RetryNow tries waiting ops at once (Sync Now): after a failure, however
 // long it has been failing, or while the remote is full.
 func (w *Worker) RetryNow(ctx context.Context) error {
+	w.slowUntil.Store(0)
 	if err := w.db.RetryAllNow(ctx); err != nil {
 		return err
 	}
@@ -162,6 +166,13 @@ func (w *Worker) Run(ctx context.Context) {
 				}
 				continue
 			}
+		}
+		// The remote asked the whole client to slow down, not just the op
+		// it refused: the others would be refused the same way, so none
+		// runs until the wait is over (as when ops ran strictly in order).
+		if d := time.Until(time.Unix(0, w.slowUntil.Load())); d > 0 {
+			w.sleep(ctx, d)
+			continue
 		}
 		// Ops still run one at a time: per-path order lets a later op
 		// overtake a failing one, not run beside it, so the remote never
@@ -250,6 +261,7 @@ func (w *Worker) process(ctx context.Context, op *store.Op) {
 		w.report(err)
 		w.Activity.Abandon(op.NodeID)
 		d = max(d, w.Backoff(op.Attempts+1))
+		w.slowUntil.Store(time.Now().Add(d).UnixNano())
 		log.Info("the remote asked to slow down; will retry", "in", d)
 		if err := w.db.RetryOp(ctx, op.ID, op.Attempts, time.Now().Add(d), err.Error()); err != nil {
 			log.Error("outbox: recording failure", "err", err)
