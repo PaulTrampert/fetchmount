@@ -142,6 +142,13 @@ func (d *DB) Conflicts(ctx context.Context, all bool) ([]*Conflict, error) {
 	return out, rows.Err()
 }
 
+// ConflictCount counts the unresolved conflicts.
+func (d *DB) ConflictCount(ctx context.Context) (int, error) {
+	var n int
+	err := d.db.QueryRowContext(ctx, `SELECT count(*) FROM conflicts WHERE resolved_at = 0`).Scan(&n)
+	return n, err
+}
+
 // InConflict reports whether node id is part of an unresolved conflict.
 func (d *DB) InConflict(ctx context.Context, id int64) (bool, error) {
 	var n int

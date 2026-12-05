@@ -48,6 +48,11 @@ const PinnedXattr = "user.fetchmount.pinned"
 // monitor's state: online, degraded or offline.
 const ConnectivityXattr = "user.fetchmount.connectivity"
 
+// ProfileXattr, on the mount root only, exposes the profile's state as a
+// whole: attention, error, paused, offline, syncing or synced (see
+// Options.Profile). File managers badge the root with it.
+const ProfileXattr = "user.fetchmount.profile"
+
 // Status values reported through StatusXattr (see package status).
 const (
 	StatusCloudOnly = status.CloudOnly
@@ -80,6 +85,8 @@ type Options struct {
 	// Conn, if set, is the connectivity monitor: while it says offline,
 	// lookups don't wait for unlisted directories.
 	Conn *conn.Monitor
+	// Profile, if set, returns the profile's state for ProfileXattr.
+	Profile func(ctx context.Context) (string, error)
 	// Activity, if set, says which files are syncing or failed to sync.
 	Activity *activity.Tracker
 	// NoHydrate, if set, names processes that get EIO instead of
@@ -905,6 +912,11 @@ func (n *node) Getxattr(ctx context.Context, attr string, dest []byte) (uint32, 
 		}
 	case attr == ConnectivityXattr && n.id == store.RootID && n.fsys.opts.Conn != nil:
 		v = n.fsys.opts.Conn.State().String()
+	case attr == ProfileXattr && n.id == store.RootID && n.fsys.opts.Profile != nil:
+		var err error
+		if v, err = n.fsys.opts.Profile(ctx); err != nil {
+			return 0, errno(err)
+		}
 	default:
 		return 0, syscall.ENODATA
 	}
@@ -926,6 +938,9 @@ func (n *node) Listxattr(ctx context.Context, dest []byte) (uint32, syscall.Errn
 	v := StatusXattr + "\x00" + PinnedXattr + "\x00"
 	if n.id == store.RootID && n.fsys.opts.Conn != nil {
 		v += ConnectivityXattr + "\x00"
+	}
+	if n.id == store.RootID && n.fsys.opts.Profile != nil {
+		v += ProfileXattr + "\x00"
 	}
 	return xattrValue(v, dest)
 }

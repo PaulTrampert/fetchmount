@@ -118,6 +118,7 @@ type machine struct {
 	mon   *conn.Monitor
 	link  *link
 	api   *dbusapi.Client
+	desk  *desktop
 }
 
 func newMachine(t *testing.T, name string, r remote.Remote, busAddr string) *machine {
@@ -162,6 +163,8 @@ func newMachine(t *testing.T, name string, r remote.Remote, busAddr string) *mac
 	m.nodes.OnStale = m.h.Refresh
 	m.nodes.OnChange = desk.changed
 	m.nodes.OnConflict = desk.conflict
+	m.nodes.OnResolved = desk.resolved
+	m.desk = desk
 	m.mon.Subscribe(desk.connectivity)
 	m.api = dbusapi.NewClient(dbustest.Conn(t, busAddr), name)
 

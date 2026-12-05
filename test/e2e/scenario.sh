@@ -46,6 +46,9 @@ status_of() { fetchmount status "$MNT/$1" 2>/dev/null | awk '{print $1}'; }
 status_is() { [ "$(status_of "$1")" = "$2" ]; }   # status_is <relpath> <status>
 file_is() { [ "$(cat "$1" 2>/dev/null)" = "$2" ]; } # file_is <path> <content>
 connectivity() { getfattr -n user.fetchmount.connectivity --only-values "$MNT" 2>/dev/null; }
+# The profile's state on the root (attention|error|paused|offline|syncing|synced).
+profile_state() { getfattr -n user.fetchmount.profile --only-values "$MNT" 2>/dev/null; }
+profile_is() { [ "$(profile_state)" = "$1" ]; }
 sha_ok() { # sha_ok <relpath>: content matches the server manifest
   local want got
   want=$(awk -v p="$1" '{h=$1; sub(/^[^ ]+  /, ""); if ($0 == p) print h}' "$WORK/manifest.sha256")
@@ -163,6 +166,7 @@ work_trees_match() { cmp -s <(work_tree "$MNT") <(remote_work_tree); }
 fault_checks() {
   check "first stub read fails with EIO within ${1}s" stub_read_fails_within "$1"
   check "monitor reports offline" wait_conn offline $((PROBE_TIMEOUT + 5))
+  check "the root's profile state is offline" eventually 5 profile_is offline
   check "later stub reads fail at once (< 1s)" stub_read_fails_within 1
   check "and again (< 1s)" stub_read_fails_within 1
   check "hydrated files are still readable" sha_ok Documents/notes.md
@@ -179,6 +183,7 @@ recovered_checks() {
   check "first stub read after recovery succeeds (no retry)" sha_ok "$p"
   check "the write made during the fault reaches the remote" \
     eventually 30 remote_is "Work/fault-$1.txt" "fault-$1"
+  check "the root's profile state is synced again ($(profile_state) at first)" eventually 10 profile_is synced
 }
 
 phase=${1:?phase}
@@ -242,6 +247,7 @@ online)
   check "getfattr shows the status xattr" \
     sh -c "getfattr -n user.fetchmount.status --only-values '$MNT/Media/big.bin' | grep -qx cloud-only"
   check "getfattr shows connectivity on the root" test "$(connectivity)" = online
+  check "getfattr shows the profile state on the root" eventually 10 profile_is synced
 
   python3 -c "open('$MNT/Documents/notes.md').close()"
   check "open+close does not hydrate" test "$(status_of Documents/notes.md)" = cloud-only
@@ -520,6 +526,7 @@ free)
   F=$MNT/Space/Free
   check "files downloaded" eval 'space_ok Free/keep.bin && space_ok Free/open.bin && space_ok Free/sub/deep.bin && cat "$F/change.txt" > /dev/null'
   check "pause (so a change stays unsent)" fetchmount pause "$PROFILE"
+  check "the root's profile state is paused" eventually 5 profile_is paused
   printf 'changed here\n' >> "$F/change.txt"
   check "the change is pending" status_is Space/Free/change.txt pending-upload
   exec 3< "$F/open.bin"
@@ -545,6 +552,7 @@ free)
   check "a freed file downloads again when read" space_ok Free/keep.bin
   check "resume" fetchmount resume "$PROFILE"
   check "the kept change is uploaded" eventually 30 remote_is Space/Free/change.txt "$(printf 'original change\nchanged here')"
+  check "the root's profile state is synced after resuming" eventually 10 profile_is synced
   check "then it can be freed" eventually 10 fetchmount free "$F/change.txt"
   check "and reads back from the remote" file_is "$F/change.txt" "$(printf 'original change\nchanged here')"
   ;;
@@ -593,6 +601,7 @@ conflict-offline)
   printf "client's keep\n" > "$S/keep.txt"
   rm "$S/plan.txt"
   check "offline edits are pending upload" test "$(status_of Shared/doc.txt)" = pending-upload
+  check "offline outranks the pending edits in the root's profile state" eventually 5 profile_is offline
   ;;
 
 conflict)
@@ -624,6 +633,8 @@ conflict)
   cat "$WORK/conflicts"
   check "fetchmount conflicts lists all three" \
     sh -c "grep -q both-changed '$WORK/conflicts' && grep -q remote-deleted '$WORK/conflicts' && grep -q local-deleted '$WORK/conflicts'"
+  check "the root's profile state asks for attention" eventually 5 profile_is attention
+  check "and fetchmount info agrees" test "$(info_of state)" = attention
   ;;
 
 resolve)
@@ -644,6 +655,7 @@ for l in open(sys.argv[1]):
   check "fetchmount resolve --keep remote" fetchmount resolve "$S/plan.txt" --keep remote
   check "fetchmount resolve --keep both" fetchmount resolve "$S/keep.txt" --keep both
   check "no conflicts left" sh -c "fetchmount conflicts '$MNT' | grep -qx 'No conflicts.'"
+  check "the root's profile state is synced once resolved ($(profile_state) at first)" eventually 30 profile_is synced
   check "plan.txt and keep.txt are as they were" \
     sh -c "[ \"\$(cat '$S/plan.txt')\" = \"peer's plan\" ] && [ \"\$(cat '$S/keep.txt')\" = \"client's keep\" ]"
   ;;

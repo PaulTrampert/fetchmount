@@ -229,6 +229,13 @@ func (d *DB) Outbox(ctx context.Context) ([]*Op, error) {
 	return out, rows.Err()
 }
 
+// OutboxLen counts the queued and running ops.
+func (d *DB) OutboxLen(ctx context.Context) (int, error) {
+	var n int
+	err := d.db.QueryRowContext(ctx, `SELECT count(*) FROM outbox`).Scan(&n)
+	return n, err
+}
+
 // HasUpload reports whether an upload for the node is queued or running.
 func (d *DB) HasUpload(ctx context.Context, nodeID int64) (bool, error) {
 	var n int

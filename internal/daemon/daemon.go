@@ -188,7 +188,7 @@ func Run(ctx context.Context, o Options) error {
 
 	f, err := fuse.Mount(p.Local, fuse.Options{
 		DB: db, Lister: w, Hydrator: h, Nodes: nodes, Conn: mon, Activity: act, NoHydrate: noHydrate, Log: log,
-		FsName: "fetchmount:" + p.Name, Debug: o.FuseDebug, OnUnavailable: desk.unavailable,
+		FsName: "fetchmount:" + p.Name, Debug: o.FuseDebug, OnUnavailable: desk.unavailable, Profile: desk.ProfileState,
 	})
 	if err != nil {
 		return fmt.Errorf("mount %s: %w", p.Local, err)
