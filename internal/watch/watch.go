@@ -348,6 +348,23 @@ func (w *Watcher) isFeed() bool {
 
 // poll lists the whole remote. With a change feed, the feed's cursor is
 // taken first and stored once the listing is complete.
+//
+// A folder that can't be listed (a OneDrive Personal Vault refuses every
+// listing) is skipped: it and everything below it keep what is known of
+// them, and the rest of the remote is listed. At the end, the folders
+// skipped are tried once more, in case the connection only dropped for a
+// moment. If one still fails, the remote root is listed again. If that
+// fails too, the remote isn't answering: the poll fails as a whole, and is
+// tried again later. Otherwise the folders were refused on their own, and
+// the poll is complete.
+//
+// The feed's cursor is stored even when folders were skipped. Not storing
+// it would stop the feed from being read at all for as long as one folder
+// refuses to be listed, which can be forever: changes everywhere else
+// would wait for the next full listing (a day, by default). The cost is
+// that changes made in a skipped folder before the cursor was taken are
+// seen only once that folder is listed again: when the feed reports a
+// later change in it, at the next full listing, or at the next start.
 func (w *Watcher) poll(ctx context.Context) error {
 	start := time.Now()
 	var cursor string
@@ -356,8 +373,13 @@ func (w *Watcher) poll(ctx context.Context) error {
 		cursor, err = w.feedStart(ctx)
 	}
 	n := 0
+	var skipped []int64
+	all := func(*store.Node) bool { return true }
 	if err == nil {
-		n, err = w.walk(ctx, store.RootID, func(*store.Node) bool { return true })
+		n, skipped, err = w.walk(ctx, store.RootID, all)
+	}
+	if err == nil && len(skipped) > 0 {
+		n, skipped, err = w.retrySkipped(ctx, n, skipped, all)
 	}
 	if err == nil && cursor != "" {
 		err = w.storeCursor(ctx, cursor)
@@ -365,13 +387,60 @@ func (w *Watcher) poll(ctx context.Context) error {
 	if err != nil {
 		w.o.Log.Warn("listing the remote failed; will try again", "dirs", n, "err", err)
 	} else {
-		w.o.Log.Info("remote listed", "dirs", n, "took", time.Since(start).Round(time.Millisecond))
+		w.o.Log.Info("remote listed", "dirs", n, "skipped", len(skipped), "took", time.Since(start).Round(time.Millisecond))
 	}
 	if w.o.AfterPoll != nil {
 		w.o.AfterPoll(err)
 	}
 	return err
 }
+
+// retrySkipped lists the folders a full listing skipped once more, with
+// what is below them, and checks that the remote answers if some still
+// fail (see poll). It returns the new count of directories listed and the
+// folders still skipped.
+func (w *Watcher) retrySkipped(ctx context.Context, n int, skipped []int64, descend func(*store.Node) bool) (int, []int64, error) {
+	var still []int64
+	for _, id := range skipped {
+		m, s, err := w.walk(ctx, id, descend)
+		n += m
+		var le *listError
+		switch {
+		case errors.As(err, &le) && ctx.Err() == nil:
+			still = append(still, id)
+		case err != nil:
+			return n, nil, err
+		}
+		still = append(still, s...)
+	}
+	if len(still) == 0 {
+		return n, nil, nil
+	}
+	lctx, cancel := context.WithTimeout(ctx, w.o.ListTimeout)
+	_, err := w.o.R.List(lctx, "")
+	cancel()
+	if w.o.Conn != nil && ctx.Err() == nil {
+		w.o.Conn.Report(err)
+	}
+	if err != nil {
+		return n, nil, err
+	}
+	for _, id := range still {
+		p, _ := w.o.DB.RemotePath(ctx, id)
+		w.o.Log.Warn("a folder can't be listed; skipped it and kept what is known of it", "dir", p)
+	}
+	return n, still, nil
+}
+
+// listError is a directory's listing failing at the remote (as opposed to
+// applying it).
+type listError struct {
+	dir string
+	err error
+}
+
+func (e *listError) Error() string { return e.err.Error() }
+func (e *listError) Unwrap() error { return e.err }
 
 // listFrom lists remote directory dir again, and any directory below it
 // that is new. If dir isn't known locally, its nearest known ancestor is
@@ -394,22 +463,30 @@ func (w *Watcher) listFrom(ctx context.Context, dir string) error {
 			dir = ""
 		}
 	}
-	_, err := w.walk(ctx, n.ID, func(c *store.Node) bool { return !c.Listed })
+	_, _, err := w.walk(ctx, n.ID, func(c *store.Node) bool { return !c.Listed })
 	return err
 }
 
 // walk lists directory id and applies the listing, then does the same for
 // the subdirectories that descend(child) accepts, breadth-first with
-// Options.Workers at once. It stops at the first error, other than a
-// directory that is gone, and returns how many directories it listed.
-func (w *Watcher) walk(ctx context.Context, id int64, descend func(*store.Node) bool) (int, error) {
+// Options.Workers at once. It returns how many directories it listed.
+//
+// A subdirectory the remote won't list is skipped, with everything below
+// it, and returned: one folder that refuses every listing (a OneDrive
+// Personal Vault) must not stop the rest from syncing. It keeps what is
+// known of it; if it was never listed, opening it tries again. The walk
+// stops at any other error, and at id's own listing failing, or any
+// listing once the remote is known to be offline.
+func (w *Watcher) walk(ctx context.Context, id int64, descend func(*store.Node) bool) (int, []int64, error) {
 	return w.walkWith(ctx, id, descend, nil)
 }
 
 // walkWith is walk, passing each directory's listing, and the outbox
 // generation it was taken under, through before (if set) before it is
 // applied.
-func (w *Watcher) walkWith(ctx context.Context, id int64, descend func(*store.Node) bool, before beforeFunc) (int, error) {
+func (w *Watcher) walkWith(ctx context.Context, id int64, descend func(*store.Node) bool,
+	before beforeFunc) (int, []int64, error) {
+	parent := ctx
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	var (
@@ -418,6 +495,7 @@ func (w *Watcher) walkWith(ctx context.Context, id int64, descend func(*store.No
 		queue   = []int64{id}
 		active  = 0
 		listed  = 0
+		skipped []int64
 		failure error
 	)
 	var wg sync.WaitGroup
@@ -444,13 +522,17 @@ func (w *Watcher) walkWith(ctx context.Context, id int64, descend func(*store.No
 
 				mu.Lock()
 				active--
-				if err != nil && failure == nil {
-					failure = err
-					cancel()
-				}
-				if err == nil {
+				var le *listError
+				switch {
+				case err == nil:
 					listed++
 					queue = append(queue, kids...)
+				case d != id && errors.As(err, &le) && parent.Err() == nil && !w.offline():
+					w.o.Log.Debug("skipping a folder that can't be listed", "dir", le.dir, "err", le.err)
+					skipped = append(skipped, d)
+				case failure == nil:
+					failure = err
+					cancel()
 				}
 				mu.Unlock()
 				cond.Broadcast()
@@ -458,7 +540,7 @@ func (w *Watcher) walkWith(ctx context.Context, id int64, descend func(*store.No
 		}()
 	}
 	wg.Wait()
-	return listed, failure
+	return listed, skipped, failure
 }
 
 // beforeFunc sees, and may change, a directory's listing before it is
@@ -489,7 +571,7 @@ func (w *Watcher) listDir(ctx context.Context, id int64, descend func(*store.Nod
 			if w.o.Conn != nil && ctx.Err() == nil {
 				w.o.Conn.Report(err)
 			}
-			return nil, err
+			return nil, &listError{dir: p, err: err}
 		}
 		if w.o.Conn != nil {
 			w.o.Conn.Report(nil)

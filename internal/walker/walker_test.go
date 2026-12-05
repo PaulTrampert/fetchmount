@@ -345,3 +345,109 @@ func TestRetryAfterGivingUp(t *testing.T) {
 		t.Errorf("failed = %d after retry", w.Failed())
 	}
 }
+
+// waitIdle waits until nothing is queued, being listed or waiting to retry.
+func waitIdle(t *testing.T, w *Walker) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		w.mu.Lock()
+		p := w.pending
+		w.mu.Unlock()
+		if p == 0 {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("walker still busy: %d pending", p)
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
+// A directory the remote never lets us list (a OneDrive Personal Vault) is
+// given a bounded number of rounds, however often the remote comes back
+// online (each failure can make it look offline, issue #50). Opening it
+// still tries a listing.
+func TestUnlistableDirBoundedAcrossReconnects(t *testing.T) {
+	db, r := setup(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	r.Fault = func(ctx context.Context, op, p string) error {
+		if op == remotetest.OpList && p == "d1" {
+			return errors.New("access denied")
+		}
+		return nil
+	}
+	w := New(db, r, 2, quiet)
+	w.MaxAttempts = 2
+	w.MaxRetries = 3
+	w.Backoff = func(int) time.Duration { return time.Millisecond }
+	w.Start(ctx)
+	waitDone(t, w)
+	for range 10 {
+		w.Retry()
+		waitIdle(t, w)
+	}
+	want := w.MaxAttempts * (1 + w.MaxRetries)
+	if n := r.Calls(remotetest.OpList, "d1"); n != want {
+		t.Errorf("d1 listed %d times, want %d", n, want)
+	}
+	if w.Failed() != 1 {
+		t.Errorf("failed = %d, want 1", w.Failed())
+	}
+	// The rest of the tree was listed.
+	lookupPath(t, db, "many/f00")
+	d1 := lookupPath(t, db, "d1")
+	if err := w.WaitListed(ctx, d1.ID); err == nil {
+		t.Error("WaitListed succeeded")
+	}
+	waitIdle(t, w)
+	if n := r.Calls(remotetest.OpList, "d1"); n != want+1 {
+		t.Errorf("d1 listed %d times after opening it, want %d", n, want+1)
+	}
+	if w.Failed() != 1 {
+		t.Errorf("failed = %d after opening, want 1", w.Failed())
+	}
+}
+
+// A directory that failed only because the remote was down is listed once
+// it is back, even after reconnects that didn't last.
+func TestRetryAfterSeveralOutages(t *testing.T) {
+	db, r := setup(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var mu sync.Mutex
+	offline := true
+	r.Fault = func(ctx context.Context, op, p string) error {
+		mu.Lock()
+		defer mu.Unlock()
+		if op == remotetest.OpList && p != "" && offline {
+			return errors.New("network down")
+		}
+		return nil
+	}
+	w := New(db, r, 2, quiet)
+	w.MaxAttempts = 2
+	w.Backoff = func(int) time.Duration { return time.Millisecond }
+	w.Start(ctx)
+	waitDone(t, w)
+	// Back online for a moment, but down again before anything lists.
+	for range w.MaxRetries - 1 {
+		w.Retry()
+		waitIdle(t, w)
+	}
+	if w.Failed() == 0 {
+		t.Fatal("expected failures")
+	}
+	mu.Lock()
+	offline = false
+	mu.Unlock()
+	w.Retry()
+	waitIdle(t, w)
+	if st, _ := db.Stats(ctx); st.Unlisted != 0 {
+		t.Errorf("unlisted dirs remain: %+v", st)
+	}
+	if w.Failed() != 0 {
+		t.Errorf("failed = %d", w.Failed())
+	}
+}
