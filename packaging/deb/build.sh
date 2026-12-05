@@ -175,8 +175,11 @@ printf 'Source: fetchmount\n\nPackage: fetchmount-dolphin\nArchitecture: any\n' 
 shlibs=$(cd "$work/shlibs" && find "$work/fetchmount-dolphin" -name '*.so' -print0 |
   xargs -0 dpkg-shlibdeps -O | sed -n 's/^shlibs:Depends=//p')
 [ -n "$shlibs" ] || { echo "build.sh: dpkg-shlibdeps found no dependencies" >&2; exit 1; }
+# The plugins talk only to the daemon, over D-Bus, so the tray is
+# recommended (it's how folders are added and problems shown), not required.
 package fetchmount-dolphin "$arch" "fetchmount (= $version), $shlibs" \
-  "Enhances: dolphin" \
+  "Recommends: fetchmount-tray
+Enhances: dolphin" \
   "Dolphin plugins for fetchmount" \
   "$about
 
