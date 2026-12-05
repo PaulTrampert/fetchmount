@@ -72,3 +72,35 @@ jobs:
         run: ctest --test-dir desktop/dolphin/build --output-on-failure
         env:
           QT_QPA_PLATFORM: offscreen
+
+  arch:
+    name: Arch packages and pacman repository
+    runs-on: ubuntu-latest
+    container: archlinux:latest
+    steps:
+      - name: Install dependencies
+        run: >-
+          pacman -Syu --noconfirm --needed
+          base-devel git go cmake extra-cmake-modules qt6-base kio kcoreaddons ki18n namcap
+      - uses: actions/checkout@v4
+        with:
+          # git describe (the default VERSION) needs the tags.
+          fetch-depth: 0
+      # makepkg refuses to run as root.
+      - name: Create the build user
+        run: |
+          useradd -m builder
+          chown -R builder "$GITHUB_WORKSPACE"
+          sudo -H -u builder git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - run: packaging/arch/pkgver.sh --test
+      # VERSION comes from the environment when set, otherwise from git describe.
+      - run: sudo -H -u builder --preserve-env=VERSION make arch-repo
+      - name: namcap
+        run: namcap dist/arch/repo/*.pkg.tar.zst
+      - uses: actions/upload-artifact@v4
+        with:
+          # Release files only: the Release workflow (#31) attaches every
+          # release-* artifact.
+          name: release-arch
+          path: dist/arch/repo/*
+          if-no-files-found: error
