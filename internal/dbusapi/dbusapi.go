@@ -19,6 +19,8 @@
 //	Pause(b paused)                  pause or resume syncing
 //	GetActivity() → a(xssss)         recent events, newest first: time (unix
 //	                                 s), kind, path, destination, error
+//	ResetFolderIcon()                set the folder's icon for KDE again, over
+//	                                 the user's (fetchmount folder-icon reset)
 //
 //	signal StatusChanged(as paths)   batched, at most 10 per second
 //	signal ConflictDetected(s path, s kind)
@@ -101,6 +103,9 @@ type Backend interface {
 	Pause(ctx context.Context, paused bool) error
 	// Activity returns the recent events, newest first.
 	Activity(ctx context.Context) ([]activity.Event, error)
+	// ResetFolderIcon resolves the folder's icon again and sets it, over
+	// one the user chose, and tells file managers.
+	ResetFolderIcon(ctx context.Context) error
 }
 
 // Service exports the API for one profile.
@@ -426,6 +431,10 @@ func (a api) Refresh() *dbus.Error { return dbusErr(a.s.b.Refresh(context.Backgr
 
 func (a api) Pause(paused bool) *dbus.Error {
 	return dbusErr(a.s.b.Pause(context.Background(), paused))
+}
+
+func (a api) ResetFolderIcon() *dbus.Error {
+	return dbusErr(a.s.b.ResetFolderIcon(context.Background()))
 }
 
 // ActivityEntry is one GetActivity result.

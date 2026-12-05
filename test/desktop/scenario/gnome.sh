@@ -213,6 +213,17 @@ gio set -t unset "$C" metadata::custom-icon-name
 $S/apps.sh "$HOME" > /dev/null
 eventually 10 "once the user's icon is removed, ours is set again" icon_is folder-remote
 
+echo "== Reset Folder Icon (#66)"
+gio set "$C" metadata::custom-icon-name folder-music
+$S/apps.sh "$HOME" > /dev/null
+sleep 3
+icon_is folder-music && pass "the user's icon is set" || fail "the user's icon is set: $(icon_meta)"
+fetchmount folder-icon reset work > /dev/null && pass "fetchmount folder-icon reset" || fail "fetchmount folder-icon reset"
+# The CLI clears the icon and the daemon repaints the folder: GNOME Files
+# sets ours again, without a restart.
+eventually 10 "GNOME Files sets the theme's icon again" icon_is folder-remote
+eventually 5 "and records it as ours" bash -c "gio info -a metadata::fetchmount-icon $C | grep -q 'fetchmount-icon: folder-remote'"
+
 echo
 if ((failed)); then echo "SCENARIO FAILED"; exit 1; fi
 echo "SCENARIO PASSED"

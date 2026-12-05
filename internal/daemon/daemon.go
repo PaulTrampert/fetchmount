@@ -205,6 +205,14 @@ func Run(ctx context.Context, o Options) error {
 		f.Invalidate(c)
 		desk.changed(c)
 	}
+	resetIcon := func() error {
+		if _, err := UpdateFolderIcon(back, FolderIcon(p), true); err != nil {
+			return err
+		}
+		f.FolderIconChanged()
+		return nil
+	}
+	desk.resetIcon.Store(&resetIcon)
 	nodes.OnConflict = desk.conflict
 	nodes.OnResolved = desk.resolved
 	log.Info("mounted", "local", p.Local, "remote", p.Remote)

@@ -133,6 +133,11 @@ func (f *fake) Pause(ctx context.Context, paused bool) error {
 	return nil
 }
 
+func (f *fake) ResetFolderIcon(ctx context.Context) error {
+	f.logCall("ResetFolderIcon")
+	return nil
+}
+
 func (f *fake) Activity(ctx context.Context) ([]activity.Event, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()

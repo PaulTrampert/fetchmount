@@ -207,6 +207,45 @@ systemctl --user stop fetchmountd@work
 rm -f $C/.directory
 systemctl --user start fetchmountd@work
 kwriteconfig6 --file kdeglobals --group Icons --key Theme --delete
+eventually 10 "the daemon started" bash -c "mountpoint -q $C"
+
+echo "== Reset Folder Icon (#66)"
+user_icon() {
+  systemctl --user stop fetchmountd@work
+  eventually 10 "the daemon stopped" bash -c "! mountpoint -q $C"
+  printf '[Desktop Entry]\nIcon=folder-red\n' > $C/.directory
+}
+user_icon
+fetchmount folder-icon reset work > /dev/null && pass "reset with the daemon stopped" || fail "reset with the daemon stopped"
+dir_icon_is folder-cloud && pass "it writes ours over the user's" || fail "it writes ours over the user's: $(grep Icon= $C/.directory)"
+user_icon
+systemctl --user start fetchmountd@work
+eventually 10 "the daemon started" bash -c "mountpoint -q $C"
+$S/apps.sh "$HOME" > /dev/null
+eventually 10 "Dolphin shows the user's icon" root_icon_is folder-red
+fetchmount folder-icon reset work > /dev/null && pass "reset with the daemon running" || fail "reset with the daemon running"
+eventually 5 "it writes ours through the daemon" dir_icon_is folder-cloud
+eventually 10 "Dolphin shows it at once" root_icon_is folder-cloud
+# From the app window: the row's menu, chosen with the keys as window.sh
+# does (Qt doesn't put the open menu on the accessibility bus). From the
+# bottom, wrapping: Remove…, Edit Connection…, Reset Folder Icon.
+user_icon
+systemctl --user start fetchmountd@work
+eventually 10 "the daemon started" bash -c "mountpoint -q $C"
+$T activate
+eventually 10 "the app window opens" $A has fetchmount-tray label work
+reset_from_window() {
+  key 42:1 42:0
+  $A do fetchmount-tray button "More actions for work" || return 1
+  sleep 1
+  choose_up 3
+  for _ in $(seq 10); do dir_icon_is folder-cloud && return 0; sleep 0.3; done
+  escape
+  return 1
+}
+eventually 20 "Reset Folder Icon in the app window writes ours" reset_from_window
+$S/apps.sh "$HOME" > /dev/null
+eventually 10 "Dolphin shows it" root_icon_is folder-cloud
 
 echo
 if ((failed)); then echo "SCENARIO FAILED"; exit 1; fi

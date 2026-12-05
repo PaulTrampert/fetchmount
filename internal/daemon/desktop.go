@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"path"
+	"sync/atomic"
 
 	"github.com/godbus/dbus/v5"
 
@@ -42,6 +43,9 @@ type desktop struct {
 	// full and retryNow are the outbox's (set once it exists).
 	full     func() bool
 	retryNow func(context.Context) error
+	// resetIcon writes the root .directory with force (set once mounted,
+	// while the D-Bus API may already be called).
+	resetIcon atomic.Pointer[func() error]
 
 	bus *dbus.Conn
 	svc *dbusapi.Service
@@ -114,6 +118,22 @@ func (d *desktop) folderIconChanged() {
 	if d.svc != nil {
 		d.svc.FolderIconChanged()
 	}
+}
+
+// ResetFolderIcon implements dbusapi.Backend (fetchmount folder-icon
+// reset): the root .directory gets the icon resolved now, over the
+// user's. File managers are told even if the file didn't change: the CLI
+// has cleared the GVfs metadata, which the GTK extension then sets again.
+func (d *desktop) ResetFolderIcon(ctx context.Context) error {
+	reset := d.resetIcon.Load()
+	if reset == nil {
+		return errors.New("the folder isn't mounted yet")
+	}
+	if err := (*reset)(); err != nil {
+		return err
+	}
+	d.folderIconChanged()
+	return nil
 }
 
 // conflict is the node manager's OnConflict (called with its lock held).

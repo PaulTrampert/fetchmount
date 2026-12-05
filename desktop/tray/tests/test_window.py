@@ -242,6 +242,16 @@ class WindowTest(unittest.TestCase):
         self.assertEqual(add["settings"]["url"], "https://cloud.example.com/remote.php/dav/files/me/")
         self.assertEqual(add["settings"]["vendor"], "nextcloud")
 
+    def test_reset_folder_icon(self):
+        # Running or stopped, the row's menu offers it; it runs the CLI.
+        self.load(rows=[SFTP_ROW])
+        row = self.win._rows[0]
+        labels = [a.text() for a in row.more_menu.actions()]
+        self.assertIn("Reset Folder Icon", labels)
+        self.assertEqual(labels.index("Reset Folder Icon"), labels.index("Show Log") + 1)
+        next(a for a in row.more_menu.actions() if a.text() == "Reset Folder Icon").trigger()
+        until("reset called", lambda: "folder-icon reset nas" in self.args())
+
     def test_edit_and_remove(self):
         show = {"name": "nas", "type": "sftp", "settings": {"host": "nas.lan", "user": "me", "key_file": "~/.ssh/k",
                                                              "description": providers.APP_DESCRIPTION},

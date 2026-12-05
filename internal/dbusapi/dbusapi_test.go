@@ -27,6 +27,8 @@ type fake struct {
 	paused   []bool
 	pins     []string
 	freed    []string
+	// iconResets counts ResetFolderIcon calls.
+	iconResets int
 }
 
 func (f *fake) Pin(ctx context.Context, rel string, pinned bool) error {
@@ -49,6 +51,13 @@ func (f *fake) Free(ctx context.Context, rel string, unpin bool) (node.FreeResul
 func (f *fake) Pause(ctx context.Context, paused bool) error {
 	f.mu.Lock()
 	f.paused = append(f.paused, paused)
+	f.mu.Unlock()
+	return nil
+}
+
+func (f *fake) ResetFolderIcon(ctx context.Context) error {
+	f.mu.Lock()
+	f.iconResets++
 	f.mu.Unlock()
 	return nil
 }
@@ -327,6 +336,14 @@ func TestPauseAndActivity(t *testing.T) {
 	f.mu.Lock()
 	if len(f.paused) != 2 || !f.paused[0] || f.paused[1] {
 		t.Errorf("paused %v", f.paused)
+	}
+	f.mu.Unlock()
+	if err := c.ResetFolderIcon(ctx); err != nil {
+		t.Fatal(err)
+	}
+	f.mu.Lock()
+	if f.iconResets != 1 {
+		t.Errorf("ResetFolderIcon called %d times", f.iconResets)
 	}
 	f.mu.Unlock()
 	evs, err := c.Activity(ctx)

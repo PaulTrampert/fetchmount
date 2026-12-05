@@ -31,6 +31,8 @@ type fakeDaemon struct {
 	refreshed bool
 	pins      []string
 	info      map[string]any // GetProfileInfo's answer, if set
+	// iconResets counts ResetFolderIcon calls.
+	iconResets int
 }
 
 func (f *fakeDaemon) Status(ctx context.Context, rel string) (string, fstatus.Flags, error) {
@@ -88,6 +90,13 @@ func (f *fakeDaemon) Pause(ctx context.Context, paused bool) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.paused = &paused
+	return nil
+}
+
+func (f *fakeDaemon) ResetFolderIcon(ctx context.Context) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.iconResets++
 	return nil
 }
 

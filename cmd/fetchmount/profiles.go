@@ -420,6 +420,10 @@ func profileRemoveCmd(cfgPath *string) *cobra.Command {
 				return err
 			}
 			fmt.Fprintf(out, "Profile %q removed from %s.\n", p.Name, *cfgPath)
+			// GVfs keeps metadata by path, even once the folder is gone.
+			if err := removeGTKFolderIcon(p.Local); err != nil && !errors.Is(err, errNoGIO) {
+				fmt.Fprintf(cmd.ErrOrStderr(), "Not clearing the folder's icon for GNOME Files, Nemo and Caja: %v\n", err)
+			}
 			if deleteFiles {
 				if err := os.RemoveAll(p.Local); err != nil {
 					return err
