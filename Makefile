@@ -15,8 +15,16 @@ DESTDIR ?=
 # Stripped: every rclone backend is linked in, and the symbol tables
 # would add 35 MB to each binary (panics still name functions).
 GO_LDFLAGS ?= -s -w
+# The version the binaries say they are (`--version`): git describe here,
+# the version job's output in CI (.github/workflows/ci.yml). Packages and
+# tarballs are named after it too. It is added to GO_LDFLAGS rather than
+# being part of it, so a packager's GO_LDFLAGS (the rpm spec's) keeps it.
+# Without git (an unpacked source tarball) and without VERSION set, the
+# binaries say dev.
+VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null)
+VERSION_LDFLAGS = $(if $(VERSION),-X github.com/PaulTrampert/fetchmount/internal/version.Version=$(VERSION))
 build:
-	$(GO) build -trimpath -ldflags='$(GO_LDFLAGS)' -o $(BIN)/ ./cmd/...
+	$(GO) build -trimpath -ldflags='$(GO_LDFLAGS) $(VERSION_LDFLAGS)' -o $(BIN)/ ./cmd/...
 
 vet:
 	$(GO) vet ./...
@@ -171,11 +179,10 @@ uninstall-dolphin:
 #   make tarball [TARBALL_ARCH=arm64] [VERSION=0.0.1]
 DIST := dist
 TARBALL_ARCH ?= $(shell $(GO) env GOARCH)
-VERSION ?= $(shell git describe --tags --always --dirty)
 TARBALL := fetchmount-$(VERSION)-linux-$(TARBALL_ARCH)
 tarball:
 	rm -rf $(DIST)/$(TARBALL) $(DIST)/$(TARBALL).tar.gz
-	GOOS=linux GOARCH=$(TARBALL_ARCH) $(GO) build -trimpath -ldflags='-s -w' -o $(DIST)/$(TARBALL)/bin/ ./cmd/...
+	GOOS=linux GOARCH=$(TARBALL_ARCH) $(GO) build -trimpath -ldflags='$(GO_LDFLAGS) $(VERSION_LDFLAGS)' -o $(DIST)/$(TARBALL)/bin/ ./cmd/...
 	$(MAKE) install BIN=$(DIST)/$(TARBALL)/bin DESTDIR=$(CURDIR)/$(DIST)/$(TARBALL)/root PREFIX=/usr SYSCONFDIR=/etc
 	install -Dm644 -t $(DIST)/$(TARBALL)/root/usr/share/doc/fetchmount packaging/tarball/INSTALL LICENSE README.md
 	cd $(DIST)/$(TARBALL)/root && find . ! -type d | sed 's|^\./||' | LC_ALL=C sort > ../files

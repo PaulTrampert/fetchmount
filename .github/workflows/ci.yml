@@ -64,11 +64,18 @@ jobs:
         with:
           go-version-file: go.mod
       - run: make build
+      # The binaries say the version this run builds (#47).
+      - run: packaging/check-version.sh bin
       - run: make vet
       - run: make test
       - run: make test-install
       # The binaries are static (CGO_ENABLED=0), so arm64 is a cross build.
       - run: make tarball TARBALL_ARCH=amd64
+      - name: The tarball's binaries say the version
+        run: |
+          mkdir "$RUNNER_TEMP/tarball"
+          tar -C "$RUNNER_TEMP/tarball" -xzf "dist/fetchmount-$VERSION-linux-amd64.tar.gz"
+          packaging/check-version.sh "$RUNNER_TEMP/tarball/usr/bin"
       - run: make tarball TARBALL_ARCH=arm64
       - uses: actions/upload-artifact@v4
         with:
@@ -148,6 +155,7 @@ jobs:
         env:
           DEBIAN_FRONTEND: noninteractive
         run: apt-get install -y -q ./dist/deb/*.deb
+      - run: packaging/check-version.sh /usr/bin
       - name: The tray's imports
         env:
           QT_QPA_PLATFORM: offscreen
@@ -181,6 +189,10 @@ jobs:
       - run: sudo -H -u builder --preserve-env=VERSION make arch-repo
       - name: namcap
         run: namcap dist/arch/repo/*.pkg.tar.zst
+      # The daemon and CLI package only: its binaries say the version.
+      - name: Install the fetchmount package
+        run: pacman -U --noconfirm dist/arch/repo/fetchmount-[0-9]*.pkg.tar.zst
+      - run: packaging/check-version.sh /usr/bin
       - uses: actions/upload-artifact@v4
         with:
           # Release files only: the Release workflow (#31) attaches every
@@ -214,6 +226,10 @@ jobs:
       - run: packaging/rpm/version_test.sh
       - run: make rpm
       - run: rpmlint -r packaging/rpm/fetchmount.rpmlintrc dist/rpm/*.rpm
+      # The daemon and CLI package only: its binaries say the version.
+      - name: Install the fetchmount package
+        run: dnf -y -q install --setopt=install_weak_deps=False dist/rpm/fetchmount-[0-9]*.rpm
+      - run: packaging/check-version.sh /usr/bin
       # Attached to a release by the Release workflow (#31). Binary rpms
       # only: no source rpm is built (packaging/rpm/build.sh).
       - uses: actions/upload-artifact@v4

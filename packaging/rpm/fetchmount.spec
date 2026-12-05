@@ -1,6 +1,6 @@
 # fetchmount's rpms (#28), split the way `make install` is (#26). Built by
 # `make rpm`, in place from the checkout (packaging/rpm/build.sh), which
-# passes fm_version. There is no source tarball: the build downloads the Go
+# passes fm_version and fm_build_version. There is no source tarball: the build downloads the Go
 # modules, and Fedora's Go packaging rules (unbundled modules) aren't a
 # target (PLAN.md M8). Go itself isn't a BuildRequires either: go.mod asks
 # for a newer one than Fedora ships, so the `go` on PATH is used.
@@ -115,8 +115,11 @@ and adds its actions to the context menu.
 # Built in place: nothing to unpack.
 
 %build
-# -B gobuildid: rpm wants a GNU build ID in every binary.
-make build GO_LDFLAGS='-s -w -B gobuildid'
+# -B gobuildid: rpm wants a GNU build ID in every binary. make adds the
+# version flag to it. fm_build_version is the VERSION make rpm was given
+# (fm_version is its rpm form), so `fetchmount --version` says the same as
+# the other packages.
+make build GO_LDFLAGS='-s -w -B gobuildid' VERSION='%{fm_build_version}'
 
 %install
 %set_build_flags

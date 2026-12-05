@@ -6,6 +6,10 @@
 pkgbase=fetchmount
 pkgname=(fetchmount fetchmount-tray fetchmount-dolphin fetchmount-nautilus fetchmount-nemo fetchmount-caja)
 pkgver=0.0.0
+# The VERSION the binaries are built as (`fetchmount --version`), before
+# pkgver.sh maps it. build.sh sets it: the source tarball has no .git for
+# make to run git describe in.
+_fmversion=$pkgver
 pkgrel=1
 pkgdesc='On-demand sync of rclone remotes into a local folder'
 arch=(x86_64)
@@ -31,7 +35,7 @@ build() {
   # relocated. Go's own linker gives them partial RELRO only, which namcap
   # warns about.
   export GOFLAGS='-buildmode=pie -mod=readonly -modcacherw'
-  make build
+  make build VERSION="$_fmversion"
   # Configured as install-dolphin does, so that package() doesn't rebuild.
   cmake -S desktop/dolphin -B desktop/dolphin/build -DCMAKE_INSTALL_PREFIX=/usr \
     -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF -Wno-dev

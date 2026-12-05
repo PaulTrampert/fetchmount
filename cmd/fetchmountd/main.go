@@ -2,6 +2,7 @@
 // local directory and keeps it in sync with the remote (PLAN.md §5).
 //
 //	fetchmountd [flags] <profile>
+//	fetchmountd --version
 package main
 
 import (
@@ -17,6 +18,7 @@ import (
 	"github.com/PaulTrampert/fetchmount/internal/daemon"
 	"github.com/PaulTrampert/fetchmount/internal/remote"
 	"github.com/PaulTrampert/fetchmount/internal/remotecfg"
+	"github.com/PaulTrampert/fetchmount/internal/version"
 )
 
 func main() {
@@ -30,11 +32,18 @@ func run() int {
 	rcloneCfg := flag.String("rclone-config", "", "rclone config file with the remotes (default: $"+remotecfg.EnvPath+" or ~/.config/fetchmount/remotes.conf)")
 	debug := flag.Bool("debug", false, "verbose logging")
 	fuseDebug := flag.Bool("fuse-debug", false, "log every FUSE request")
+	showVersion := flag.Bool("version", false, "print the version and exit")
 	flag.Usage = func() {
 		fmt.Fprintf(flag.CommandLine.Output(), "usage: %s [flags] <profile>\n", os.Args[0])
 		flag.PrintDefaults()
 	}
 	flag.Parse()
+	if *showVersion {
+		// The bare version, as `fetchmount --version` prints it, so that
+		// scripts can compare the two.
+		fmt.Println(version.Version)
+		return 0
+	}
 	if flag.NArg() != 1 {
 		flag.Usage()
 		return 2
