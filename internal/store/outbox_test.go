@@ -56,6 +56,43 @@ func TestEnqueueMerges(t *testing.T) {
 	}
 }
 
+// An edit of a file whose upload is failing is tried after its own
+// debounce, not when the failed upload's backoff ends; the attempts stay.
+func TestEditRetriesFailedUpload(t *testing.T) {
+	ctx := context.Background()
+	d := openTest(t)
+	enqueue(t, d, Op{Kind: OpUpload, NodeID: 5, Path: "a"})
+	head := mustHead(t, d)
+	d.RetryOp(ctx, head.ID, 12, time.Now().Add(time.Hour), "refused")
+	soon := time.Now().Add(3 * time.Second)
+	enqueue(t, d, Op{Kind: OpUpload, NodeID: 5, Path: "a", NotBefore: soon})
+	head = mustHead(t, d)
+	if got := ops(t, d); got != "upload a" {
+		t.Errorf("got %s", got)
+	}
+	if !head.NotBefore.Equal(soon) || head.Attempts != 12 {
+		t.Errorf("not before %v, attempts %d", head.NotBefore, head.Attempts)
+	}
+}
+
+// At start-up, failed ops are due at once; ops waiting for their debounce
+// still wait.
+func TestRetryFailedNow(t *testing.T) {
+	ctx := context.Background()
+	d := openTest(t)
+	later := time.Now().Add(time.Hour)
+	enqueue(t, d, Op{Kind: OpMkdir, Path: "failed"})
+	d.RetryOp(ctx, mustHead(t, d).ID, 12, later, "refused")
+	enqueue(t, d, Op{Kind: OpMkdir, Path: "debounced", NotBefore: later})
+	if err := d.RetryFailedNow(ctx); err != nil {
+		t.Fatal(err)
+	}
+	all, _ := d.Outbox(ctx)
+	if !all[0].NotBefore.IsZero() || all[0].Attempts != 12 || !all[1].NotBefore.Equal(later) {
+		t.Errorf("failed %v (%d attempts), debounced %v", all[0].NotBefore, all[0].Attempts, all[1].NotBefore)
+	}
+}
+
 func TestDeleteThenCreateIsUpdate(t *testing.T) {
 	ctx := context.Background()
 	d := openTest(t)

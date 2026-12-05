@@ -250,7 +250,6 @@ func TestConflictWaitsForWriter(t *testing.T) {
 	e.nodes.Host = "test"
 	busyRetry = 20 * time.Millisecond
 	defer func() { busyRetry = 5 * time.Second }()
-	e.w.MaxAttempts = 2
 	id := e.editStub(t, "mine")
 	e.r.SetFile("old.txt", "theirs", later)
 	e.nodes.OpenWriter(id)

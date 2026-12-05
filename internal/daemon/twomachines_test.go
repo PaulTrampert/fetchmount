@@ -151,16 +151,11 @@ func newMachine(t *testing.T, name string, r remote.Remote, busAddr string) *mac
 	m.h.Conn, m.h.Activity, m.h.Pause = m.mon, act, gate
 	ob := outbox.New(db, m.link, m.nodes, m.mon, time.Second, log)
 	ob.Activity, ob.Pause = act, gate
+	// A failing op is retried until it goes through, never given up
+	// (#76), so a test that injects a failure, waits to see it as the
+	// file's error and then clears it gets its retry however long the
+	// wait took (#70). A short wait between tries keeps the tests fast.
 	ob.Backoff = func(int) time.Duration { return 10 * time.Millisecond }
-	// With that backoff, the default 10 attempts are used up in about
-	// 100 ms, after which a failing op is given up. A test that injects a
-	// failure, waits to see it as the file's error and then clears it can
-	// take longer than that: each retry shows the file as syncing, so the
-	// error is only visible in the 10 ms between tries, and a poll can miss
-	// it until the op has been given up. The fault is then cleared too
-	// late and the retry never comes (issue #70). 1000 attempts last at
-	// least 10 s, longer than waitFor waits.
-	ob.MaxAttempts = 1000
 	m.nodes.OnEnqueue = ob.Wake
 	w := walker.New(db, m.link, 2, log)
 	w.OnListed = m.nodes.Materialize

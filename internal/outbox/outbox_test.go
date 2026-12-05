@@ -215,23 +215,6 @@ func TestStalledCallIsAbandoned(t *testing.T) {
 	}
 }
 
-func TestGiveUp(t *testing.T) {
-	e := setup(t)
-	e.w.MaxAttempts = 3
-	e.r.SetFault(func(ctx context.Context, op, p string) error {
-		if op == remotetest.OpMkdir {
-			return errors.New("permission denied")
-		}
-		return nil
-	})
-	e.run(t)
-	e.enqueue(t, store.Op{Kind: store.OpMkdir, Path: "d"}, store.Op{Kind: store.OpDelete, Path: "old.txt"})
-	e.drained(t)
-	if _, ok := e.r.Content("old.txt"); ok {
-		t.Error("ops after the failed one did not run")
-	}
-}
-
 // A file that changed after its snapshot stays dirty.
 func TestChangedDuringUpload(t *testing.T) {
 	e := setup(t)
@@ -324,7 +307,7 @@ func TestActivity(t *testing.T) {
 	e := setup(t)
 	act := activity.New()
 	e.w.Activity = act
-	e.w.MaxAttempts = 2
+	e.w.Backoff = func(int) time.Duration { return time.Hour } // one failure, then wait
 	id := e.file(t, "new.txt", "content")
 	var fail atomic.Bool
 	fail.Store(true)
@@ -336,15 +319,17 @@ func TestActivity(t *testing.T) {
 	})
 	e.run(t)
 	e.enqueue(t, store.Op{Kind: store.OpUpload, NodeID: id, Path: "new.txt"})
-	e.drained(t) // given up after two attempts
+	e.attempted(t, 1)
 	msg, ok := act.Failed(id)
 	if !ok || !strings.Contains(msg, "quota exceeded") {
 		t.Fatalf("Failed = %q, %v", msg, ok)
 	}
-	if evs := act.Events(); len(evs) != 2 || evs[0].Kind != activity.Upload || evs[0].Err == "" {
+	if evs := act.Events(); len(evs) != 1 || evs[0].Kind != activity.Upload || evs[0].Err == "" {
 		t.Errorf("events %+v", evs)
 	}
 	fail.Store(false)
+	// Another edit: folded into the failed upload, which no longer waits
+	// out its backoff.
 	e.enqueue(t, store.Op{Kind: store.OpUpload, NodeID: id, Path: "new.txt"},
 		store.Op{Kind: store.OpMove, Path: "new.txt", Path2: "moved.txt"})
 	e.drained(t)
@@ -383,13 +368,11 @@ func TestQuietWhileThrottledIsNotStalled(t *testing.T) {
 	}
 }
 
-// A full account: the upload waits for space (not given up however long
-// it takes), is the file's error meanwhile, and goes once there's space
+// A full account: the upload waits for space (not counted as a failure), is the file's error meanwhile, and goes once there's space
 // and Sync Now is pressed.
 func TestRemoteFull(t *testing.T) {
 	e := setup(t)
 	e.w.Activity = activity.New()
-	e.w.MaxAttempts = 1
 	e.w.FullRetry = time.Hour
 	e.r.Full.Store(true)
 	id := e.file(t, "new.txt", "data")
@@ -403,7 +386,7 @@ func TestRemoteFull(t *testing.T) {
 		t.Fatal("not marked full")
 	}
 	if ops, _ := e.db.Outbox(context.Background()); len(ops) != 1 || ops[0].Attempts != 0 {
-		t.Fatalf("ops %+v: the upload was given up or counted", ops)
+		t.Fatalf("ops %+v: the upload was counted as failed", ops)
 	}
 	if failed := e.w.Activity.FailedIDs(); len(failed) != 1 || failed[0] != id {
 		t.Errorf("failed %v: not the file's error", failed)
@@ -419,9 +402,8 @@ func TestRemoteFull(t *testing.T) {
 }
 
 // Throttled failures wait without counting against the change.
-func TestThrottledIsNotGivenUp(t *testing.T) {
+func TestThrottledIsNotCounted(t *testing.T) {
 	e := setup(t)
-	e.w.MaxAttempts = 2
 	var calls atomic.Int32
 	e.r.SetFault(func(ctx context.Context, op, p string) error {
 		if op == remotetest.OpMkdir && calls.Add(1) <= 4 {
@@ -431,6 +413,12 @@ func TestThrottledIsNotGivenUp(t *testing.T) {
 	})
 	e.run(t)
 	e.enqueue(t, store.Op{Kind: store.OpMkdir, Path: "d"})
+	for calls.Load() < 4 {
+		time.Sleep(time.Millisecond)
+	}
+	if op, err := e.db.NextOp(context.Background()); err == nil && op.Attempts != 0 {
+		t.Errorf("throttled tries counted: %d attempts", op.Attempts)
+	}
 	e.drained(t)
 	if !e.r.HasDir("d") || calls.Load() != 5 {
 		t.Errorf("dir %v after %d calls", e.r.HasDir("d"), calls.Load())

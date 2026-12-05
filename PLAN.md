@@ -295,7 +295,7 @@ File indexers and thumbnailers will otherwise download the entire tree. Defences
   1. FUSE handler goroutines **never** make a network call except the hydration wait in §8.3, which has a timeout and fails fast when offline.
   2. The DB is local. SQLite runs in WAL mode with short transactions, and the network is never called while a DB transaction is open.
   3. Per-node locks are held only for local work. Uploads work from snapshots, so they never hold a lock that a reader or writer needs.
-  4. The outbox retries with backoff and survives restarts.
+  4. The outbox retries with backoff and survives restarts. It never gives up on a change: one the remote keeps refusing stays queued, shown as the file's error, and is retried at most once an hour (at once on Sync Now or a restart).
 - Tests check latency limits (e.g. p99 `stat`/`read` of a hydrated file < 5 ms) while a fault-injecting backend hangs every call.
 - Failure modes the monitor must tell apart, each covered by an e2e phase ([test/e2e](test/e2e/README.md#faults)):
 

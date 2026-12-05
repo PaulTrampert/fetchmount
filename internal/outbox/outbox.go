@@ -4,9 +4,10 @@
 // ops strictly in order, so the remote goes through the same sequence of
 // changes as the local directory. Nothing runs while the connectivity
 // monitor says the remote is offline; failed ops are retried with backoff,
-// and survive restarts. Every op is idempotent (a rename or delete whose
-// source is already gone counts as done), because after a crash the op
-// that was running runs again.
+// and survive restarts. An op is never given up: dropping it would lose a
+// local change without a trace, since the remote would never see it. Every
+// op is idempotent (a rename or delete whose source is already gone counts
+// as done), because after a crash the op that was running runs again.
 package outbox
 
 import (
@@ -48,9 +49,11 @@ type Worker struct {
 
 	// Timeout aborts an op that makes no progress for this long.
 	Timeout time.Duration
-	// MaxAttempts is how often an op is tried while the remote is online
-	// before it is given up (logged and dropped).
-	MaxAttempts int
+	// ReportAfter is how many failures, while the remote is online, an op
+	// may have before it is logged as an error (once). Before that each
+	// failure is a warning, after it only an info line. The op is still
+	// retried: ops are never given up.
+	ReportAfter int
 	// Backoff is the delay before retry number attempt (1, 2, …).
 	Backoff func(attempt int) time.Duration
 	// Activity, if set, records ops as they run (the syncing and error
@@ -84,13 +87,32 @@ func New(db *store.DB, r remote.Remote, nodes *node.Manager, c *conn.Monitor, ti
 	return &Worker{
 		db: db, r: r, nodes: nodes, conn: c, log: log,
 		Timeout:     timeout,
-		MaxAttempts: 10,
+		ReportAfter: quickAttempts,
 		FullRetry:   15 * time.Minute,
-		Backoff: func(a int) time.Duration {
-			return min(time.Second<<min(a-1, 10), time.Minute)
-		},
-		wake: make(chan struct{}, 1),
+		Backoff:     DefaultBackoff,
+		wake:        make(chan struct{}, 1),
 	}
+}
+
+// quickAttempts is how many failures DefaultBackoff retries within a
+// minute: about 4 minutes in all, which rides out a remote's short glitch.
+const quickAttempts = 10
+
+// MaxBackoff is the longest wait between two tries of a failing op.
+const MaxBackoff = time.Hour
+
+// DefaultBackoff is the delay before retry number attempt of a failing op.
+// The first quickAttempts retries wait 1 s, doubling to 1 minute, as most
+// failures are short. After that the change is likely to keep failing
+// (rejected by the remote until someone fixes something), so the wait keeps
+// doubling, from 2 minutes up to MaxBackoff: a change the remote never takes
+// costs it one try an hour, which is about as long as a fix (freeing space,
+// a permission) may take to be noticed without Sync Now.
+func DefaultBackoff(attempt int) time.Duration {
+	if attempt <= quickAttempts {
+		return min(time.Second<<max(attempt-1, 0), time.Minute)
+	}
+	return min(time.Minute<<min(attempt-quickAttempts, 7), MaxBackoff)
 }
 
 // Wake tells the worker the outbox changed.
@@ -101,8 +123,8 @@ func (w *Worker) Wake() {
 	}
 }
 
-// RetryNow tries waiting ops at once (Sync Now): after a failure, or
-// while the remote is full.
+// RetryNow tries waiting ops at once (Sync Now): after a failure, however
+// long it has been failing, or while the remote is full.
 func (w *Worker) RetryNow(ctx context.Context) error {
 	if err := w.db.RetryAllNow(ctx); err != nil {
 		return err
@@ -115,6 +137,11 @@ func (w *Worker) RetryNow(ctx context.Context) error {
 func (w *Worker) Run(ctx context.Context) {
 	if err := w.db.ResetRunning(ctx); err != nil {
 		w.log.Error("outbox: resetting running ops", "err", err)
+	}
+	// A restart is often how a user tries to fix things: like Sync Now, it
+	// tries failed ops again at once rather than when their backoff says.
+	if err := w.db.RetryFailedNow(ctx); err != nil {
+		w.log.Error("outbox: making ops due", "err", err)
 	}
 	for ctx.Err() == nil {
 		if paused, changed := w.Pause.Watch(); paused {
@@ -187,6 +214,9 @@ func (w *Worker) process(ctx context.Context, op *store.Op) {
 	ev := activity.Event{Kind: eventKind(op.Kind), Path: op.Path, To: op.Path2}
 	if err == nil {
 		w.Activity.Finish(op.NodeID, ev, false)
+		if op.Attempts > 0 {
+			log = log.With("failures", op.Attempts)
+		}
 		log.Info("synced", "took", time.Since(start).Round(time.Millisecond))
 		return
 	}
@@ -218,9 +248,9 @@ func (w *Worker) process(ctx context.Context, op *store.Op) {
 		return
 	}
 	if w.quotaFull(err) {
-		// Not the change's fault, and not to be given up: it waits for
-		// space, holding the queue behind it (which keeps order), and is
-		// the file's error meanwhile. The remote answered: it's online.
+		// Not the change's fault, and not counted against it: it waits
+		// for space, holding the queue behind it (which keeps order), and
+		// is the file's error meanwhile. The remote answered: it's online.
 		if !w.Full() {
 			log.Warn("the remote is full; uploads wait for space", "err", err)
 		}
@@ -233,31 +263,39 @@ func (w *Worker) process(ctx context.Context, op *store.Op) {
 		}
 		return
 	}
-	attempts := op.Attempts + 1
-	// Give up only on ops that fail while the remote is reachable: those
-	// failures aren't about connectivity. (Reporting the failure makes the
-	// monitor re-check, so look first.) A refused sign-in isn't about the
-	// change either: the monitor turns it into AuthFailed.
+	// Only failures while the remote is reachable count against the
+	// change: those aren't about connectivity. (Reporting the failure makes
+	// the monitor re-check, so look first.) A refused sign-in isn't about
+	// the change either: the monitor turns it into AuthFailed. Counting
+	// the others would make the change wait longer once the remote is back.
 	online := (w.conn == nil || !w.conn.State().Down()) && !remote.IsAuthError(err)
 	if w.conn != nil {
 		w.conn.Report(err)
 	}
+	attempts := op.Attempts
 	if online {
+		attempts++
 		// A failure while offline is shown as being offline.
 		ev.Err = err.Error()
 		w.Activity.Finish(op.NodeID, ev, true)
 	} else {
 		w.Activity.Abandon(op.NodeID)
 	}
-	if attempts >= w.MaxAttempts && online {
-		log.Error("giving up on a change; it will not reach the remote", "attempts", attempts, "err", err)
-		if err := w.db.FinishOp(ctx, op.ID); err != nil {
-			log.Error("outbox: dropping op", "err", err)
-		}
-		return
+	// Never given up, however often it fails: the op stays at the head of
+	// the queue (keeping the order of what's behind it), retried with a
+	// backoff that keeps a change the remote always refuses down to one
+	// try per MaxBackoff. The file shows the error meanwhile, and Sync Now
+	// or a restart tries it at once.
+	d := w.Backoff(max(attempts, 1))
+	switch {
+	case online && attempts == w.ReportAfter:
+		log.Error("a change keeps failing; it waits in the queue and is retried less often (Sync Now retries it at once)",
+			"attempts", attempts, "in", d, "err", err)
+	case attempts >= w.ReportAfter:
+		log.Info("sync still failing; will retry", "attempt", attempts, "in", d, "err", err)
+	default:
+		log.Warn("sync failed; will retry", "attempt", attempts, "in", d, "err", err)
 	}
-	d := w.Backoff(attempts)
-	log.Warn("sync failed; will retry", "attempt", attempts, "in", d, "err", err)
 	if err := w.db.RetryOp(ctx, op.ID, attempts, time.Now().Add(d), err.Error()); err != nil {
 		log.Error("outbox: recording failure", "err", err)
 	}
