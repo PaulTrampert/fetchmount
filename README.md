@@ -1,4 +1,4 @@
-# fetchmount
+# <img src="desktop/icons/fetchmount-hero-horizontal.svg" alt="fetchmount" height="64">
 
 [![CI](https://github.com/PaulTrampert/fetchmount/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/PaulTrampert/fetchmount/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/PaulTrampert/fetchmount)](https://github.com/PaulTrampert/fetchmount/releases/latest)
