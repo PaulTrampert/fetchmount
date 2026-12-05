@@ -112,15 +112,15 @@ jobs:
     name: Arch packages and pacman repository
     runs-on: ubuntu-latest
     container: archlinux:latest
+    needs: version
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
     steps:
       - name: Install dependencies
         run: >-
           pacman -Syu --noconfirm --needed
           base-devel git go cmake extra-cmake-modules qt6-base kio kcoreaddons ki18n namcap
       - uses: actions/checkout@v4
-        with:
-          # git describe (the default VERSION) needs the tags.
-          fetch-depth: 0
       # makepkg refuses to run as root.
       - name: Create the build user
         run: |
@@ -128,7 +128,6 @@ jobs:
           chown -R builder "$GITHUB_WORKSPACE"
           sudo -H -u builder git config --global --add safe.directory "$GITHUB_WORKSPACE"
       - run: packaging/arch/pkgver.sh --test
-      # VERSION comes from the environment when set, otherwise from git describe.
       - run: sudo -H -u builder --preserve-env=VERSION make arch-repo
       - name: namcap
         run: namcap dist/arch/repo/*.pkg.tar.zst
