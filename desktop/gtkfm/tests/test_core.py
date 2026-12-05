@@ -53,6 +53,25 @@ class Pure(unittest.TestCase):
             self.assertEqual(fetchmount_fm.folder_emblem(st), "emblem-fetchmount-folder-" + st)
         self.assertEqual(fetchmount_fm.folder_emblem(""), "")
         self.assertEqual(fetchmount_fm.folder_emblem("something-new"), "")
+    def test_pick_icon(self):
+        breeze = {"folder-onedrive", "folder-cloud", "folder-remote"}.__contains__
+        adwaita = {"folder-remote"}.__contains__
+        names = ["folder-onedrive", "folder-cloud", "folder-remote"]
+        self.assertEqual(fetchmount_fm.pick_icon(names, breeze), "folder-onedrive")
+        self.assertEqual(fetchmount_fm.pick_icon(["folder-nextcloud"] + names[1:], breeze), "folder-cloud")
+        self.assertEqual(fetchmount_fm.pick_icon(names, adwaita), "folder-remote")
+        self.assertEqual(fetchmount_fm.pick_icon(names, lambda n: False), "")
+        self.assertIsNone(fetchmount_fm.pick_icon(names, lambda n: None))
+
+    def test_icon_change(self):
+        change = fetchmount_fm.icon_change
+        self.assertEqual(change("", "", "folder-remote"), "folder-remote")        # first time
+        self.assertIsNone(change("folder-remote", "folder-remote", "folder-remote"))  # unchanged
+        self.assertEqual(change("folder-remote", "folder-remote", "folder-cloud"), "folder-cloud")  # theme changed
+        self.assertEqual(change("folder-remote", "folder-remote", ""), "")         # theme has none now
+        self.assertIsNone(change("user-icon", "folder-remote", "folder-cloud"))    # the user's own
+        self.assertIsNone(change("user-icon", "", "folder-cloud"))
+        self.assertEqual(change("", "folder-remote", "folder-remote"), "folder-remote")  # the user cleared it
 
     def test_kept_text(self):
         kept = [("/m/a.txt", "open"), ("/m/d/b.txt", "changed")]
@@ -162,6 +181,18 @@ class WithDaemon(unittest.TestCase):
         self.core.pinned = lambda p: p in self.pins
         self.profile = "synced"
         self.core.profile_state = lambda p: self.profile if p == ROOT else ""
+        self.icons = ["folder-onedrive", "folder-cloud", "folder-remote"]
+        self.theme = {"folder-cloud", "folder-remote"}
+        self.meta = {"icon": "", "ours": ""}
+        self.writes = []
+        self.core.folder_icons = lambda p: self.icons if p == ROOT else []
+        self.core.has_icon = lambda n: n in self.theme
+        self.core.read_icon = lambda p: (self.meta["icon"], self.meta["ours"])
+
+        def write(p, name):
+            self.writes.append((p, name))
+            self.meta.update(icon=name, ours=name)
+        self.core.write_icon = write
         self.core.mounts.read_at = time.monotonic() + 3600
         self.core.mounts.mounts = [(ROOT, "work")]
 
@@ -203,6 +234,29 @@ class WithDaemon(unittest.TestCase):
         self.profile = ""
         self.core.update_file_info(root)
         self.assertEqual(len(root.emblems), 2)
+    def test_folder_icon(self):
+        root = FileInfo(ROOT)
+        self.core.update_file_info(root)
+        self.assertEqual(self.writes, [(ROOT, "folder-cloud")])
+        self.core.update_file_info(root)
+        self.assertEqual(len(self.writes), 1, "set again though unchanged")
+        # The theme changes: resolved again the next time it is shown.
+        self.theme = {"folder-remote"}
+        self.core.update_file_info(root)
+        self.assertEqual(self.writes[-1], (ROOT, "folder-remote"))
+        # Not on other folders.
+        self.core.update_file_info(FileInfo(ROOT + "/d"))
+        self.assertEqual(len(self.writes), 2)
+
+    def test_folder_icon_keeps_the_users(self):
+        self.meta = {"icon": "folder-music", "ours": "folder-cloud"}
+        self.core.update_file_info(FileInfo(ROOT))
+        self.assertEqual(self.writes, [])
+
+    def test_folder_icon_without_xattr(self):
+        self.icons = []
+        self.core.update_file_info(FileInfo(ROOT))
+        self.assertEqual(self.writes, [])
 
     def labels(self, items):
         out = []

@@ -193,6 +193,24 @@ sudo $S/offline.sh; fetchmount refresh > /dev/null 2>&1
 eventually 20 "offline: GNOME Files repaints the folder" root_emblem_is offline
 sudo $S/online.sh; fetchmount refresh > /dev/null 2>&1
 eventually 20 "back online: synced again" root_emblem_is synced
+echo "== top-level folder: icon from the theme (#65)"
+icon_meta() { gio info -a metadata::custom-icon-name "$C" 2> /dev/null | awk '/custom-icon-name:/ {print $2}'; }
+icon_is() { [ "$(icon_meta)" = "$1" ]; }
+# A fresh start: no icon of ours or the user's.
+gio set -t unset "$C" metadata::custom-icon-name 2> /dev/null || true
+gio set -t unset "$C" metadata::fetchmount-icon 2> /dev/null || true
+# GNOME Files shows the home folder, so the top-level folder is an item in it.
+go /tmp; sleep 1; go "$HOME"
+# The profile is SFTP (no branded name) and Adwaita has only folder-remote.
+eventually 10 "GNOME Files sets the folder's icon from the theme (folder-remote)" icon_is folder-remote
+eventually 5 "and records it as ours" bash -c "gio info -a metadata::fetchmount-icon $C | grep -q 'fetchmount-icon: folder-remote'"
+gio set "$C" metadata::custom-icon-name folder-music
+go /tmp; sleep 1; go "$HOME"
+sleep 3
+icon_is folder-music && pass "an icon the user set is kept" || fail "an icon the user set is kept: $(icon_meta)"
+gio set -t unset "$C" metadata::custom-icon-name
+go /tmp; sleep 1; go "$HOME"
+eventually 10 "once the user's icon is removed, ours is set again" icon_is folder-remote
 
 echo
 if ((failed)); then echo "SCENARIO FAILED"; exit 1; fi
