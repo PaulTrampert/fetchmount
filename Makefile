@@ -7,7 +7,7 @@ PREFIX ?= /usr/local
 SYSCONFDIR ?= /etc
 DESTDIR ?=
 
-.PHONY: build test test-fuse test-tray test-fm e2e-tools vet e2e clean install install-dolphin
+.PHONY: build test test-fuse test-tray test-fm e2e-tools vet e2e clean install install-dolphin tarball
 
 # Stripped: every rclone backend is linked in, and the symbol tables
 # would add 35 MB to each binary (panics still name functions).
@@ -48,7 +48,7 @@ e2e: build test-fuse e2e-tools
 	for p in $(E2E_PROTOCOLS); do test/e2e/run.sh $$p || exit 1; done
 
 clean:
-	rm -rf $(BIN) desktop/dolphin/build
+	rm -rf $(BIN) $(DIST) desktop/dolphin/build
 
 # Installs what `make build` built, the systemd user unit, icons, the
 # tray and the GTK file manager extensions (PLAN.md §12). The Dolphin plugins have their own target. Packagers:
@@ -90,3 +90,22 @@ install-dolphin:
 	cmake -S desktop/dolphin -B desktop/dolphin/build -DCMAKE_INSTALL_PREFIX=$(PREFIX) -DCMAKE_BUILD_TYPE=Release
 	cmake --build desktop/dolphin/build
 	DESTDIR=$(DESTDIR) cmake --install desktop/dolphin/build
+
+# A binary tarball: the `make install` tree for PREFIX=/usr, to be unpacked
+# over / (packaging/tarball/INSTALL). The Dolphin plugins aren't in it:
+# they link against the distribution's KF6. Only files are archived, no
+# directories, so unpacking never changes the mode of /usr or /etc.
+#   make tarball [TARBALL_ARCH=arm64] [VERSION=0.0.1]
+DIST := dist
+TARBALL_ARCH ?= $(shell $(GO) env GOARCH)
+VERSION ?= $(shell git describe --tags --always --dirty)
+TARBALL := fetchmount-$(VERSION)-linux-$(TARBALL_ARCH)
+tarball:
+	rm -rf $(DIST)/$(TARBALL) $(DIST)/$(TARBALL).tar.gz
+	GOOS=linux GOARCH=$(TARBALL_ARCH) $(GO) build -trimpath -ldflags='-s -w' -o $(DIST)/$(TARBALL)/bin/ ./cmd/...
+	$(MAKE) install BIN=$(DIST)/$(TARBALL)/bin DESTDIR=$(CURDIR)/$(DIST)/$(TARBALL)/root PREFIX=/usr SYSCONFDIR=/etc
+	install -Dm644 -t $(DIST)/$(TARBALL)/root/usr/share/doc/fetchmount packaging/tarball/INSTALL LICENSE README.md
+	cd $(DIST)/$(TARBALL)/root && find . ! -type d | sed 's|^\./||' | LC_ALL=C sort > ../files
+	tar -C $(DIST)/$(TARBALL)/root --owner=0 --group=0 --numeric-owner --no-recursion \
+		-T $(DIST)/$(TARBALL)/files -czf $(DIST)/$(TARBALL).tar.gz
+	rm -rf $(DIST)/$(TARBALL)

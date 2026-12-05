@@ -4,3 +4,4 @@ __pycache__/
 # rclone configs hold credentials and OAuth tokens: never commit one.
 rclone.conf
 rclone.conf.*
+dist/

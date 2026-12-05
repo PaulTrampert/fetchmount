@@ -1,0 +1,73 @@
+# Builds everything and runs every test that works without a VM (#25).
+# The VM suites (make e2e, test/desktop) need nested virtualization and
+# stay manual. Packaging jobs (#26, #27, #28) go next to these.
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+# A new push to a PR replaces its running build. Pushes to main all run.
+concurrency:
+  group: ci-${{ github.event_name == 'pull_request' && github.head_ref || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  go:
+    name: Go build, vet, unit tests, tarballs
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # git describe in `make tarball` needs the tags.
+          fetch-depth: 0
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: make build
+      - run: make vet
+      - run: make test
+      # The binaries are static (CGO_ENABLED=0), so arm64 is a cross build.
+      - run: make tarball TARBALL_ARCH=amd64
+      - run: make tarball TARBALL_ARCH=arm64
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tarballs
+          path: dist/*.tar.gz
+          if-no-files-found: error
+
+  desktop:
+    name: Tray, file manager extensions, Dolphin plugins
+    runs-on: ubuntu-latest
+    # Fedora, as in the desktop VMs: Ubuntu's runner images have no KF6,
+    # and the distribution's PySide6 is what packages will depend on.
+    container: fedora:43
+    steps:
+      - name: Install dependencies
+        run: >-
+          dnf -y -q install --setopt=install_weak_deps=False
+          git make tar gzip dbus-daemon
+          python3 python3-pyside6 python3-dbus python3-gobject
+          cmake gcc-c++ extra-cmake-modules qt6-qtbase-devel
+          kf6-kio-devel kf6-kcoreaddons-devel kf6-ki18n-devel
+      - uses: actions/checkout@v4
+      # The checkout belongs to the runner's user, not the container's root,
+      # so git refuses it and go build can't read the VCS status.
+      - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: make test-tray
+      - run: make test-fm
+      - name: Build the Dolphin plugins
+        run: |
+          cmake -S desktop/dolphin -B desktop/dolphin/build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
+          cmake --build desktop/dolphin/build -j"$(nproc)"
+      - name: Dolphin plugins' unit test
+        run: ctest --test-dir desktop/dolphin/build --output-on-failure
+        env:
+          QT_QPA_PLATFORM: offscreen

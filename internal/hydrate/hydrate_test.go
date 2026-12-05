@@ -108,6 +108,19 @@ func (e *env) id(t *testing.T, p string) int64 {
 
 func (e *env) noTemps(t *testing.T) {
 	t.Helper()
+	// Waiters leave a stalled download before its goroutine has discarded
+	// the temporary file, so wait for every download to finish first.
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+		e.h.mu.Lock()
+		n := len(e.h.inflight)
+		e.h.mu.Unlock()
+		if n == 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%d downloads still running", n)
+		}
+	}
 	ents, _ := os.ReadDir(filepath.Join(e.dir, backing.TmpDir))
 	if len(ents) != 0 {
 		t.Errorf("temporary files left: %v", ents)

@@ -1,0 +1,37 @@
+Installing fetchmount from the binary tarball
+=============================================
+
+fetchmount is alpha software and can lose data: keep backups, and don't
+point it at the only copy of anything.
+
+The tarball holds what `make install PREFIX=/usr` installs: the daemon and
+the CLI (statically linked), the systemd user unit, the tray app, the
+Nautilus, Nemo and Caja extensions, icons and the link file type. It
+doesn't hold the Dolphin plugins, which have to be built against your
+distribution's KDE Frameworks (`make install-dolphin` in the source).
+
+Install, as root, by unpacking it over /:
+
+    sudo tar -xzf fetchmount-VERSION-linux-ARCH.tar.gz -C /
+    sudo gtk-update-icon-cache -q -t /usr/share/icons/hicolor
+    sudo update-mime-database /usr/share/mime
+    sudo update-desktop-database -q /usr/share/applications
+
+Then log out and back in, so that the tray starts and file managers load
+the extension.
+
+What else is needed (the README's "From source" table has the details):
+
+- Always: systemd with a user session, and FUSE 3 (`fusermount3`).
+- The tray app: Python 3, PySide6 and dbus-python. On GNOME, also the
+  AppIndicator extension, enabled.
+- The file manager extensions: PyGObject and nautilus-python 4,
+  nemo-python or python-caja. Each does nothing without its file manager.
+
+Every file in the tarball is listed by `tar -tzf`. To remove fetchmount,
+first remove your profiles (`fetchmount profile remove NAME`), then:
+
+    tar -tzf fetchmount-VERSION-linux-ARCH.tar.gz | sed 's|^|/|' | sudo xargs rm -f
+
+That leaves your settings in ~/.config/fetchmount and the downloaded
+files in your local folders.
