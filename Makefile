@@ -8,7 +8,8 @@ SYSCONFDIR ?= /etc
 DESTDIR ?=
 
 .PHONY: build test test-fuse test-tray test-fm test-install e2e-tools vet e2e clean tarball \
-	install install-cli install-tray install-nautilus install-nemo install-caja install-dolphin
+	install install-cli install-tray install-nautilus install-nemo install-caja install-dolphin \
+	uninstall uninstall-cli uninstall-tray uninstall-nautilus uninstall-nemo uninstall-caja uninstall-dolphin
 
 # Stripped: every rclone backend is linked in, and the symbol tables
 # would add 35 MB to each binary (panics still name functions).
@@ -105,16 +106,61 @@ $(addprefix install-,$(FM_EXTENSIONS)): install-%:
 	sed 's|/usr/share/fetchmount/fm|$(PREFIX)/share/fetchmount/fm|' desktop/gtkfm/$*/fetchmount.py \
 		> $(DESTDIR)$(PREFIX)/share/$*-python/extensions/fetchmount.py
 
+# Removes what the install targets above put in place, split the same way,
+# for the same PREFIX, SYSCONFDIR and DESTDIR. User data stays: the
+# profiles' config and state, their local folders and enabled units.
+# Directories are removed only when they are fetchmount's own
+# (share/fetchmount); shared ones like bin or share/applications stay.
+# test/install/uninstall.sh checks that these lists match what install
+# puts in place.
+ICONS := $(patsubst desktop/icons/%,$(PREFIX)/share/icons/%,$(wildcard desktop/icons/hicolor/scalable/*/*.svg))
+CLI_FILES := $(PREFIX)/bin/fetchmountd $(PREFIX)/bin/fetchmount \
+	$(PREFIX)/lib/systemd/user/fetchmountd@.service $(ICONS) \
+	$(PREFIX)/share/mime/packages/fetchmount-links.xml \
+	$(PREFIX)/share/applications/fetchmount-open-link.desktop
+TRAY_FILES := $(PREFIX)/bin/fetchmount-tray \
+	$(PREFIX)/share/applications/org.fetchmount.Tray.desktop \
+	$(SYSCONFDIR)/xdg/autostart/org.fetchmount.Tray.desktop \
+	$(PREFIX)/share/dbus-1/services/org.fetchmount.Tray.service
+# Removed whole: Python may have left bytecode next to the modules.
+TRAY_DIRS := $(PREFIX)/share/fetchmount/tray $(PREFIX)/share/fetchmount/fm
+
+uninstall: uninstall-cli uninstall-tray $(addprefix uninstall-,$(FM_EXTENSIONS))
+
+uninstall-cli:
+	rm -f $(addprefix $(DESTDIR),$(CLI_FILES))
+	$(refresh_caches)
+
+uninstall-tray:
+	rm -f $(addprefix $(DESTDIR),$(TRAY_FILES))
+	rm -rf $(addprefix $(DESTDIR),$(TRAY_DIRS))
+	if [ -d $(DESTDIR)$(PREFIX)/share/fetchmount ]; then rmdir --ignore-fail-on-non-empty $(DESTDIR)$(PREFIX)/share/fetchmount; fi
+	$(refresh_caches)
+
+$(addprefix uninstall-,$(FM_EXTENSIONS)): uninstall-%:
+	rm -f $(DESTDIR)$(PREFIX)/share/$*-python/extensions/fetchmount.py
+
 # Checks that the per-package targets together install exactly what
-# `install` does, with no file in two packages. No root needed.
+# `install` does, with no file in two packages, and that the uninstall
+# targets remove it all again. No root needed.
 test-install:
 	test/install/split.sh
+	test/install/uninstall.sh
 
 # The Dolphin plugins (KF6; needs extra-cmake-modules and the KIO headers).
 install-dolphin:
 	cmake -S desktop/dolphin -B desktop/dolphin/build -DCMAKE_INSTALL_PREFIX=$(PREFIX) -DCMAKE_BUILD_TYPE=Release
 	cmake --build desktop/dolphin/build
 	DESTDIR=$(DESTDIR) cmake --install desktop/dolphin/build
+
+# The plugins go to Qt's plugin directory, which only CMake knows, so this
+# removes what the last install-dolphin listed in its manifest (paths
+# without DESTDIR). `make clean` deletes the manifest; without it, run
+# install-dolphin again, which rewrites it, then this.
+DOLPHIN_MANIFEST := desktop/dolphin/build/install_manifest.txt
+uninstall-dolphin:
+	@[ -f $(DOLPHIN_MANIFEST) ] || { echo "$(DOLPHIN_MANIFEST) is missing: run make install-dolphin (same PREFIX and DESTDIR) to recreate it, then make uninstall-dolphin"; exit 1; }
+	sed '/^\//!d; s|^|$(DESTDIR)|' $(DOLPHIN_MANIFEST) | xargs -r -d '\n' rm -f
 
 # A binary tarball: the `make install` tree for PREFIX=/usr, to be unpacked
 # over / (packaging/tarball/INSTALL). The Dolphin plugins aren't in it:
