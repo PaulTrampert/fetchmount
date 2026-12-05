@@ -85,7 +85,16 @@ sudo make install PREFIX=/usr           # daemon, CLI, tray app, GTK file manage
 sudo make install-dolphin PREFIX=/usr   # Plasma only
 ```
 
-`PREFIX=/usr` is what the test VMs use. The default, `/usr/local`, hasn't been tested. There is no uninstall target yet. Log out and back in afterwards so that the tray starts and the file managers load their extensions.
+`PREFIX=/usr` is what the test VMs use. The default, `/usr/local`, hasn't been tested. Log out and back in afterwards so that the tray starts and the file managers load their extensions.
+
+To uninstall, first remove each profile with `fetchmount profile remove <profile>` (`fetchmount profile list` names them), which stops its daemon, disables its unit and deletes its database, and keeps the downloaded files in the local folder. Then run the uninstall targets with the `PREFIX` you installed with:
+
+```sh
+sudo make uninstall PREFIX=/usr
+sudo make uninstall-dolphin             # Plasma only
+```
+
+`uninstall` is the sum of `uninstall-cli`, `uninstall-tray`, `uninstall-nautilus`, `uninstall-nemo` and `uninstall-caja`. `uninstall-dolphin` removes the files listed in `desktop/dolphin/build/install_manifest.txt`, which `make install-dolphin` writes and `make clean` deletes; if it's gone, run `make install-dolphin` again first. The uninstall targets leave `~/.config/fetchmount`, `~/.local/state/fetchmount` and the local folders in place.
 
 ## Usage
 

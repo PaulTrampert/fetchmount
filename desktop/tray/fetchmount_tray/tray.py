@@ -44,6 +44,7 @@ class Tray(QObject):
         self.icon = QSystemTrayIcon(self)
         self.menu = QMenu()
         self.icon.setContextMenu(self.menu)
+        self._submenus: list[QMenu] = []
         self.icon.activated.connect(self._activated)
         self._shape: object = None
         daemons.changed.connect(self.update)
@@ -80,6 +81,13 @@ class Tray(QObject):
 
     def _build(self, profiles: list[Profile]) -> None:
         m = self.menu
+        # clear() deletes only the actions the menu owns. A submenu is a
+        # child widget of the menu and owns its own menu action, so it would
+        # outlive the rebuild, hidden; delete the old ones explicitly. Later,
+        # not now: this may run from one of their actions' signals.
+        for sub in self._submenus:
+            sub.deleteLater()
+        self._submenus = []
         m.clear()
         if self.window is not None:
             a = m.addAction(QIcon.fromTheme("fetchmount"), "Open fetchmount…")
@@ -92,7 +100,7 @@ class Tray(QObject):
             self._profile_items(m, profiles[0], header=True)
         else:
             for p in profiles:
-                sub = m.addMenu(f"{p.name} — {state.profile_status(p)}")
+                sub = self._submenu(f"{p.name} — {state.profile_status(p)}")
                 self._profile_items(sub, p, header=False)
         n = sum(len(p.conflict_list) for p in profiles)
         recent = self._recent(profiles)
@@ -102,7 +110,7 @@ class Tray(QObject):
             a = m.addAction(QIcon.fromTheme("emblem-fetchmount-conflict"), f"Resolve Conflicts ({n})…")
             a.triggered.connect(lambda: self.conflicts.present())
         if recent:
-            sub = m.addMenu("Recent Activity")
+            sub = self._submenu("Recent Activity")
             roots = {p.bus_name: p.local for p in profiles}
             for e in recent:
                 root = next((r for r in roots.values() if r and e.path.startswith(r.rstrip("/") + "/")), "")
@@ -113,6 +121,16 @@ class Tray(QObject):
                 a.triggered.connect(lambda _=False, t=target: show_in_file_manager(self.daemons.bus, t))
         m.addSeparator()
         m.addAction("Quit").triggered.connect(self._quit)
+
+    def _submenu(self, title: str) -> QMenu:
+        # Made in Python rather than with addMenu(title): PySide isn't told
+        # when Qt deletes a menu Qt made, and on PySide6 6.10 (Fedora 43)
+        # the wrappers of such submenus were later marked deleted while the
+        # menus were still alive, so deleteLater() on them raised.
+        sub = QMenu(title, self.menu)
+        self.menu.addMenu(sub)
+        self._submenus.append(sub)
+        return sub
 
     def _profile_items(self, m: QMenu, p: Profile, header: bool) -> None:
         if header:
