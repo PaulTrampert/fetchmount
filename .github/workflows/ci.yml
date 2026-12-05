@@ -55,6 +55,9 @@ jobs:
           cmake gcc-c++ extra-cmake-modules qt6-qtbase-devel
           kf6-kio-devel kf6-kcoreaddons-devel kf6-ki18n-devel
       - uses: actions/checkout@v4
+      # The checkout belongs to the runner's user, not the container's root,
+      # so git refuses it and go build can't read the VCS status.
+      - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
