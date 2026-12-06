@@ -153,7 +153,7 @@ func TestFolderIconFile(t *testing.T) {
 // change to the mount root raises none there; touching the store under
 // the mount, the parent's entry, does, and the mount stays as it was.
 func TestTouchUnderMount(t *testing.T) {
-	e := mount(t, false)
+	e := mount(t, true)
 	saw := inotifyWatch(t, filepath.Dir(e.mnt))
 	if err := e.nodes.Backing().Touch(); err != nil {
 		t.Fatal(err)
