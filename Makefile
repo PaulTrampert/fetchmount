@@ -113,6 +113,8 @@ install-tray:
 	install -Dm644 -t $(DESTDIR)$(PREFIX)/share/fetchmount/tray/fetchmount_tray desktop/tray/fetchmount_tray/*.py
 	sed $(stamp_py) desktop/tray/fetchmount_tray/__init__.py \
 		> $(DESTDIR)$(PREFIX)/share/fetchmount/tray/fetchmount_tray/__init__.py
+	# The About window's hero, next to the module that shows it.
+	install -Dm644 -t $(DESTDIR)$(PREFIX)/share/fetchmount/tray/fetchmount_tray desktop/icons/fetchmount-hero-stacked.svg
 	install -dm755 $(DESTDIR)$(PREFIX)/bin
 	sed 's|/usr/share/fetchmount/tray|$(PREFIX)/share/fetchmount/tray|' desktop/tray/fetchmount-tray \
 		> $(DESTDIR)$(PREFIX)/bin/fetchmount-tray

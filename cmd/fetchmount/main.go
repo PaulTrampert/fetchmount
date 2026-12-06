@@ -16,6 +16,7 @@ import (
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
 
+	"github.com/PaulTrampert/fetchmount/internal/about"
 	"github.com/PaulTrampert/fetchmount/internal/config"
 	"github.com/PaulTrampert/fetchmount/internal/daemon"
 	"github.com/PaulTrampert/fetchmount/internal/dbusapi"
@@ -49,7 +50,7 @@ func rootCmd() *cobra.Command {
 	var showInfo, noLogo bool
 	root := &cobra.Command{
 		Use:          "fetchmount",
-		Short:        description,
+		Short:        about.Summary,
 		SilenceUsage: true,
 		Version:      version.Version,
 		Args:         cobra.NoArgs,
@@ -57,7 +58,7 @@ func rootCmd() *cobra.Command {
 			if !showInfo {
 				return cmd.Help()
 			}
-			return printInfo(cmd, cfgPath, !noLogo)
+			return printInfo(cmd, cfgPath, rcloneCfg, !noLogo)
 		},
 	}
 	// The bare version, not cobra's "fetchmount version X", so that
@@ -75,7 +76,7 @@ func rootCmd() *cobra.Command {
 		infoCmd(&cfgPath), pauseCmd(&cfgPath, true), pauseCmd(&cfgPath, false),
 		unitCmd(&cfgPath, "start"), unitCmd(&cfgPath, "stop"), unitCmd(&cfgPath, "restart"),
 		loginCmd(&cfgPath, true), loginCmd(&cfgPath, false),
-		logCmd(&cfgPath), folderIconCmd(&cfgPath), openLinkCmd(), componentsCmd(), diagnosticsCmd())
+		logCmd(&cfgPath), folderIconCmd(&cfgPath), openLinkCmd(), componentsCmd(), aboutCmd(rf), diagnosticsCmd())
 	return root
 }
 

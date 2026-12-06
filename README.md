@@ -160,6 +160,7 @@ fetchmount stop | start       # stop or start the daemon, now and at login
 fetchmount components         # installed components and their versions, for bug reports
 fetchmount diagnostics        # a report to paste into a bug report: versions and recent logs, no secrets
 fetchmount --info              # about fetchmount: versions, licence, directories and profiles, beside its icon
+fetchmount about              # the same details as plain text, with bug and remotes links (--licenses: the license texts)
 fetchmount profile remove docs
 ```
 

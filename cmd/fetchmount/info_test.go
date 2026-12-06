@@ -3,27 +3,17 @@ package main
 import (
 	"context"
 	"io"
-	"os"
 	"regexp"
 	"strings"
 	"testing"
 
 	"github.com/PaulTrampert/fetchmount/desktop/icons"
+	"github.com/PaulTrampert/fetchmount/internal/about"
 	"github.com/PaulTrampert/fetchmount/internal/components"
 	"github.com/PaulTrampert/fetchmount/internal/units"
 )
 
 var escapes = regexp.MustCompile("\x1b\\[[0-9;]*m")
-
-func TestCopyrightIsLicenses(t *testing.T) {
-	b, err := os.ReadFile("../../LICENSE")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(b), "\n"+copyright+"\n") || !strings.HasPrefix(string(b), licenseName+" License") {
-		t.Errorf("LICENSE does not say %q, %q", licenseName, copyright)
-	}
-}
 
 func TestParseArt(t *testing.T) {
 	// The sizes #95 drew them at.
@@ -181,12 +171,12 @@ func TestInfo(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, want := range []string{
-		"fetchmount 1.2.3 (abc1234)\n--------------------------\n" + description + "\n",
+		"fetchmount 1.2.3 (abc1234)\n--------------------------\n" + about.Summary + "\n",
 		"  Command-line tool  1.2.3 (abc1234)\n",
 		"  Daemon             1.2.2 (fff0000), differs from fetchmount 1.2.3\n",
 		"  Tray and app       not installed\n",
-		"License: MIT\n" + copyright + "\n",
-		"Website: " + projectURL + "\n",
+		"License: MIT\nCopyright (c) 2026 Paul Trampert\n",
+		"Website: " + about.URL + "\n",
 		"Config: " + dir + "/config/fetchmount\n",
 		"Data: " + dir + "/state/fetchmount\n",
 		"Profiles:\n" +
