@@ -233,7 +233,29 @@ func TestFolderIconChanged(t *testing.T) {
 	}
 }
 
+// holdBatches makes batched signals wait for the test to call flush,
+// rather than Interval: calls spread over longer than that, on a busy
+// machine, would be two batches (#86).
+func holdBatches(t *testing.T) {
+	old := Interval
+	Interval = time.Hour
+	t.Cleanup(func() { Interval = old })
+}
+
+// next returns the next signal on ch.
+func next(t *testing.T, ch <-chan *dbus.Signal) *dbus.Signal {
+	t.Helper()
+	select {
+	case sig := <-ch:
+		return sig
+	case <-time.After(2 * time.Second):
+		t.Fatal("no signal")
+		return nil
+	}
+}
+
 func TestDirChanged(t *testing.T) {
+	holdBatches(t)
 	s, _, _, cc := setup(t)
 	cc.AddMatchSignal(dbus.WithMatchInterface(KDirNotify))
 	ch := make(chan *dbus.Signal, 10)
@@ -243,6 +265,7 @@ func TestDirChanged(t *testing.T) {
 	}
 	s.DirChanged("My Docs")
 	s.DirChanged("")
+	s.flush()
 	var urls []string
 	timeout := time.After(2 * time.Second)
 	for len(urls) < 3 {
@@ -260,10 +283,11 @@ func TestDirChanged(t *testing.T) {
 	if got := strings.Join(urls, " "); got != "file:///home/u/Cloud file:///home/u/Cloud/My%20Docs file:///home/u/Cloud/Photos" {
 		t.Errorf("FilesAdded for %s", got)
 	}
-	select {
-	case sig := <-ch:
+	// The next batch has only what came after: signals arrive in order.
+	s.DirChanged("next")
+	s.flush()
+	if sig := next(t, ch); sig.Body[0] != "file:///home/u/Cloud/next" {
 		t.Errorf("extra %v (should be one batch)", sig.Body)
-	case <-time.After(3 * Interval):
 	}
 }
 
@@ -278,6 +302,7 @@ func TestOneDaemonPerProfile(t *testing.T) {
 }
 
 func TestSignals(t *testing.T) {
+	holdBatches(t)
 	s, _, _, cc := setup(t)
 	cc.AddMatchSignal(dbus.WithMatchInterface(Iface))
 	ch := make(chan *dbus.Signal, 10)
@@ -292,6 +317,7 @@ func TestSignals(t *testing.T) {
 	for range 5 {
 		s.ActivityChanged()
 	}
+	s.flush()
 	got := map[string][]any{}
 	count := map[string]int{}
 	timeout := time.After(2 * time.Second)
@@ -318,7 +344,12 @@ func TestSignals(t *testing.T) {
 	if b := got[Iface+".PauseChanged"]; b[0] != true {
 		t.Errorf("PauseChanged %v", b)
 	}
-	time.Sleep(3 * Interval)
+	// Up to the next batch, which signals arrive in order before.
+	s.StatusChanged("next")
+	s.flush()
+	for sig := next(t, ch); sig.Name != Iface+".StatusChanged"; sig = next(t, ch) {
+		count[sig.Name]++
+	}
 	if n := count[Iface+".ActivityChanged"]; n != 1 {
 		t.Errorf("%d ActivityChanged signals, want one batch", n)
 	}
