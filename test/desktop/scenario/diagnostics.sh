@@ -87,8 +87,8 @@ open_about() {
   return 1
 }
 eventually 20 "About fetchmount opens the About window" open_about
-$A has $APP text "Diagnostics report, not read yet" && pass "the report isn't read before its tab opens" ||
-  fail "the report isn't read before its tab opens"
+# That the report is read only once its tab opens is the tray tests'
+# (test_diagnostics): AT-SPI doesn't show a hidden tab's widgets.
 sleep "${PACE:-0}"
 $A select $APP "page tab" Diagnostics || fail "select the Diagnostics tab"
 eventually 60 "the Diagnostics tab shows the report" $A has $APP text "Diagnostics report"
