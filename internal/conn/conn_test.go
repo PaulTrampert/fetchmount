@@ -179,6 +179,30 @@ func testOnOnline(t *testing.T) {
 	}
 }
 
+// A probe that fails after a request succeeded (one started during an
+// outage that ended meanwhile) doesn't take the monitor offline: that
+// failed the first reads after the outage (issue #112).
+func TestStaleProbeFailure(t *testing.T) { synctest.Test(t, testStaleProbeFailure) }
+
+func testStaleProbeFailure(t *testing.T) {
+	p := &fakeProbe{mode: "ok"}
+	var offline atomic.Int32
+	m := start(t, p, Options{OnOffline: func() { offline.Add(1) }})
+	waitState(t, m, Online, time.Second)
+	p.set("hang")
+	m.Kick()
+	time.Sleep(150 * time.Millisecond) // the probe is running (100 ms coalescing)
+	m.Report(nil)
+	time.Sleep(200 * time.Millisecond) // past its timeout
+	synctest.Wait()
+	if m.State() != Online || offline.Load() != 0 {
+		t.Errorf("state %v, OnOffline called %d times", m.State(), offline.Load())
+	}
+	// Without a success meanwhile, a failed probe still decides.
+	m.Kick()
+	waitState(t, m, Offline, time.Second)
+}
+
 // Failure modes 1, 2 and 5: the probe hangs; the timeout decides.
 func TestHangingProbe(t *testing.T) { synctest.Test(t, testHangingProbe) }
 

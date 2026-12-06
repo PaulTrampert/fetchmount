@@ -452,6 +452,20 @@ func (m *Monitor) probe(ctx context.Context) {
 	if ctx.Err() != nil {
 		return
 	}
+	if err != nil {
+		m.mu.Lock()
+		stale := m.lastOK.After(start)
+		m.mu.Unlock()
+		if stale {
+			// A request succeeded while this probe was failing: it most
+			// likely started during an outage that is now over, and
+			// spent its time on the outage's connection. Going offline
+			// on its account would fail the reads that just started
+			// (issue #112).
+			m.o.Log.Debug("ignoring a probe that failed after a request succeeded", "err", err, "after", time.Since(start).Round(time.Millisecond))
+			return
+		}
+	}
 	if err != nil && m.o.IsAuth != nil && m.o.IsAuth(err) {
 		m.o.Log.Warn("the remote refused the credentials: sign in again (fetchmount remote reconnect)", "err", err)
 		m.mu.Lock()
