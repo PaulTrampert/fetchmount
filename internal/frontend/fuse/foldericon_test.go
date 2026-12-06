@@ -6,10 +6,13 @@ import (
 	"context"
 	"errors"
 	"os"
+	"path/filepath"
 	"slices"
 	"syscall"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/unix"
 
 	"github.com/PaulTrampert/fetchmount/internal/remote/remotetest"
 )
@@ -142,5 +145,23 @@ func TestFolderIconFile(t *testing.T) {
 	e.fsys.FolderIconChanged()
 	if _, err := os.Stat(e.p(".directory")); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("stat after removal: %v", err)
+	}
+}
+
+// GNOME Files reads the root's info, its GVfs metadata (the folder icon)
+// with it, again only on an event in its parent's watch (issue #84). A
+// change to the mount root raises none there; touching the store under
+// the mount, the parent's entry, does, and the mount stays as it was.
+func TestTouchUnderMount(t *testing.T) {
+	e := mount(t, false)
+	saw := inotifyWatch(t, filepath.Dir(e.mnt))
+	if err := e.nodes.Backing().Touch(); err != nil {
+		t.Fatal(err)
+	}
+	if !saw(unix.IN_ATTRIB, filepath.Base(e.mnt)) {
+		t.Error("no IN_ATTRIB for the mount root in its parent")
+	}
+	if b, err := os.ReadFile(e.p("hello.txt")); err != nil || string(b) != "hello, world\n" {
+		t.Errorf("read through the mount after: %q, %v", b, err)
 	}
 }
