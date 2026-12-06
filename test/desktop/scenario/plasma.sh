@@ -285,5 +285,8 @@ no_place places && pass "removed with the profile" || fail "removed with the pro
 kwriteconfig6 --file kdeglobals --group Icons --key Theme --delete
 
 echo
+# The report for bug reports, and its window (#94).
+$S/diagnostics.sh || failed=1
+
 if ((failed)); then echo "SCENARIO FAILED"; exit 1; fi
 echo "SCENARIO PASSED"
