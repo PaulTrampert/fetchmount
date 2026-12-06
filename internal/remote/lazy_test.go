@@ -19,7 +19,7 @@ func TestLazy(t *testing.T) {
 	tries := 0
 	up := false
 	l := NewLazy(dir)
-	l.RetryAfter = 50 * time.Millisecond
+	l.RetryAfter = time.Hour
 	l.Connect = func(ctx context.Context, spec string) (Remote, error) {
 		tries++
 		if !up {
@@ -37,8 +37,14 @@ func TestLazy(t *testing.T) {
 	if _, _, err := l.Open(ctx, "f"); err == nil || tries != 1 {
 		t.Fatalf("Open err=%v tries=%d", err, tries)
 	}
+	// Past RetryAfter, a new attempt. It is shortened here, not waited
+	// out: the cached error must still be there for Open above, however
+	// slow the machine (#86).
 	up = true
-	time.Sleep(60 * time.Millisecond)
+	l.mu.Lock()
+	l.RetryAfter = time.Millisecond
+	l.mu.Unlock()
+	time.Sleep(2 * time.Millisecond)
 	es, err := l.List(ctx, "")
 	if err != nil || len(es) != 1 || tries != 2 {
 		t.Fatalf("List = %v, %v, tries %d", es, err, tries)

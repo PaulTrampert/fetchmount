@@ -48,7 +48,7 @@ func csetup(t *testing.T) (*env, *store.Op, *[]*store.Conflict, *[]int64) {
 	if err != nil || op.Kind != store.OpUpload {
 		t.Fatal(op, err)
 	}
-	e.db.ClaimOp(ctx, op.ID)
+	e.db.ClaimOp(ctx, op)
 	var cs []*store.Conflict
 	e.m.OnConflict = func(c *store.Conflict) { cs = append(cs, c) }
 	return e, op, &cs, stale
@@ -60,11 +60,15 @@ func TestBothChangedKeepsBoth(t *testing.T) {
 	e, op, cs, stale := csetup(t)
 	ctx := context.Background()
 	id := op.NodeID
+	// A fixed clock: both conflicts below are in the same minute, however
+	// long the test takes (#86).
+	at := time.Date(2026, 11, 30, 14, 32, 5, 0, time.Local)
+	e.m.now = func() time.Time { return at }
 	c, err := e.m.BothChanged(ctx, op, rv)
 	if err != nil {
 		t.Fatal(err)
 	}
-	name := ConflictName("a.txt", "here", time.Now(), 1)
+	name := ConflictName("a.txt", "here", at, 1)
 	if c.CopyPath != name || c.Path != "a.txt" || c.Kind != store.ConflictBothChanged || c.NodeID != id {
 		t.Errorf("conflict %+v", c)
 	}
@@ -97,7 +101,7 @@ func TestBothChangedKeepsBoth(t *testing.T) {
 		op2, _ = e.db.NextOp(ctx)
 	}
 	c2, err := e.m.BothChanged(ctx, op2, rv)
-	if err != nil || c2.CopyPath != ConflictName("a.txt", "here", time.Now(), 2) {
+	if err != nil || c2.CopyPath != ConflictName("a.txt", "here", at, 2) {
 		t.Errorf("second conflict %+v, %v", c2, err)
 	}
 }
@@ -110,6 +114,39 @@ func TestBothChangedWaitsForWriters(t *testing.T) {
 	}
 	if e.read("a.txt") != "mine!" {
 		t.Error("content moved")
+	}
+}
+
+// Keeping the copy while its own upload runs: what that upload sends is
+// deleted, and it doesn't replace the version the copy takes over, which
+// would make the copy's next upload a second conflict (#86).
+func TestResolveKeepLocalWhileCopyUploads(t *testing.T) {
+	ctx := context.Background()
+	e, op, _, _ := csetup(t)
+	c, err := e.m.BothChanged(ctx, op, rv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cop, err := e.db.NextOp(ctx)
+	if err != nil || cop.NodeID != c.CopyID {
+		t.Fatalf("copy's upload %+v, %v", cop, err)
+	}
+	if err := e.db.ClaimOp(ctx, cop); err != nil {
+		t.Fatal(err)
+	}
+	e.hydrate(t, "a.txt", "theirs")
+	if err := e.m.Resolve(ctx, c.ID, store.KeepLocal); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.m.UploadDone(ctx, cop, 1, store.Version{Hash: "md5:mine", Size: 5, MTime: mt}); err != nil {
+		t.Fatal(err)
+	}
+	n := e.node(t, "a.txt")
+	if n.ID != c.CopyID || n.State != store.StateDirty || n.Base.Size != 6 {
+		t.Errorf("a.txt %+v: should be dirty, with the base of the version it replaces", n)
+	}
+	if got := e.ops(t); got != "delete "+c.CopyPath+", upload a.txt" {
+		t.Errorf("ops = %s", got)
 	}
 }
 

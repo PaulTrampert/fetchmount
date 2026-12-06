@@ -6,8 +6,15 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
+
+// The tests run in synctest bubbles (all but TestWatchNetworkStops, which
+// needs a real netlink socket). Time there is a fake clock that moves only
+// once every goroutine in the bubble is blocked, so the sleeps and time
+// limits below measure the monitor's own schedule, however busy the machine
+// is (#86).
 
 // fakeProbe is a probe whose behaviour the test switches.
 type fakeProbe struct {
@@ -73,7 +80,9 @@ func waitState(t *testing.T, m *Monitor, want State, within time.Duration) time.
 	}
 }
 
-func TestStartsDegradedThenProbes(t *testing.T) {
+func TestStartsDegradedThenProbes(t *testing.T) { synctest.Test(t, testStartsDegradedThenProbes) }
+
+func testStartsDegradedThenProbes(t *testing.T) {
 	p := &fakeProbe{mode: "ok"}
 	m := New(Options{Probe: p.probe})
 	if m.State() != Degraded {
@@ -87,7 +96,9 @@ func TestStartsDegradedThenProbes(t *testing.T) {
 
 // Failure modes 3 and 4: the probe fails at once, so the monitor goes
 // offline at once.
-func TestFastFailure(t *testing.T) {
+func TestFastFailure(t *testing.T) { synctest.Test(t, testFastFailure) }
+
+func testFastFailure(t *testing.T) {
 	p := &fakeProbe{mode: "ok"}
 	var offline atomic.Int32 // OnOffline runs on the monitor's goroutine
 	m := start(t, p, Options{OnOffline: func() { offline.Add(1) }})
@@ -100,10 +111,9 @@ func TestFastFailure(t *testing.T) {
 	if d := waitState(t, m, Offline, time.Second); d > 500*time.Millisecond {
 		t.Errorf("went offline after %v", d)
 	}
-	// The state changes just before OnOffline runs.
-	for deadline := time.Now().Add(time.Second); offline.Load() == 0 && time.Now().Before(deadline); {
-		time.Sleep(time.Millisecond)
-	}
+	// The state changes just before OnOffline runs: let the monitor
+	// finish.
+	synctest.Wait()
 	if n := offline.Load(); n != 1 {
 		t.Errorf("OnOffline called %d times", n)
 	}
@@ -112,7 +122,9 @@ func TestFastFailure(t *testing.T) {
 }
 
 // Failure modes 1, 2 and 5: the probe hangs; the timeout decides.
-func TestHangingProbe(t *testing.T) {
+func TestHangingProbe(t *testing.T) { synctest.Test(t, testHangingProbe) }
+
+func testHangingProbe(t *testing.T) {
 	p := &fakeProbe{mode: "ok"}
 	m := start(t, p, Options{})
 	waitState(t, m, Online, time.Second)
@@ -128,7 +140,9 @@ func TestHangingProbe(t *testing.T) {
 
 // A probe that ignores cancellation (rclone's sftp on a dead connection)
 // doesn't stop the monitor, and no second probe piles up behind it.
-func TestStuckProbe(t *testing.T) {
+func TestStuckProbe(t *testing.T) { synctest.Test(t, testStuckProbe) }
+
+func testStuckProbe(t *testing.T) {
 	p := &fakeProbe{mode: "ok", stuck: make(chan struct{})}
 	m := start(t, p, Options{})
 	waitState(t, m, Online, time.Second)
@@ -152,7 +166,9 @@ func TestStuckProbe(t *testing.T) {
 // succeed after it: a new probe decides. Seen in the e2e nonet phase, where
 // the state flapped online/offline (and reads failed) until the stuck
 // probe returned.
-func TestStaleStuckProbe(t *testing.T) {
+func TestStaleStuckProbe(t *testing.T) { synctest.Test(t, testStaleStuckProbe) }
+
+func testStaleStuckProbe(t *testing.T) {
 	p := &fakeProbe{mode: "ok", stuck: make(chan struct{})}
 	m := start(t, p, Options{})
 	waitState(t, m, Online, time.Second)
@@ -174,7 +190,9 @@ func TestStaleStuckProbe(t *testing.T) {
 // But if the remote still hangs (the e2e tarpit: established connections
 // work, new ones hang), the new probe hangs too and the monitor goes
 // offline.
-func TestStaleStuckProbeStillHanging(t *testing.T) {
+func TestStaleStuckProbeStillHanging(t *testing.T) { synctest.Test(t, testStaleStuckProbeStillHanging) }
+
+func testStaleStuckProbeStillHanging(t *testing.T) {
 	p := &fakeProbe{mode: "ok", stuck: make(chan struct{})}
 	m := start(t, p, Options{})
 	waitState(t, m, Online, time.Second)
@@ -188,6 +206,10 @@ func TestStaleStuckProbeStillHanging(t *testing.T) {
 }
 
 func TestSuccessfulRequestMeansOnline(t *testing.T) {
+	synctest.Test(t, testSuccessfulRequestMeansOnline)
+}
+
+func testSuccessfulRequestMeansOnline(t *testing.T) {
 	p := &fakeProbe{mode: "fail"}
 	m := start(t, p, Options{MinBackoff: time.Hour, MaxBackoff: time.Hour})
 	waitState(t, m, Offline, time.Second)
@@ -197,7 +219,9 @@ func TestSuccessfulRequestMeansOnline(t *testing.T) {
 	}
 }
 
-func TestKickProbesNow(t *testing.T) {
+func TestKickProbesNow(t *testing.T) { synctest.Test(t, testKickProbesNow) }
+
+func testKickProbesNow(t *testing.T) {
 	p := &fakeProbe{mode: "fail"}
 	m := start(t, p, Options{MinBackoff: time.Hour, MaxBackoff: time.Hour})
 	waitState(t, m, Offline, time.Second)
@@ -208,7 +232,9 @@ func TestKickProbesNow(t *testing.T) {
 	}
 }
 
-func TestSubscribe(t *testing.T) {
+func TestSubscribe(t *testing.T) { synctest.Test(t, testSubscribe) }
+
+func testSubscribe(t *testing.T) {
 	p := &fakeProbe{mode: "ok"}
 	m := New(Options{Probe: p.probe})
 	var mu sync.Mutex
@@ -244,6 +270,10 @@ func TestWatchNetworkStops(t *testing.T) {
 // it, so if the first probe after the change comes too early (the network
 // isn't usable yet), the next ones still come quickly.
 func TestNetworkChangeRestartsBackoff(t *testing.T) {
+	synctest.Test(t, testNetworkChangeRestartsBackoff)
+}
+
+func testNetworkChangeRestartsBackoff(t *testing.T) {
 	p := &fakeProbe{mode: "fail"}
 	m := start(t, p, Options{MinBackoff: 20 * time.Millisecond, MaxBackoff: 3 * time.Second})
 	waitState(t, m, Offline, time.Second)
@@ -259,7 +289,9 @@ func TestNetworkChangeRestartsBackoff(t *testing.T) {
 // A probe refused for its credentials makes the monitor AuthFailed, not
 // Offline: requests fail at once all the same, but probes become rare,
 // and Retry (Sync Now) checks at once.
-func TestAuthFailed(t *testing.T) {
+func TestAuthFailed(t *testing.T) { synctest.Test(t, testAuthFailed) }
+
+func testAuthFailed(t *testing.T) {
 	p := &fakeProbe{mode: "ok"}
 	var resets atomic.Int32
 	m := start(t, p, Options{
@@ -277,9 +309,7 @@ func TestAuthFailed(t *testing.T) {
 	if !m.Offline() || m.AuthError() != "connection refused" || m.State().String() != "auth" {
 		t.Errorf("offline %v, error %q, state %q", m.Offline(), m.AuthError(), m.State())
 	}
-	for deadline := time.Now().Add(time.Second); resets.Load() == 0 && time.Now().Before(deadline); {
-		time.Sleep(time.Millisecond)
-	}
+	synctest.Wait() // OnOffline runs just after the state changes
 	if resets.Load() != 1 {
 		t.Errorf("connection not dropped: OnOffline called %d times", resets.Load())
 	}
@@ -303,7 +333,9 @@ func throttleOf(err error) (time.Duration, bool) { return 0, errors.Is(err, errS
 // Throttling isn't an outage: probes that fail or hang meanwhile (rclone
 // waiting as it was asked) keep it Throttled, a success doesn't end it
 // early, and it ends with a probe once the hold is over.
-func TestThrottled(t *testing.T) {
+func TestThrottled(t *testing.T) { synctest.Test(t, testThrottled) }
+
+func testThrottled(t *testing.T) {
 	p := &fakeProbe{mode: "ok"}
 	m := start(t, p, Options{Throttle: throttleOf, ThrottleHold: 300 * time.Millisecond})
 	waitState(t, m, Online, time.Second)
@@ -340,7 +372,9 @@ var errRefused = errors.New("invalidRequest: invalidResourceId: ObjectHandle is 
 
 // A request the remote answered with a refusal for that item counts as a
 // success: no Degraded, no probe (issue #49). A failure still degrades.
-func TestRefusalIsAnAnswer(t *testing.T) {
+func TestRefusalIsAnAnswer(t *testing.T) { synctest.Test(t, testRefusalIsAnAnswer) }
+
+func testRefusalIsAnAnswer(t *testing.T) {
 	p := &fakeProbe{mode: "ok"}
 	m := start(t, p, Options{Refused: func(err error) bool { return errors.Is(err, errRefused) }})
 	waitState(t, m, Online, time.Second)

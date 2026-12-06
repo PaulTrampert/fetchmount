@@ -607,17 +607,39 @@ func (m *Manager) OpenWriter(id int64) {
 }
 
 // CloseWriter records that such a handle was released. If it wrote, the
-// change is queued for upload (after the debounce).
+// change is queued for upload (after the debounce). If it was the last,
+// a conflict waiting for the file to be closed is tried again at once.
+//
+// All under one hold of the lock: a conflict found between the handle's
+// release and its change being queued would turn the file into a stub,
+// which the change would then mark changed and upload (#86).
 func (m *Manager) CloseWriter(ctx context.Context, id int64, wrote bool) error {
 	m.mu.Lock()
+	defer m.mu.Unlock()
+	last := false
 	if m.writers[id]--; m.writers[id] <= 0 {
 		delete(m.writers, id)
+		last = true
 	}
-	m.mu.Unlock()
-	if !wrote {
-		return nil
+	if wrote {
+		if err := m.written(ctx, id, m.wo.Debounce); err != nil {
+			return err
+		}
 	}
-	return m.Changed(ctx, id)
+	if last {
+		if err := m.db.RetryBusyNow(ctx, id, ErrBusy.Error()); err != nil {
+			return err
+		}
+		m.notify()
+	}
+	return nil
+}
+
+// Writing reports whether node id is open for writing.
+func (m *Manager) Writing(id int64) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.writers[id] > 0
 }
 
 // Changed queues an upload of node id after the debounce (on close or
@@ -660,6 +682,11 @@ func (m *Manager) MarkDirty(ctx context.Context, id int64) error {
 func (m *Manager) Written(ctx context.Context, id int64, delay time.Duration) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	return m.written(ctx, id, delay)
+}
+
+// written is Written, with m.mu held.
+func (m *Manager) written(ctx context.Context, id int64, delay time.Duration) error {
 	err := m.db.Update(ctx, func(tx *store.Tx) error {
 		n, err := tx.Get(id)
 		if errors.Is(err, store.ErrNotFound) {

@@ -212,6 +212,35 @@ func TestFeedMoveNotReportedYet(t *testing.T) {
 	}
 }
 
+// The same, for a folder moved into a folder made at the same time: the
+// batch reports only the new folder, and the listing of its parent, made
+// for it, no longer has the moved folder. The moved folder must be kept
+// until the new folders below are listed and it is found there, or its
+// downloads are lost (#86: TestFeedFollowsMoves under load).
+func TestFeedMoveIntoNewFolderNotReportedYet(t *testing.T) {
+	e := setupFeed(t)
+	ctx := context.Background()
+	stop := e.start()
+	e.firstListing(t)
+	stop()
+	b := e.download(t, "d/b.txt")
+	if err := e.r.Mkdir(ctx, "new/deeper"); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.r.Move(ctx, "d", "new/deeper/d", true); err != nil {
+		t.Fatal(err)
+	}
+	root, _ := e.db.Get(ctx, store.RootID)
+	err := e.w.applyChanges(ctx, []service.Change{{ID: e.r.ID("new"), ParentID: root.RemoteID, Name: "new", Dir: true}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e.idOf("new/deeper/d/b.txt") != b || e.content("new/deeper/d/b.txt") != "b" || e.has("d") {
+		t.Errorf("the unreported move wasn't followed: b.txt is node %d (want %d), content %q",
+			e.idOf("new/deeper/d/b.txt"), b, e.content("new/deeper/d/b.txt"))
+	}
+}
+
 // An item listed in two places (a folder reached directly and through a
 // Drive shortcut) has one ID in both; a listing of either mustn't move it.
 func TestFeedSameIDInTwoPlaces(t *testing.T) {

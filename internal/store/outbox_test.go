@@ -47,7 +47,7 @@ func TestEnqueueMerges(t *testing.T) {
 		t.Errorf("debounce not extended: %v", head.NotBefore)
 	}
 	// Not folded once it is running, or when something else came after.
-	d.ClaimOp(ctx, head.ID)
+	d.ClaimOp(ctx, head)
 	enqueue(t, d, Op{Kind: OpUpload, NodeID: 5, Path: "a"})
 	enqueue(t, d, Op{Kind: OpMove, Path: "a", Path2: "b"})
 	enqueue(t, d, Op{Kind: OpUpload, NodeID: 5, Path: "b"})
@@ -130,7 +130,7 @@ func TestDeleteThenCreateIsUpdate(t *testing.T) {
 	}
 	// A running delete is not cancelled.
 	enqueue(t, d, Op{Kind: OpDelete, Path: "g"})
-	d.ClaimOp(ctx, mustHead(t, d).ID)
+	d.ClaimOp(ctx, mustHead(t, d))
 	enqueue(t, d, Op{Kind: OpUpload, NodeID: 9, Path: "g"})
 	if got := ops(t, d); got != "delete g, upload g" {
 		t.Errorf("running delete: %s", got)
@@ -172,7 +172,7 @@ func TestOutboxLifecycle(t *testing.T) {
 	if o.Kind != OpMkdir || o.NodeID != 3 || o.Running {
 		t.Errorf("head = %+v", o)
 	}
-	d.ClaimOp(ctx, o.ID)
+	d.ClaimOp(ctx, o)
 	var running bool
 	d.Update(ctx, func(tx *Tx) error { running, _ = tx.HasRunning(3); return nil })
 	if !running {
@@ -184,7 +184,7 @@ func TestOutboxLifecycle(t *testing.T) {
 	if o.Running || o.Attempts != 1 || !o.NotBefore.Equal(nb) || o.LastError != "boom" {
 		t.Errorf("after retry = %+v", o)
 	}
-	d.ClaimOp(ctx, o.ID)
+	d.ClaimOp(ctx, o)
 	d.ResetRunning(ctx)
 	if o = mustHead(t, d); o.Running {
 		t.Error("ResetRunning")
@@ -351,5 +351,34 @@ func TestReadyOpOrderPerPath(t *testing.T) {
 	}
 	if _, err := openTest(t).ReadyOp(context.Background(), now, Order{}); !errors.Is(err, ErrNotFound) {
 		t.Errorf("empty outbox: %v", err)
+	}
+}
+
+// A claim is of the op the worker read, not of whatever row has its ID
+// now. An editor's save cancels a queued delete with the new file's upload,
+// which SQLite stores under the delete's ID (the last row's ID is reused):
+// a worker that read the delete just before must not claim the upload as
+// the delete (#86).
+func TestClaimOpChecksTheOp(t *testing.T) {
+	d := openTest(t)
+	ctx := context.Background()
+	enqueue(t, d, Op{Kind: OpDelete, Path: "notes.md"})
+	del := mustHead(t, d)
+	enqueue(t, d, Op{Kind: OpUpload, NodeID: 1, Path: "notes.md"})
+	up := mustHead(t, d)
+	if up.Kind != OpUpload || up.ID != del.ID {
+		t.Fatalf("queue %s, IDs %d and %d: not the case this tests", ops(t, d), del.ID, up.ID)
+	}
+	if err := d.ClaimOp(ctx, del); !errors.Is(err, ErrNotFound) {
+		t.Errorf("claiming the cancelled delete: %v", err)
+	}
+	if up = mustHead(t, d); up.Running {
+		t.Error("the upload was claimed as the delete")
+	}
+	if err := d.ClaimOp(ctx, up); err != nil {
+		t.Errorf("claiming the upload: %v", err)
+	}
+	if err := d.ClaimOp(ctx, up); !errors.Is(err, ErrNotFound) {
+		t.Errorf("claiming it twice: %v", err)
 	}
 }

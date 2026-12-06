@@ -172,7 +172,20 @@ func TestEnsureSharesOneDownload(t *testing.T) {
 	for range 10 {
 		wg.Go(func() { errs <- e.h.Ensure(ctx, id) })
 	}
-	time.Sleep(50 * time.Millisecond)
+	// All ten wait for the download before it can finish: one that came
+	// after would start a second one, rightly (#86).
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(time.Millisecond) {
+		e.h.mu.Lock()
+		c := e.h.inflight[id]
+		joined := c != nil && c.waiters == 10
+		e.h.mu.Unlock()
+		if joined {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the callers didn't all wait for one download")
+		}
+	}
 	close(gate)
 	wg.Wait()
 	close(errs)
