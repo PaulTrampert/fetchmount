@@ -6,9 +6,12 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/PaulTrampert/fetchmount/internal/conn"
+	"github.com/PaulTrampert/fetchmount/internal/pause"
 	"github.com/PaulTrampert/fetchmount/internal/remote/remotetest"
 	"github.com/PaulTrampert/fetchmount/internal/service"
 	"github.com/PaulTrampert/fetchmount/internal/store"
@@ -339,4 +342,61 @@ func TestFeedWaitFailsQuietly(t *testing.T) {
 	// The check interval still reads the feed.
 	e.r.AddFile("new.txt", "x")
 	eventually(t, "change read at the check interval", func() bool { return e.has("new.txt") })
+}
+
+// Pausing ends a wait rather than leaving it open on the remote, and
+// nothing is read while paused. Resuming reads the feed and waits again.
+func TestFeedWaitEndsOnPause(t *testing.T) {
+	g := pause.New(false)
+	e := setup(t, Options{Pause: g, NotifyInterval: time.Hour}, func(f *remotetest.Fake) {
+		f.Feed, f.Waits = true, true
+	})
+	e.run(t)
+	e.firstListing(t)
+	eventually(t, "waiting", func() bool { return e.r.Waiting.Load() == 1 })
+	g.Set(true)
+	eventually(t, "the wait ended on pause", func() bool { return e.r.Waiting.Load() == 0 })
+	e.r.AddFile("new.txt", "x")
+	time.Sleep(50 * time.Millisecond)
+	if e.has("new.txt") || e.r.Waiting.Load() != 0 {
+		t.Fatal("read or waited while paused")
+	}
+	g.Set(false)
+	eventually(t, "the change read on resume", func() bool { return e.has("new.txt") })
+	eventually(t, "waiting again", func() bool { return e.r.Waiting.Load() == 1 })
+}
+
+// Going offline ends a wait too; coming back reads the feed and waits
+// again.
+func TestFeedWaitEndsOffline(t *testing.T) {
+	var up atomic.Bool
+	up.Store(true)
+	mon := conn.New(conn.Options{
+		Probe: func(context.Context) error {
+			if up.Load() {
+				return nil
+			}
+			return errors.New("down")
+		},
+		MinBackoff: 5 * time.Millisecond, MaxBackoff: 5 * time.Millisecond,
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go mon.Run(ctx)
+	eventually(t, "online", func() bool { return mon.State() == conn.Online })
+	e := setup(t, Options{Conn: mon, NotifyInterval: time.Hour}, func(f *remotetest.Fake) {
+		f.Feed, f.Waits = true, true
+	})
+	e.run(t)
+	e.firstListing(t)
+	eventually(t, "waiting", func() bool { return e.r.Waiting.Load() == 1 })
+	up.Store(false)
+	mon.Kick()
+	eventually(t, "offline", mon.Offline)
+	eventually(t, "the wait ended offline", func() bool { return e.r.Waiting.Load() == 0 })
+	e.r.AddFile("new.txt", "x")
+	up.Store(true)
+	mon.Kick()
+	eventually(t, "the change read once back", func() bool { return e.has("new.txt") })
+	eventually(t, "waiting again", func() bool { return e.r.Waiting.Load() == 1 })
 }

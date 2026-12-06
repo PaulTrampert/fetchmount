@@ -62,9 +62,11 @@ type Fake struct {
 	// and its listings carry item IDs. Set it before adding anything.
 	Feed bool
 	// Waits makes the change feed wait for changes (service.Waiter), as
-	// Dropbox's longpoll does. Waited counts the waits.
-	Waits  bool
-	Waited atomic.Int32
+	// Dropbox's longpoll does. Waited counts the waits started, and
+	// Waiting the ones not yet returned.
+	Waits   bool
+	Waited  atomic.Int32
+	Waiting atomic.Int32
 	// Conditional makes the fake upload on condition (ConditionalRemote).
 	Conditional bool
 	// Full makes uploads fail with ErrFull, which QuotaFull recognises.
@@ -218,6 +220,8 @@ type waitingFeed struct{ fakeFeed }
 func (wf waitingFeed) Wait(ctx context.Context, cursor string, timeout time.Duration) error {
 	f := wf.f
 	f.Waited.Add(1)
+	f.Waiting.Add(1)
+	defer f.Waiting.Add(-1)
 	if err := f.fault(ctx, OpFeed, "wait"); err != nil {
 		return err
 	}
