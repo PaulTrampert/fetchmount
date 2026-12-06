@@ -88,6 +88,9 @@ type Manager struct {
 	// touched is when files were last opened or closed, not yet written
 	// to the DB (see FlushAccessTimes).
 	touched map[int64]time.Time
+	// now is the clock that dates conflicts, and names their copies
+	// (tests set it).
+	now func() time.Time
 }
 
 // New returns a manager.
@@ -95,7 +98,7 @@ func New(db *store.DB, back *backing.Dir, log *slog.Logger) *Manager {
 	host, _ := os.Hostname()
 	return &Manager{db: db, back: back, log: log, writers: map[int64]int{}, queued: map[int64]time.Time{},
 		opens: map[int64]int{}, touched: map[int64]time.Time{},
-		wo: WriteOptions{Debounce: 3 * time.Second, MaxDirtyAge: time.Minute}, Host: host}
+		wo: WriteOptions{Debounce: 3 * time.Second, MaxDirtyAge: time.Minute}, Host: host, now: time.Now}
 }
 
 // DB returns the metadata DB.

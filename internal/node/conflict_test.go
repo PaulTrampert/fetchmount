@@ -60,11 +60,15 @@ func TestBothChangedKeepsBoth(t *testing.T) {
 	e, op, cs, stale := csetup(t)
 	ctx := context.Background()
 	id := op.NodeID
+	// A fixed clock: both conflicts below are in the same minute, however
+	// long the test takes (#86).
+	at := time.Date(2026, 11, 30, 14, 32, 5, 0, time.Local)
+	e.m.now = func() time.Time { return at }
 	c, err := e.m.BothChanged(ctx, op, rv)
 	if err != nil {
 		t.Fatal(err)
 	}
-	name := ConflictName("a.txt", "here", time.Now(), 1)
+	name := ConflictName("a.txt", "here", at, 1)
 	if c.CopyPath != name || c.Path != "a.txt" || c.Kind != store.ConflictBothChanged || c.NodeID != id {
 		t.Errorf("conflict %+v", c)
 	}
@@ -97,7 +101,7 @@ func TestBothChangedKeepsBoth(t *testing.T) {
 		op2, _ = e.db.NextOp(ctx)
 	}
 	c2, err := e.m.BothChanged(ctx, op2, rv)
-	if err != nil || c2.CopyPath != ConflictName("a.txt", "here", time.Now(), 2) {
+	if err != nil || c2.CopyPath != ConflictName("a.txt", "here", at, 2) {
 		t.Errorf("second conflict %+v, %v", c2, err)
 	}
 }

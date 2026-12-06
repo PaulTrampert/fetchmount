@@ -62,7 +62,22 @@ func (e *env) wired() *env {
 	return e
 }
 
-func copyName(name string) string { return node.ConflictName(name, "test", time.Now(), 1) }
+// copyName returns the name of name's conflict copy: named after the
+// minute the conflict was found, which needn't be this one (#86).
+func (e *env) copyName(t *testing.T, name string) string {
+	t.Helper()
+	cs, err := e.db.Conflicts(context.Background(), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range cs {
+		if c.Path == name {
+			return node.ConflictName(name, "test", c.Created, 1)
+		}
+	}
+	t.Fatalf("no conflict on %s", name)
+	return ""
+}
 
 func TestUploadConflictKeepsBoth(t *testing.T) {
 	e := setup(t)
@@ -74,7 +89,7 @@ func TestUploadConflictKeepsBoth(t *testing.T) {
 	e.enqueue(t, store.Op{Kind: store.OpUpload, NodeID: id, Path: "old.txt"})
 	e.drained(t)
 
-	cp := copyName("old.txt")
+	cp := e.copyName(t, "old.txt")
 	if c, _ := e.r.Content("old.txt"); c != "theirs" {
 		t.Errorf("remote old.txt = %q: their version was overwritten", c)
 	}
@@ -143,7 +158,7 @@ func TestUploadBothCreated(t *testing.T) {
 	if c, _ := e.r.Content("new.txt"); c != "theirs" {
 		t.Errorf("remote new.txt = %q", c)
 	}
-	if c, _ := e.r.Content(copyName("new.txt")); c != "mine" {
+	if c, _ := e.r.Content(e.copyName(t, "new.txt")); c != "mine" {
 		t.Errorf("remote copy = %q", c)
 	}
 }
@@ -261,7 +276,7 @@ func TestConflictWaitsForWriter(t *testing.T) {
 	}
 	e.nodes.CloseWriter(context.Background(), id, false)
 	e.drained(t)
-	if c, _ := e.r.Content(copyName("old.txt")); c != "mine" {
+	if c, _ := e.r.Content(e.copyName(t, "old.txt")); c != "mine" {
 		t.Errorf("copy %q", c)
 	}
 }
@@ -287,7 +302,7 @@ func TestConditionalUploadRace(t *testing.T) {
 	if c, _ := e.r.Content("old.txt"); c != "theirs" {
 		t.Errorf("remote old.txt = %q: their version was overwritten", c)
 	}
-	if c, _ := e.r.Content(copyName("old.txt")); c != "mine" {
+	if c, _ := e.r.Content(e.copyName(t, "old.txt")); c != "mine" {
 		t.Errorf("remote copy = %q", c)
 	}
 	if cs := e.conflicts(t); len(cs) != 1 || cs[0].Kind != store.ConflictBothChanged {

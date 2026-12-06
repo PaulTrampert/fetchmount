@@ -89,7 +89,10 @@ func (m *Manager) BothChanged(ctx context.Context, op *store.Op, rv store.Versio
 			return journal{}, err
 		}
 		parent = n.ParentID
-		if copyName, err = m.conflictCopyName(tx, n.ParentID, n.Name, time.Now()); err != nil {
+		// One reading of the clock, so that the minute in the copy's name
+		// is the conflict's recorded time.
+		now := m.now()
+		if copyName, err = m.conflictCopyName(tx, n.ParentID, n.Name, now); err != nil {
 			return journal{}, err
 		}
 		copyID, err := tx.Insert(store.NewNode{Parent: n.ParentID, Name: copyName, Kind: store.KindFile,
@@ -110,7 +113,7 @@ func (m *Manager) BothChanged(ctx context.Context, op *store.Op, rv store.Versio
 			return journal{}, err
 		}
 		c = store.Conflict{Kind: store.ConflictBothChanged, NodeID: id, CopyID: copyID,
-			Path: rel, CopyPath: path.Join(path.Dir("/"+rel), copyName)[1:], Remote: rv}
+			Path: rel, CopyPath: path.Join(path.Dir("/"+rel), copyName)[1:], Remote: rv, Created: now}
 		if c.ID, err = tx.AddConflict(c); err != nil {
 			return journal{}, err
 		}

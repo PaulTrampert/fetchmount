@@ -321,7 +321,13 @@ func TestTwoMachines(t *testing.T) {
 	a.settled(t)
 
 	// No data lost: both versions are on the remote and on both machines.
-	cp := node.ConflictName("doc.txt", "laptop", time.Now(), 1)
+	// The copy is named after the minute the conflict was found, which
+	// needn't be this one (#86).
+	found, err := a.db.Conflicts(ctx, false)
+	if err != nil || len(found) != 1 {
+		t.Fatalf("conflicts %+v, %v", found, err)
+	}
+	cp := node.ConflictName("doc.txt", "laptop", found[0].Created, 1)
 	if !remoteIs(r, "doc.txt", "desktop's edit")() || !remoteIs(r, cp, "laptop's edit")() {
 		t.Fatalf("remote: %v", r.Paths())
 	}
