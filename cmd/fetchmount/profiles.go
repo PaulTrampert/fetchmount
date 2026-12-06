@@ -424,6 +424,9 @@ func profileRemoveCmd(cfgPath *string) *cobra.Command {
 			if err := removeGTKFolderIcon(p.Local); err != nil && !errors.Is(err, errNoGIO) {
 				fmt.Fprintf(cmd.ErrOrStderr(), "Not clearing the folder's icon for GNOME Files, Nemo and Caja: %v\n", err)
 			}
+			if err := daemon.RemovePlace(ctx, p); err != nil {
+				fmt.Fprintf(cmd.ErrOrStderr(), "Not removing the folder from KDE's Places: %v\n", err)
+			}
 			if deleteFiles {
 				if err := os.RemoveAll(p.Local); err != nil {
 					return err

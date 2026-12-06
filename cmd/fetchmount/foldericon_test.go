@@ -9,6 +9,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"github.com/PaulTrampert/fetchmount/internal/daemon"
 	"github.com/PaulTrampert/fetchmount/internal/foldericon"
 )
 
@@ -208,5 +209,40 @@ func watchAttrib(t *testing.T, dir string) func() bool {
 			off += unix.SizeofInotifyEvent + int(ev.Len)
 		}
 		return false
+	}
+}
+
+// profile remove takes the folder out of KDE's Places, through
+// fetchmount-places when it is installed; a failure is reported, but the
+// profile is removed.
+func TestProfileRemoveKDEPlace(t *testing.T) {
+	for _, tc := range []struct {
+		name, script, wantOut string
+	}{
+		{"removed", "echo removed", ""},
+		{"failing", "echo broken >&2; exit 1", "Not removing the folder from KDE's Places"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			run, dir := setupCLI(t)
+			mounted := false
+			stubbed(t, &mounted)
+			bin := t.TempDir()
+			logFile := filepath.Join(bin, "log")
+			script := "#!/bin/sh\necho \"$*\" >> " + logFile + "\n" + tc.script + "\n"
+			os.WriteFile(filepath.Join(bin, daemon.PlacesHelper), []byte(script), 0o755)
+			t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+			local, _ := makeProfile(t, run, dir, "work")
+			out, err := run("", "profile", "remove", "work")
+			if err != nil {
+				t.Fatalf("remove: %v\n%s", err, out)
+			}
+			if !strings.Contains(out, tc.wantOut) {
+				t.Errorf("output %q, want %q", out, tc.wantOut)
+			}
+			b, _ := os.ReadFile(logFile)
+			if got, want := strings.TrimSpace(string(b)), "remove --profile work --path "+local; got != want {
+				t.Errorf("ran %q, want %q", got, want)
+			}
+		})
 	}
 }
