@@ -123,6 +123,14 @@ func (e *env) drained(t *testing.T) {
 	}
 }
 
+// settled is drained, and also waits for the worker to record the last
+// op's outcome in act: an op leaves the queue just before that (#86).
+func (e *env) settled(t *testing.T, act *activity.Tracker) {
+	t.Helper()
+	e.drained(t)
+	until(t, "the last op recorded", func() bool { n, _ := act.Counts(); return n == 0 })
+}
+
 func TestUploadAndStructuralOps(t *testing.T) {
 	e := setup(t)
 	ctx := context.Background()
@@ -332,7 +340,7 @@ func TestActivity(t *testing.T) {
 	// out its backoff.
 	e.enqueue(t, store.Op{Kind: store.OpUpload, NodeID: id, Path: "new.txt"},
 		store.Op{Kind: store.OpMove, Path: "new.txt", Path2: "moved.txt"})
-	e.drained(t)
+	e.settled(t, act)
 	if _, ok := act.Failed(id); ok {
 		t.Error("a successful upload didn't clear the error")
 	}
@@ -378,13 +386,12 @@ func TestRemoteFull(t *testing.T) {
 	id := e.file(t, "new.txt", "data")
 	e.run(t)
 	e.enqueue(t, store.Op{Kind: store.OpUpload, NodeID: id, Path: "new.txt"})
-	deadline := time.Now().Add(2 * time.Second)
-	for !e.w.Full() && time.Now().Before(deadline) {
-		time.Sleep(10 * time.Millisecond)
-	}
-	if !e.w.Full() {
-		t.Fatal("not marked full")
-	}
+	// Full is set just before the op is put back to wait: Sync Now in
+	// between would be undone (#86).
+	until(t, "the upload waits for space", func() bool {
+		ops, _ := e.db.Outbox(context.Background())
+		return e.w.Full() && len(ops) == 1 && !ops[0].Running && ops[0].LastError != ""
+	})
 	if ops, _ := e.db.Outbox(context.Background()); len(ops) != 1 || ops[0].Attempts != 0 {
 		t.Fatalf("ops %+v: the upload was counted as failed", ops)
 	}

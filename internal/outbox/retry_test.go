@@ -122,16 +122,13 @@ func TestSyncNowAfterLongFailure(t *testing.T) {
 	if _, ok := e.r.Content("new.txt"); ok {
 		t.Fatal("tried again before its backoff was over")
 	}
-	start := time.Now()
+	// Done at all means done at once: the backoff left is about an hour.
 	if err := e.w.RetryNow(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	e.drained(t)
+	e.settled(t, act)
 	if c, _ := e.r.Content("new.txt"); c != "data" {
 		t.Errorf("remote %q", c)
-	}
-	if d := time.Since(start); d > time.Second {
-		t.Errorf("took %v after Sync Now", d)
 	}
 	if _, ok := act.Failed(id); ok {
 		t.Error("the error stayed")
@@ -225,12 +222,13 @@ func TestFailingChangeLoadIsBounded(t *testing.T) {
 	start := time.Now()
 	e.run(t)
 	e.enqueue(t, store.Op{Kind: store.OpMkdir, Path: "d"})
-	time.Sleep(time.Second)
+	until(t, "the ramp tried", func() bool { return e.r.Calls(remotetest.OpMkdir, "d") >= 1+len(ramp) })
+	time.Sleep(10 * ceiling)
 	n := e.r.Calls(remotetest.OpMkdir, "d")
 	elapsed := time.Since(start)
 	// The first try, one per ramp step, then at most one per ceiling.
-	if most := 1 + len(ramp) + int(elapsed/ceiling); n > most || n < 4 {
-		t.Errorf("%d calls in %v, want 4 to %d", n, elapsed, most)
+	if most := 1 + len(ramp) + int(elapsed/ceiling); n > most {
+		t.Errorf("%d calls in %v, want at most %d", n, elapsed, most)
 	}
 	if ops, _ := e.db.Outbox(context.Background()); len(ops) != 1 {
 		t.Errorf("queue %+v", ops)
