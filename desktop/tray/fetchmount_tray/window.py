@@ -11,7 +11,8 @@ import logging
 import subprocess
 
 from PySide6.QtCore import QPoint, QSize, Qt, QTimer, QUrl
-from PySide6.QtGui import QAction, QDesktopServices, QIcon, QKeySequence, QPainter, QPixmap
+from PySide6.QtGui import (QAction, QDesktopServices, QFontDatabase, QGuiApplication, QIcon, QKeySequence, QPainter,
+                           QPixmap)
 from PySide6.QtWidgets import (QDialog, QDialogButtonBox, QFrame, QHBoxLayout, QLabel, QMenu, QMessageBox,
                                QPlainTextEdit, QPushButton, QScrollArea, QSizePolicy, QToolButton, QVBoxLayout,
                                QWidget)
@@ -257,6 +258,47 @@ class LogDialog(QDialog):
         lay.addWidget(buttons)
 
 
+class DiagnosticsDialog(QDialog):
+    """The report for bug reports, as `fetchmount diagnostics` prints it:
+    the CLI's text is the report, so the window has no layout of its own."""
+
+    def __init__(self, parent: QWidget | None = None):
+        super().__init__(parent)
+        self.setObjectName("diagnostics")
+        self.setWindowTitle("Diagnostics — fetchmount")
+        self.resize(860, 560)
+        lay = QVBoxLayout(self)
+        self.text = QPlainTextEdit()
+        self.text.setObjectName("report")
+        self.text.setReadOnly(True)
+        self.text.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
+        # The report's tables line up in a fixed-width font.
+        self.text.setFont(QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont))
+        self.text.setPlainText("Collecting diagnostics…")
+        lay.addWidget(self.text)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
+        self.copy_button = buttons.addButton("Copy", QDialogButtonBox.ButtonRole.ActionRole)
+        self.copy_button.setObjectName("copy")
+        self.copy_button.setIcon(icon("edit-copy"))
+        self.copy_button.setEnabled(False)
+        self.copy_button.clicked.connect(self.copy)
+        buttons.rejected.connect(self.reject)
+        lay.addWidget(buttons)
+        self.loaded = False
+        cli.run(["diagnostics"], self._done, self)
+
+    def _done(self, ok: bool, out: str, err: str) -> None:
+        if ok:
+            self.text.setPlainText(out.rstrip("\n"))
+            self.copy_button.setEnabled(True)
+        else:
+            self.text.setPlainText(f"fetchmount diagnostics failed:\n\n{cli.error_text(err)}")
+        self.loaded = True
+
+    def copy(self) -> None:
+        QGuiApplication.clipboard().setText(self.text.toPlainText() + "\n")
+
+
 class ActivityDialog(QDialog):
     """A profile's recent transfers, failed ones first."""
 
@@ -309,6 +351,18 @@ class MainWindow(QWidget):
         self.add_button.setObjectName("add")
         self.add_button.clicked.connect(self.add)
         head.addWidget(self.add_button)
+        more = QToolButton()
+        more.setObjectName("app-menu")
+        more.setIcon(icon("application-menu", "open-menu"))
+        more.setToolTip("More")
+        more.setAccessibleName("More")
+        more.setAutoRaise(True)
+        # popup(), not setMenu(), as for the rows' menus (FolderRow).
+        self.app_menu = QMenu(self)
+        self.app_menu.addAction(icon("tools-report-bug", "dialog-information"), "Diagnostics…",
+                                self.show_diagnostics).setObjectName("diagnostics")
+        more.clicked.connect(lambda: self.app_menu.popup(more.mapToGlobal(QPoint(0, more.height()))))
+        head.addWidget(more)
 
         self.scroll = QScrollArea()
         self.scroll.setWidgetResizable(True)
@@ -502,6 +556,9 @@ class MainWindow(QWidget):
         box = QMessageBox(QMessageBox.Icon.Warning, title, text, QMessageBox.StandardButton.Ok, self)
         box.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         box.open()
+
+    def show_diagnostics(self) -> None:
+        self.open_dialog(DiagnosticsDialog(self))
 
     def add(self) -> None:
         from .wizard import AddDialog
