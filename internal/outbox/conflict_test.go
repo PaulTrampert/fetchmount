@@ -261,18 +261,22 @@ func TestDeleteWithoutConflict(t *testing.T) {
 }
 
 // A conflict on a file that is open for writing waits until it's closed,
-// however long that takes: it isn't a failure.
+// however long that takes: it isn't a failure. Closing it tries again at
+// once, not when the wait is over (#86).
 func TestConflictWaitsForWriter(t *testing.T) {
-	e := setup(t)
+	e := setup(t).wired() // closing wakes the worker, as in the daemon
 	e.nodes.Host = "test"
-	busyRetry = 20 * time.Millisecond
+	busyRetry = time.Hour
 	defer func() { busyRetry = 5 * time.Second }()
 	id := e.editStub(t, "mine")
 	e.r.SetFile("old.txt", "theirs", later)
 	e.nodes.OpenWriter(id)
 	e.run(t)
 	e.enqueue(t, store.Op{Kind: store.OpUpload, NodeID: id, Path: "old.txt"})
-	time.Sleep(150 * time.Millisecond)
+	until(t, "the conflict waiting", func() bool {
+		ops, _ := e.db.Outbox(context.Background())
+		return len(ops) == 1 && !ops[0].Running && ops[0].LastError != ""
+	})
 	if ops, _ := e.db.Outbox(context.Background()); len(ops) != 1 || ops[0].Attempts != 0 {
 		t.Fatalf("ops %+v", ops)
 	}

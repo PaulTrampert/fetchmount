@@ -339,6 +339,14 @@ func (d *DB) RetryOp(ctx context.Context, id int64, attempts int, notBefore time
 	return err
 }
 
+// RetryBusyNow makes node nodeID's ops that are waiting after failing
+// with lastErr due now.
+func (d *DB) RetryBusyNow(ctx context.Context, nodeID int64, lastErr string) error {
+	_, err := d.db.ExecContext(ctx, `UPDATE outbox SET not_before = ? WHERE node_id = ? AND running = 0 AND last_error = ?`,
+		timeToDB(time.Time{}), nodeID, lastErr)
+	return err
+}
+
 // RetryFailedNow makes every op that failed due now (at start-up),
 // however far into its backoff, keeping its attempts. Ops that are only
 // waiting for their debounce keep waiting.

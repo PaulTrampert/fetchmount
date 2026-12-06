@@ -252,6 +252,13 @@ func (w *Worker) process(ctx context.Context, op *store.Op) {
 		if err := w.db.RetryOp(ctx, op.ID, op.Attempts, time.Now().Add(busyRetry), err.Error()); err != nil {
 			log.Error("outbox: recording failure", "err", err)
 		}
+		// Closing the file makes the op due (CloseWriter). If it was
+		// closed before the op was put back, nothing did (#86).
+		if !w.nodes.Writing(op.NodeID) {
+			if err := w.db.RetryBusyNow(ctx, op.NodeID, node.ErrBusy.Error()); err != nil {
+				log.Error("outbox: recording failure", "err", err)
+			}
+		}
 		return
 	}
 	if d, ok := remote.ThrottleOf(err); ok {
