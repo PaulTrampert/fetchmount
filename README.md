@@ -40,44 +40,45 @@ The Nautilus, Nemo and Caja packages bring in the tray. The Dolphin one doesn't,
 
 ### Arch Linux
 
-The releases carry a pacman repository, for x86_64 only so far. Add it to `/etc/pacman.conf`:
+x86_64 only. The packages aren't signed yet, hence `SigLevel = Optional TrustAll`.
 
-```ini
-[fetchmount]
-SigLevel = Optional TrustAll
-Server = https://github.com/PaulTrampert/fetchmount/releases/latest/download
-```
-
-The packages and the repository aren't signed yet, which is what `SigLevel = Optional TrustAll` allows: pacman trusts whatever the server sends. Then install, for example on Plasma:
-
-```sh
-sudo pacman -Sy fetchmount fetchmount-tray fetchmount-dolphin
-```
-
-The repository always points at the newest release. To stay on an older one, use `Server = https://github.com/PaulTrampert/fetchmount/releases/download/v<version>` instead.
+1. Add the repository to `/etc/pacman.conf`:
+   ```ini
+   [fetchmount]
+   SigLevel = Optional TrustAll
+   Server = https://github.com/PaulTrampert/fetchmount/releases/latest/download
+   ```
+   To stay on an older release, use `releases/download/v<version>` instead of `releases/latest/download`.
+2. Install the packages for your desktop, for example on Plasma:
+   ```sh
+   sudo pacman -Sy fetchmount fetchmount-tray fetchmount-dolphin
+   ```
 
 ### Debian and Ubuntu
 
-Each [release](https://github.com/PaulTrampert/fetchmount/releases) has deb packages for Debian 13, Ubuntu 26.04 and Ubuntu 26.10, the oldest releases that ship both PySide6 (for the tray) and KF6 (for the Dolphin plugins). Debian 12 and Ubuntu 24.04 have neither and get no packages. The packages are the ones in the table above. Each version ends with the release it was built for (`+deb13`, `+ubuntu26.04` or `+ubuntu26.10`), so download the ones for your release, and install them with apt from the folder you downloaded them to. apt also installs what they depend on. For example, on Plasma:
+Debian 13, Ubuntu 26.04 and Ubuntu 26.10, amd64. Older releases lack PySide6 and KF6.
 
-```sh
-sudo apt install ./fetchmount_*.deb ./fetchmount-tray_*.deb ./fetchmount-dolphin_*.deb
-```
-
-On Debian and Ubuntu, `fetchmount-dolphin` recommends `fetchmount-tray`, so apt installs the tray with it unless recommends are turned off. There is no apt repository yet, so updates are installed the same way.
+1. From the [latest release](https://github.com/PaulTrampert/fetchmount/releases/latest), download the packages for your desktop that end in your release: `+deb13`, `+ubuntu26.04` or `+ubuntu26.10`.
+2. Install them from the download folder, for example on Plasma:
+   ```sh
+   sudo apt install ./fetchmount_*.deb ./fetchmount-tray_*.deb ./fetchmount-dolphin_*.deb
+   ```
+3. To update, repeat with the next release. There is no apt repository yet.
 
 ### Fedora
 
-Each [release](https://github.com/PaulTrampert/fetchmount/releases) has rpms for Fedora 43 (x86_64), named as in [Which packages](#which-packages). Download the ones for your desktop into an empty folder and install them with dnf, which pulls in what they depend on:
+Fedora 43, x86_64. The packages aren't signed yet.
 
-```sh
-# Plasma
-sudo dnf install ./fetchmount-0*.rpm ./fetchmount-tray-*.rpm ./fetchmount-dolphin-*.rpm
-# GNOME
-sudo dnf install ./fetchmount-0*.rpm ./fetchmount-tray-*.rpm ./fetchmount-nautilus-*.rpm
-```
-
-On Fedora, `fetchmount` and `fetchmount-dolphin` recommend the tray, and on GNOME dnf also installs the AppIndicator extension; enable it in the Extensions app. The packages aren't signed, and there is no dnf repository yet, so updates are installed the same way. `sudo dnf remove 'fetchmount*'` removes them again, and leaves your settings in `~/.config/fetchmount` and the downloaded files in your folders.
+1. From the [latest release](https://github.com/PaulTrampert/fetchmount/releases/latest), download the rpms for your desktop into an empty folder.
+2. Install them from that folder:
+   ```sh
+   # Plasma
+   sudo dnf install ./fetchmount-0*.rpm ./fetchmount-tray-*.rpm ./fetchmount-dolphin-*.rpm
+   # GNOME
+   sudo dnf install ./fetchmount-0*.rpm ./fetchmount-tray-*.rpm ./fetchmount-nautilus-*.rpm
+   ```
+3. On GNOME, enable the AppIndicator extension (dnf installs it) in the Extensions app.
+4. To update, repeat with the next release. There is no dnf repository yet. `sudo dnf remove 'fetchmount*'` uninstalls, keeping your settings and downloaded files.
 
 ### From source
 
