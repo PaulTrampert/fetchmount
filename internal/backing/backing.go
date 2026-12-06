@@ -258,6 +258,34 @@ func (d *Dir) Utimes(rel string, atime, mtime *time.Time) error {
 	return d.pathErr("utimes", rel, unix.UtimesNanoAt(d.fd, rel, ts, unix.AT_SYMLINK_NOFOLLOW))
 }
 
+// Touch sets the root's access and modification times to what they are
+// already. Nothing visible changes, but the kernel raises IN_ATTRIB for
+// the root in its parent directory's inotify watches. Once mounted, a
+// change to the mount root raises nothing there (the parent's entry is
+// this directory, underneath the mount), so this is the one way to make a
+// file manager showing the parent read the root's info again, as GNOME
+// Files must after its GVfs metadata (its icon) changed.
+func (d *Dir) Touch() error { return d.pathErr("touch", "", touchAt(d.fd, ".")) }
+
+// TouchPath does what Touch does for the directory at path, when nothing
+// is mounted on it.
+func TouchPath(path string) error {
+	if err := touchAt(unix.AT_FDCWD, path); err != nil {
+		return &os.PathError{Op: "touch", Path: path, Err: err}
+	}
+	return nil
+}
+
+func touchAt(dirfd int, p string) error {
+	var st unix.Stat_t
+	if err := unix.Fstatat(dirfd, p, &st, unix.AT_SYMLINK_NOFOLLOW); err != nil {
+		return err
+	}
+	// Both times: setting only one raises IN_ACCESS or IN_MODIFY instead.
+	ts := []unix.Timespec{st.Atim, st.Mtim}
+	return unix.UtimesNanoAt(dirfd, p, ts, unix.AT_SYMLINK_NOFOLLOW)
+}
+
 // ReadDir returns the names in directory rel, unsorted. At the root, the
 // store's own directory is left out.
 func (d *Dir) ReadDir(rel string) ([]string, error) {
