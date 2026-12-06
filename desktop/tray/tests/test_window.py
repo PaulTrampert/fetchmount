@@ -277,6 +277,34 @@ class WindowTest(unittest.TestCase):
         next(a for a in row.more_menu.actions() if a.text() == "Reset Folder Icon").trigger()
         until("reset called", lambda: "folder-icon reset nas" in self.args())
 
+    def test_diagnostics(self):
+        # The window's menu opens the CLI's report, read-only, to copy.
+        report = "fetchmount diagnostics, 2026-12-06 10:30:00 -05:00\n\n== System ==\nLinux kernel  6.17.1"
+        self.load(rows=[SFTP_ROW], diagnostics=report)
+        action = next(a for a in self.win.app_menu.actions() if a.text() == "Diagnostics…")
+        action.trigger()
+        d = self.win.dialog
+        self.assertEqual(d.objectName(), "diagnostics")
+        text = d.findChild(QPlainTextEdit, "report")
+        self.assertTrue(text.isReadOnly())
+        copy = d.findChild(QPushButton, "copy")
+        self.assertFalse(copy.isEnabled())  # nothing to copy yet
+        until("report shown", lambda: d.loaded)
+        self.assertIn("diagnostics", self.args())
+        self.assertEqual(text.toPlainText(), report)
+        self.assertTrue(copy.isEnabled())
+        copy.click()
+        self.assertEqual(app.clipboard().text(), report + "\n")
+
+    def test_diagnostics_failed(self):
+        self.load(rows=[], fail={"diagnostics": "unknown command \"diagnostics\""})
+        self.win.show_diagnostics()
+        d = self.win.dialog
+        until("failed", lambda: d.loaded)
+        text = d.findChild(QPlainTextEdit, "report").toPlainText()
+        self.assertIn('unknown command "diagnostics"', text)
+        self.assertFalse(d.findChild(QPushButton, "copy").isEnabled())
+
     def test_edit_and_remove(self):
         show = {"name": "nas", "type": "sftp", "settings": {"host": "nas.lan", "user": "me", "key_file": "~/.ssh/k",
                                                              "description": providers.APP_DESCRIPTION},
@@ -315,7 +343,7 @@ class WindowTest(unittest.TestCase):
 
     def open_about(self, **st):
         self.load(rows=[], **st)
-        self.win.app_menu.findChild(QAction, "about").trigger()
+        self.win.main_menu.findChild(QAction, "about").trigger()
         d = self.win.dialog
         self.assertEqual(d.objectName(), "about")
         return d

@@ -244,5 +244,8 @@ eventually 5 "and records it as ours" bash -c "gio info -a metadata::fetchmount-
 eventually 5 "the daemon makes GNOME Files read the folder again" bash -c "tail -n +$((before + 1)) $log | grep -q 'folder shown again work'"
 
 echo
+# The report for bug reports, and its window (#94).
+$S/diagnostics.sh || failed=1
+
 if ((failed)); then echo "SCENARIO FAILED"; exit 1; fi
 echo "SCENARIO PASSED"
