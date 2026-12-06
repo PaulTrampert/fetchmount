@@ -274,6 +274,12 @@ func Mount(dir string, o Options) (*FS, error) {
 	f := &FS{opts: o, uid: uint32(os.Getuid()), gid: uint32(os.Getgid()), inodes: map[int64]*fs.Inode{}, refusedSeen: map[string]bool{},
 		dir: dir, announcing: map[entry]announcement{}}
 	root := &node{fsys: f, id: store.RootID}
+	// All set before mounting: the kernel can send requests as soon as
+	// fs.Mount has mounted, before it returns (the race detector caught
+	// lookups reading inodes while it was being filled in, #86).
+	f.inodes[store.RootID] = root.EmbeddedInode()
+	f.inval = make(chan nodemgr.Change, 1024)
+	f.done = make(chan struct{})
 	timeout := time.Second
 	srv, err := fs.Mount(dir, root, &fs.Options{
 		MountOptions: fuse.MountOptions{
@@ -294,9 +300,6 @@ func Mount(dir string, o Options) (*FS, error) {
 		return nil, err
 	}
 	f.server = srv
-	f.inodes[store.RootID] = root.EmbeddedInode()
-	f.inval = make(chan nodemgr.Change, 1024)
-	f.done = make(chan struct{})
 	go f.invalidator()
 	return f, nil
 }
