@@ -43,6 +43,12 @@ type Env struct {
 	// authenticated HTTP client (see Token) for calls rclone doesn't make,
 	// and Fs for everything rclone does.
 	Fs fs.Fs
+	// Spec is the remote as the profile names it ("dropbox:/Team/Docs"),
+	// before the service's options are added. rclone's Fs keeps only a
+	// cleaned-up root, and some backends give the root's form a meaning
+	// (Dropbox: a leading "/" is the team space's root, not the member's
+	// folder). Empty if unknown.
+	Spec string
 	// Setting returns a profile setting the service registered in Keys
 	// (PLAN.md §6), and whether it is set.
 	Setting func(key string) (string, bool)
