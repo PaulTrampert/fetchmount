@@ -232,12 +232,19 @@ func Run(ctx context.Context, o Options) error {
 		desk.connectivity(s)
 	})
 	go mon.Run(wctx)
+	// The folder in KDE's Places, with its icon. Before the database is
+	// closed, the runs started are waited for; stopWalk kills a helper
+	// still running.
+	pl := &places{p: p, db: db, log: log}
+	defer pl.wait()
+	pl.start(wctx)
 	// KDE's icon theme may change while the daemon runs.
 	if err := foldericon.WatchKDE(wctx, time.Second, func() {
 		if writeFolderIcon(back, p, log) {
 			f.FolderIconChanged()
 			desk.folderIconChanged()
 		}
+		pl.start(wctx)
 	}); err != nil {
 		log.Warn("not watching KDE's icon theme", "err", err)
 	}
