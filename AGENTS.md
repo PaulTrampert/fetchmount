@@ -51,6 +51,7 @@ Known hangs:
 ## Conventions
 
 - **Work on a branch and open a PR per issue or fix.** Don't push to `main` unless asked.
+- **PR titles start with the version bump**, which the PR title check enforces and the release workflow reads. During the alpha that is always `(PATCH)`, as in `(PATCH) Fix the tray's offline icon`. README.md, Versioning, says when `(MINOR)` and `(MAJOR)` start.
 - **Label every issue** with the label that fits its kind (`bug`, `enhancement`, `documentation`, …). If none of the existing labels (`gh label list`) fits, ask before creating one.
 - **Record dependencies between issues as GitHub blockers**, not only in the text: when an issue can't start until another is done, mark it "blocked by" that issue. `/implement-unblocked` (`.claude/commands/`) picks up only issues with no open blocker. From the CLI: `gh api graphql -f query='mutation($i:ID!,$b:ID!){addBlockedBy(input:{issueId:$i,blockingIssueId:$b}){issue{number}}}' -f i=<blocked issue's node ID> -f b=<blocker's node ID>`; `gh issue view <n> --json id` gives a node ID.
 - **Record decisions on the issue or PR:** what was decided, what differs from the issue, known limits. Follow-up work gets its own issue. Update PLAN.md only when the architecture or requirements it describes change.
