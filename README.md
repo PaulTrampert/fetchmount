@@ -102,37 +102,37 @@ Fedora 43, x86_64. The packages aren't signed yet.
 | Qt 6: Core, DBus, Widgets | 6 | `install-dolphin` |
 | KF6: KIO, Bookmarks, CoreAddons, I18n | 6 | `install-dolphin` |
 
-`build` is `make build`. `make install` installs the CLI, the tray and the Nautilus, Nemo and Caja extensions (each extension only does something if its file manager is installed), and `make install-dolphin` installs the Dolphin plugins. `make install` is the sum of `install-cli`, `install-tray`, `install-nautilus`, `install-nemo` and `install-caja`, the parts the packages are split into, if you want only some of them. "Any" means no minimum is known. Everything has been tested on Fedora 43.
+"Any" means no minimum is known. Tested on Fedora 43.
 
-On Fedora, for example:
+1. Install the dependencies, for example on Fedora:
+   ```sh
+   # Everything
+   sudo dnf install golang make fuse3 python3-pyside6 python3-dbus
+   # Plasma: the Dolphin plugins
+   sudo dnf install cmake gcc-c++ extra-cmake-modules kf6-kio-devel kf6-kcoreaddons-devel kf6-ki18n-devel qt6-qtbase-devel
+   # GNOME
+   sudo dnf install nautilus-python python3-gobject gnome-shell-extension-appindicator
+   ```
+2. Build and install:
+   ```sh
+   make build
+   sudo make install PREFIX=/usr           # daemon, CLI, tray app, GTK file manager extensions, icons
+   sudo make install-dolphin PREFIX=/usr   # Plasma only
+   ```
+   `install` is `install-cli`, `install-tray`, `install-nautilus`, `install-nemo` and `install-caja`, the parts the packages are split into: run only the ones you want. The default `PREFIX`, `/usr/local`, hasn't been tested.
+3. Log out and back in, so that the tray starts and the file managers load their extensions.
 
-```sh
-# Everything
-sudo dnf install golang make fuse3 python3-pyside6 python3-dbus
-# Plasma: the Dolphin plugins
-sudo dnf install cmake gcc-c++ extra-cmake-modules kf6-kio-devel kf6-kcoreaddons-devel kf6-ki18n-devel qt6-qtbase-devel
-# GNOME
-sudo dnf install nautilus-python python3-gobject gnome-shell-extension-appindicator
-```
+To uninstall:
 
-Then build and install:
+1. Remove each profile with `fetchmount profile remove <profile>` (`fetchmount profile list` names them). Downloaded files stay in the local folder.
+2. Run the uninstall targets with the `PREFIX` you installed with:
+   ```sh
+   sudo make uninstall PREFIX=/usr
+   sudo make uninstall-dolphin             # Plasma only
+   ```
+   `uninstall-dolphin` needs `desktop/dolphin/build/install_manifest.txt`. If `make clean` deleted it, run `make install-dolphin` again first.
 
-```sh
-make build
-sudo make install PREFIX=/usr           # daemon, CLI, tray app, GTK file manager extensions, icons
-sudo make install-dolphin PREFIX=/usr   # Plasma only
-```
-
-`PREFIX=/usr` is what the test VMs use. The default, `/usr/local`, hasn't been tested. Log out and back in afterwards so that the tray starts and the file managers load their extensions.
-
-To uninstall, first remove each profile with `fetchmount profile remove <profile>` (`fetchmount profile list` names them), which stops its daemon, disables its unit and deletes its database, and keeps the downloaded files in the local folder. Then run the uninstall targets with the `PREFIX` you installed with:
-
-```sh
-sudo make uninstall PREFIX=/usr
-sudo make uninstall-dolphin             # Plasma only
-```
-
-`uninstall` is the sum of `uninstall-cli`, `uninstall-tray`, `uninstall-nautilus`, `uninstall-nemo` and `uninstall-caja`. `uninstall-dolphin` removes the files listed in `desktop/dolphin/build/install_manifest.txt`, which `make install-dolphin` writes and `make clean` deletes; if it's gone, run `make install-dolphin` again first. The uninstall targets leave `~/.config/fetchmount`, `~/.local/state/fetchmount` and the local folders in place.
+Settings (`~/.config/fetchmount`), state (`~/.local/state/fetchmount`) and the local folders are left in place.
 
 ## Usage
 
