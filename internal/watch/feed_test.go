@@ -291,3 +291,52 @@ func TestFeedWithUnlistableFolder(t *testing.T) {
 		t.Errorf("%d full listings, want 1", e.polls.Load())
 	}
 }
+
+// A feed that can wait for changes (Dropbox's longpoll) is read as soon
+// as a wait ends, not only at the check interval.
+func TestFeedWaits(t *testing.T) {
+	e := setup(t, Options{NotifyInterval: time.Hour, Settle: 10 * time.Millisecond}, func(f *remotetest.Fake) {
+		f.Feed, f.Waits = true, true
+	})
+	ctx := context.Background()
+	e.run(t)
+	e.firstListing(t)
+	a := e.download(t, "a.txt")
+	eventually(t, "waiting", func() bool { return e.r.Waited.Load() > 0 })
+	if err := e.r.Move(ctx, "a.txt", "renamed.txt", false); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "move read after the wait", func() bool { return e.has("renamed.txt") })
+	e.settled()
+	if e.idOf("renamed.txt") != a {
+		t.Error("the moved file is a new node")
+	}
+	e.r.AddFile("later.txt", "x")
+	eventually(t, "waiting again", func() bool { return e.has("later.txt") })
+	if e.polls.Load() != 1 {
+		t.Errorf("%d full listings, want 1", e.polls.Load())
+	}
+}
+
+// A wait that fails isn't tried again in a loop: only after the feed is
+// read again, at the check interval.
+func TestFeedWaitFailsQuietly(t *testing.T) {
+	e := setup(t, Options{NotifyInterval: 100 * time.Millisecond, Settle: time.Millisecond}, func(f *remotetest.Fake) {
+		f.Feed, f.Waits = true, true
+		f.Fault = func(ctx context.Context, op, p string) error {
+			if op == remotetest.OpFeed && p == "wait" {
+				return errors.New("longpoll refused")
+			}
+			return nil
+		}
+	})
+	e.run(t)
+	e.firstListing(t)
+	time.Sleep(500 * time.Millisecond)
+	if n := e.r.Waited.Load(); n < 1 || n > 10 {
+		t.Errorf("%d waits in 0.5 s with a check interval of 0.1 s", n)
+	}
+	// The check interval still reads the feed.
+	e.r.AddFile("new.txt", "x")
+	eventually(t, "change read at the check interval", func() bool { return e.has("new.txt") })
+}

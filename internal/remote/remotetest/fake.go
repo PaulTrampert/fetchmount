@@ -61,6 +61,10 @@ type Fake struct {
 	// Feed makes the fake have a change feed by item ID (remote.Feeder),
 	// and its listings carry item IDs. Set it before adding anything.
 	Feed bool
+	// Waits makes the change feed wait for changes (service.Waiter), as
+	// Dropbox's longpoll does. Waited counts the waits.
+	Waits  bool
+	Waited atomic.Int32
 	// Conditional makes the fake upload on condition (ConditionalRemote).
 	Conditional bool
 	// Full makes uploads fail with ErrFull, which QuotaFull recognises.
@@ -200,7 +204,46 @@ func (f *Fake) ChangeFeed(ctx context.Context) (service.ChangeFeed, error) {
 	if !f.Feed {
 		return nil, nil
 	}
+	if f.Waits {
+		return waitingFeed{fakeFeed{f}}, nil
+	}
 	return fakeFeed{f}, nil
+}
+
+// waitingFeed is the fake's change feed when it can wait for changes.
+type waitingFeed struct{ fakeFeed }
+
+// Wait implements service.Waiter. It returns as soon as the log has
+// changes after cursor, or the cursor has expired.
+func (wf waitingFeed) Wait(ctx context.Context, cursor string, timeout time.Duration) error {
+	f := wf.f
+	f.Waited.Add(1)
+	if err := f.fault(ctx, OpFeed, "wait"); err != nil {
+		return err
+	}
+	var epoch, n int
+	if _, err := fmt.Sscanf(cursor, "%d.%d", &epoch, &n); err != nil {
+		return fmt.Errorf("fake: bad cursor %q", cursor)
+	}
+	t := time.NewTimer(timeout)
+	defer t.Stop()
+	tick := time.NewTicker(5 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		f.mu.Lock()
+		changed := epoch != f.epoch || len(f.log)+1 > n
+		f.mu.Unlock()
+		if changed {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-t.C:
+			return nil
+		case <-tick.C:
+		}
+	}
 }
 
 // fakeFeed is the fake's change feed. A cursor is "epoch.n": n-1 log
