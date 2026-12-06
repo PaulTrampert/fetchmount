@@ -63,6 +63,8 @@ echo "== setup"
 escape   # the overview GNOME opens at login
 insession gnome-extensions enable appindicatorsupport@rgcjonas.gmail.com
 $S/reset.sh || { echo "reset failed"; exit 1; }
+# Which build each component is, now that the daemon has just started.
+$S/components.sh || failed=1
 start=$(date '+%Y-%m-%d %H:%M:%S')
 $S/apps.sh $C/Photos > /dev/null
 eventually 15 "tray item registered (AppIndicator extension)" $T info
