@@ -234,10 +234,32 @@ func (e *env) remoteHas(p, c string) func() bool {
 	return func() bool { got, ok := e.r.Content(p); return ok && got == c }
 }
 
+// A signal to the test process (the Go runtime preempts goroutines with
+// SIGURG) interrupts a FUSE request in progress: the kernel tells the
+// server, which cancels the request, and the call fails with EINTR, as it
+// should. The os package's functions retry it; calls made directly must
+// too (#86).
+func noEINTR[T any](f func() (T, error)) (T, error) {
+	for {
+		v, err := f()
+		if !errors.Is(err, syscall.EINTR) {
+			return v, err
+		}
+	}
+}
+
+func getxattr(path, attr string, buf []byte) (int, error) {
+	return noEINTR(func() (int, error) { return syscall.Getxattr(path, attr, buf) })
+}
+
+func listxattr(path string, buf []byte) (int, error) {
+	return noEINTR(func() (int, error) { return syscall.Listxattr(path, buf) })
+}
+
 func xattr(t *testing.T, path string) string {
 	t.Helper()
 	buf := make([]byte, 64)
-	n, err := syscall.Getxattr(path, StatusXattr, buf)
+	n, err := getxattr(path, StatusXattr, buf)
 	if err != nil {
 		t.Fatalf("getxattr %s: %v", path, err)
 	}
@@ -289,7 +311,7 @@ func TestTreeAndStat(t *testing.T) {
 		t.Errorf("stat missing: %v", err)
 	}
 	var sfs syscall.Statfs_t
-	if err := syscall.Statfs(e.mnt, &sfs); err != nil || sfs.Blocks == 0 {
+	if _, err := noEINTR(func() (int, error) { return 0, syscall.Statfs(e.mnt, &sfs) }); err != nil || sfs.Blocks == 0 {
 		t.Errorf("statfs = %+v, %v", sfs, err)
 	}
 }
@@ -685,17 +707,17 @@ func TestConnectivityXattr(t *testing.T) {
 	e := mount(t, true)
 	e.waitConn(t, conn.Online)
 	buf := make([]byte, 32)
-	n, err := syscall.Getxattr(e.mnt, ConnectivityXattr, buf)
+	n, err := getxattr(e.mnt, ConnectivityXattr, buf)
 	if err != nil || string(buf[:n]) != "online" {
 		t.Errorf("connectivity = %q, %v", buf[:n], err)
 	}
 	e.setDown(true)
 	e.waitConn(t, conn.Offline)
-	n, _ = syscall.Getxattr(e.mnt, ConnectivityXattr, buf)
+	n, _ = getxattr(e.mnt, ConnectivityXattr, buf)
 	if string(buf[:n]) != "offline" {
 		t.Errorf("connectivity = %q", buf[:n])
 	}
-	if _, err := syscall.Getxattr(e.p("hello.txt"), ConnectivityXattr, buf); !errors.Is(err, syscall.ENODATA) {
+	if _, err := getxattr(e.p("hello.txt"), ConnectivityXattr, buf); !errors.Is(err, syscall.ENODATA) {
 		t.Errorf("connectivity xattr on a file: %v", err)
 	}
 }
@@ -709,7 +731,7 @@ func TestProfileXattr(t *testing.T) {
 	})
 	get := func(p string) (string, error) {
 		buf := make([]byte, 32)
-		n, err := syscall.Getxattr(p, ProfileXattr, buf)
+		n, err := getxattr(p, ProfileXattr, buf)
 		if err != nil {
 			return "", err
 		}
@@ -729,11 +751,11 @@ func TestProfileXattr(t *testing.T) {
 		t.Errorf("profile xattr on a folder: %v", err)
 	}
 	buf := make([]byte, 256)
-	n, err := syscall.Listxattr(e.mnt, buf)
+	n, err := listxattr(e.mnt, buf)
 	if err != nil || !strings.Contains(string(buf[:n]), ProfileXattr+"\x00") {
 		t.Errorf("listxattr on the root = %q, %v", buf[:n], err)
 	}
-	n, _ = syscall.Listxattr(e.p("hello.txt"), buf)
+	n, _ = listxattr(e.p("hello.txt"), buf)
 	if strings.Contains(string(buf[:n]), ProfileXattr) {
 		t.Errorf("listxattr on a file = %q", buf[:n])
 	}
@@ -743,14 +765,14 @@ func TestProfileXattr(t *testing.T) {
 func TestFolderIconsXattr(t *testing.T) {
 	e := mountWith(t, true, func(o *Options) { o.FolderIcons = "folder-onedrive folder-cloud folder-remote" })
 	buf := make([]byte, 128)
-	n, err := syscall.Getxattr(e.mnt, FolderIconsXattr, buf)
+	n, err := getxattr(e.mnt, FolderIconsXattr, buf)
 	if err != nil || string(buf[:n]) != "folder-onedrive folder-cloud folder-remote" {
 		t.Errorf("folder icons = %q, %v", buf[:n], err)
 	}
-	if _, err := syscall.Getxattr(e.p("docs"), FolderIconsXattr, buf); !errors.Is(err, syscall.ENODATA) {
+	if _, err := getxattr(e.p("docs"), FolderIconsXattr, buf); !errors.Is(err, syscall.ENODATA) {
 		t.Errorf("folder icons on a folder: %v", err)
 	}
-	n, err = syscall.Listxattr(e.mnt, buf)
+	n, err = listxattr(e.mnt, buf)
 	if err != nil || !strings.Contains(string(buf[:n]), FolderIconsXattr+"\x00") {
 		t.Errorf("listxattr on the root = %q, %v", buf[:n], err)
 	}
@@ -1000,13 +1022,13 @@ func TestRemoteChangesInotify(t *testing.T) {
 func TestProbeDoesNotHydrate(t *testing.T) {
 	e := mount(t, true)
 	read := func(flags int) (string, error) {
-		fd, err := unix.Open(e.p("hello.txt"), flags|unix.O_CLOEXEC, 0)
+		fd, err := noEINTR(func() (int, error) { return unix.Open(e.p("hello.txt"), flags|unix.O_CLOEXEC, 0) })
 		if err != nil {
 			return "", err
 		}
 		defer unix.Close(fd)
 		buf := make([]byte, 4096)
-		n, err := unix.Read(fd, buf)
+		n, err := noEINTR(func() (int, error) { return unix.Read(fd, buf) })
 		if err != nil {
 			return "", err
 		}
@@ -1032,7 +1054,7 @@ func TestProbeDoesNotHydrate(t *testing.T) {
 func pinnedXattr(t *testing.T, path string) string {
 	t.Helper()
 	buf := make([]byte, 8)
-	n, err := syscall.Getxattr(path, PinnedXattr, buf)
+	n, err := getxattr(path, PinnedXattr, buf)
 	if err != nil {
 		t.Fatalf("getxattr %s: %v", path, err)
 	}
