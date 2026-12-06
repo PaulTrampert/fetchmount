@@ -6,7 +6,7 @@
 [![CI](https://github.com/PaulTrampert/fetchmount/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/PaulTrampert/fetchmount/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/PaulTrampert/fetchmount)](https://github.com/PaulTrampert/fetchmount/releases/latest)
 
-fetchmount makes a folder on a remote store look like a local folder on Linux. Every file and folder shows up straight away, and a file's content is downloaded the first time a program reads it. From then on it stays on the device and syncs both ways. It works with OneDrive, Google Drive, Nextcloud, SFTP, SMB, WebDAV and the other services rclone supports, uses rclone's code as a library (the `rclone` program isn't needed), and comes with a tray app and status emblems for Dolphin, Files (Nautilus), Nemo and Caja.
+fetchmount is a virtual filesystem for remote storage on Linux, in the spirit of OneDrive's Files On-Demand and Dropbox's online-only files. Every file and folder on the remote shows up locally, but a file's content is downloaded only when something opens it, or when you choose to keep it on the device. Changes sync both ways. It uses rclone's code (the `rclone` program isn't needed), so it works with OneDrive, Google Drive, Nextcloud, SFTP, SMB, WebDAV and any other remote rclone supports. File manager integration is provided for Dolphin, GNOME Files, Nemo, and Caja.
 
 ![In Dolphin: every file starts cloud-only; opening Welcome.txt downloads it, Download Now downloads the backup, Free Up Space makes Welcome.txt cloud-only again, and a file added on the remote shows up as cloud-only](docs/media/dolphin-on-demand.gif)
 
