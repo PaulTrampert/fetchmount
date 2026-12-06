@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sort"
 	"time"
 
 	"github.com/godbus/dbus/v5"
@@ -35,13 +36,20 @@ func NewClient(conn *dbus.Conn, profile string) *Client {
 
 func (c *Client) call(ctx context.Context, method string, args ...any) *dbus.Call {
 	call := c.obj.CallWithContext(ctx, Iface+"."+method, 0, args...)
-	var de dbus.Error
-	if errors.As(call.Err, &de) && de.Name == "org.freedesktop.DBus.Error.ServiceUnknown" {
-		call.Err = &NotRunningError{Profile: c.profile}
-	} else if errors.As(call.Err, &de) && len(de.Body) > 0 {
-		call.Err = fmt.Errorf("%v", de.Body[0])
-	}
+	call.Err = c.convert(call.Err)
 	return call
+}
+
+// convert turns a D-Bus error into NotRunningError, or the error's
+// message.
+func (c *Client) convert(err error) error {
+	var de dbus.Error
+	if errors.As(err, &de) && de.Name == "org.freedesktop.DBus.Error.ServiceUnknown" {
+		return &NotRunningError{Profile: c.profile}
+	} else if errors.As(err, &de) && len(de.Body) > 0 {
+		return fmt.Errorf("%v", de.Body[0])
+	}
+	return err
 }
 
 // Status returns the status of each path the daemon knows.
@@ -97,6 +105,38 @@ func (c *Client) Info(ctx context.Context) (map[string]any, error) {
 	for k, v := range raw {
 		out[k] = v.Value()
 	}
+	return out, nil
+}
+
+// Version returns the version and commit the running daemon was built
+// as. A daemon from before GetVersion existed answers with neither, and
+// no error: all that is known is that it is older.
+func (c *Client) Version(ctx context.Context) (ver, commit string, err error) {
+	call := c.obj.CallWithContext(ctx, Iface+".GetVersion", 0)
+	var de dbus.Error
+	if errors.As(call.Err, &de) && de.Name == "org.freedesktop.DBus.Error.UnknownMethod" {
+		return "", "", nil
+	}
+	if err := c.convert(call.Err); err != nil {
+		return "", "", err
+	}
+	err = call.Store(&ver, &commit)
+	return ver, commit, err
+}
+
+// Running returns the profiles whose daemons are on the bus, sorted.
+func Running(ctx context.Context, conn *dbus.Conn) ([]string, error) {
+	var names []string
+	if err := conn.BusObject().CallWithContext(ctx, "org.freedesktop.DBus.ListNames", 0).Store(&names); err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, n := range names {
+		if p, ok := ProfileOf(n); ok {
+			out = append(out, p)
+		}
+	}
+	sort.Strings(out)
 	return out, nil
 }
 

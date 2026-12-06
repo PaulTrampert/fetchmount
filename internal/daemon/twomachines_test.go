@@ -119,6 +119,8 @@ type machine struct {
 	link  *link
 	api   *dbusapi.Client
 	desk  *desktop
+	// backoff is the outbox's wait between tries of a failing op.
+	backoff atomic.Int64
 }
 
 func newMachine(t *testing.T, name string, r remote.Remote, busAddr string) *machine {
@@ -151,11 +153,11 @@ func newMachine(t *testing.T, name string, r remote.Remote, busAddr string) *mac
 	m.h.Conn, m.h.Activity, m.h.Pause = m.mon, act, gate
 	ob := outbox.New(db, m.link, m.nodes, m.mon, time.Second, log)
 	ob.Activity, ob.Pause = act, gate
-	// A failing op is retried until it goes through, never given up
-	// (#76), so a test that injects a failure, waits to see it as the
-	// file's error and then clears it gets its retry however long the
-	// wait took (#70). A short wait between tries keeps the tests fast.
-	ob.Backoff = func(int) time.Duration { return 10 * time.Millisecond }
+	// A short wait between tries keeps the tests fast. A test that needs
+	// to see a failure as the file's error makes it long: a retry in
+	// progress shows the file as syncing, which hides the error (#70, #86).
+	m.backoff.Store(int64(10 * time.Millisecond))
+	ob.Backoff = func(int) time.Duration { return time.Duration(m.backoff.Load()) }
 	m.nodes.OnEnqueue = ob.Wake
 	w := walker.New(db, m.link, 2, log)
 	w.OnListed = m.nodes.Materialize
@@ -168,6 +170,7 @@ func newMachine(t *testing.T, name string, r remote.Remote, busAddr string) *mac
 	m.nodes.OnChange = desk.changed
 	m.nodes.OnConflict = desk.conflict
 	m.nodes.OnResolved = desk.resolved
+	desk.full, desk.retryNow = ob.Full, ob.RetryNow
 	m.desk = desk
 	m.mon.Subscribe(desk.connectivity)
 	m.api = dbusapi.NewClient(dbustest.Conn(t, busAddr), name)
@@ -321,7 +324,13 @@ func TestTwoMachines(t *testing.T) {
 	a.settled(t)
 
 	// No data lost: both versions are on the remote and on both machines.
-	cp := node.ConflictName("doc.txt", "laptop", time.Now(), 1)
+	// The copy is named after the minute the conflict was found, which
+	// needn't be this one (#86).
+	found, err := a.db.Conflicts(ctx, false)
+	if err != nil || len(found) != 1 {
+		t.Fatalf("conflicts %+v, %v", found, err)
+	}
+	cp := node.ConflictName("doc.txt", "laptop", found[0].Created, 1)
 	if !remoteIs(r, "doc.txt", "desktop's edit")() || !remoteIs(r, cp, "laptop's edit")() {
 		t.Fatalf("remote: %v", r.Paths())
 	}
@@ -480,7 +489,9 @@ func TestPauseAndActivity(t *testing.T) {
 		}
 	}
 
-	// A failure that isn't about connectivity shows as an error.
+	// A failure that isn't about connectivity shows as an error. It stays
+	// one until Sync Now, so the test sees it whenever it looks.
+	a.backoff.Store(int64(time.Hour))
 	r.SetFault(func(ctx context.Context, op, p string) error {
 		if op == remotetest.OpPut {
 			return errors.New("quota exceeded")
@@ -496,6 +507,7 @@ func TestPauseAndActivity(t *testing.T) {
 		t.Errorf("errors in info: %v", info["errors"])
 	}
 	r.SetFault(nil)
+	a.refresh(t)
 	waitFor(t, "retry succeeds", remoteIs(r, "doc.txt", "too big"))
 	waitFor(t, "error cleared", func() bool {
 		st, _ := a.api.Status(ctx, []string{"doc.txt"})

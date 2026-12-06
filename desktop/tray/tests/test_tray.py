@@ -156,7 +156,9 @@ class TrayTest(unittest.TestCase):
         self.fake.do("conflict both-changed d/a.txt d/a (conflict).txt")
         self.fake.do("conflict local-deleted b.txt")
         until("conflicts in menu", lambda: "Resolve Conflicts (2)…" in self.labels())
-        self.assertEqual(state.tray_icon(self.daemons.sorted()), state.ICON_ATTENTION)
+        # The icon follows the profile's info, which comes in its own reply
+        # (GetProfileInfo), maybe after the conflict list the menu shows.
+        until("attention icon", lambda: state.tray_icon(self.daemons.sorted()) == state.ICON_ATTENTION)
         self.action("Resolve Conflicts (2)…").trigger()
         until("window rows", lambda: self.window.summary.text() == "2 unresolved conflicts")
         self.assertTrue(self.window.isVisible())

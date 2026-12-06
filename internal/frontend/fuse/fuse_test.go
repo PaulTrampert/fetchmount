@@ -7,6 +7,7 @@
 package fuse
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -47,10 +48,14 @@ type env struct {
 	mon   *conn.Monitor
 	nodes *nodemgr.Manager
 	watch *watch.Watcher
+	ob    *outbox.Worker
 	mu    sync.Mutex
 	down  bool // all remote calls fail
 	hang  bool // all remote calls block until cancelled
+	hung  int  // remote calls made while hang was set
 	fsys  *FS
+	polls atomic.Int32   // the watcher's full listings
+	run   sync.WaitGroup // the goroutines started for the mount
 	// blockInval, if set, keeps the changes it matches from reaching the
 	// mount's invalidator, as if they had been dropped.
 	blockInval func(nodemgr.Change) bool
@@ -65,6 +70,15 @@ func mount(t *testing.T, walk bool) *env { t.Helper(); return mountWith(t, walk,
 
 // mountWith is mount, with opt (if set) changing the filesystem's options.
 func mountWith(t *testing.T, walk bool, opt func(*Options)) *env {
+	t.Helper()
+	return mountTimeout(t, walk, opt, 10*time.Second)
+}
+
+// mountTimeout is mountWith, with timeout for the probe, and for a
+// download or upload that makes no progress. Only a test of those
+// timeouts makes it short: on a busy machine a short one can expire on a
+// remote that answers (#86).
+func mountTimeout(t *testing.T, walk bool, opt func(*Options), timeout time.Duration) *env {
 	t.Helper()
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	if testing.Verbose() {
@@ -85,6 +99,9 @@ func mountWith(t *testing.T, walk bool, opt func(*Options)) *env {
 			return errors.New("network is unreachable")
 		}
 		if hang {
+			e.mu.Lock()
+			e.hung++
+			e.mu.Unlock()
 			<-ctx.Done()
 			return ctx.Err()
 		}
@@ -103,6 +120,7 @@ func mountWith(t *testing.T, walk bool, opt func(*Options)) *env {
 		t.Fatal(err)
 	}
 	nodes := nodemgr.New(db, back, log)
+	nodes.Host = "test"
 	ig, _ := nodemgr.NewIgnore(nil)
 	nodes.SetWriteOptions(nodemgr.WriteOptions{Debounce: 50 * time.Millisecond, MaxDirtyAge: time.Minute, Ignore: ig})
 	e.mon = conn.New(conn.Options{
@@ -110,16 +128,38 @@ func mountWith(t *testing.T, walk bool, opt func(*Options)) *env {
 			_, err := e.r.List(ctx, "")
 			return err
 		},
-		ProbeTimeout: 200 * time.Millisecond,
+		ProbeTimeout: timeout,
 		MinBackoff:   20 * time.Millisecond,
 		MaxBackoff:   50 * time.Millisecond,
+		// Probes when kicked only, so a test knows which calls reach the
+		// remote.
+		IdleInterval: time.Hour,
 		Log:          log,
 	})
-	go e.mon.Run(ctx)
-	ob := outbox.New(db, e.r, nodes, e.mon, 300*time.Millisecond, log)
+	e.run.Go(func() { e.mon.Run(ctx) })
+	h := hydrate.New(db, e.r, nodes, timeout, log)
+	h.Conn = e.mon
+	ob := outbox.New(db, e.r, nodes, e.mon, timeout, log)
 	ob.Backoff = func(int) time.Duration { return 20 * time.Millisecond }
+	// Everything is wired, as the daemon does it, before anything starts
+	// running: the race detector can't see that the mount's requests come
+	// after a write that the test made before them (#86).
 	nodes.OnEnqueue = ob.Wake
-	go ob.Run(ctx)
+	nodes.OnChange = func(c nodemgr.Change) {
+		e.mu.Lock()
+		block, f := e.blockInval, e.fsys
+		e.mu.Unlock()
+		if f == nil || block != nil && block(c) {
+			return // not mounted yet: nothing cached
+		}
+		f.Invalidate(c)
+	}
+	nodes.OnStale = h.Refresh
+	e.watch = watch.New(watch.Options{DB: db, R: e.r, Nodes: nodes, Conn: e.mon, Log: log, PollInterval: time.Hour,
+		AfterPoll: func(error) { e.polls.Add(1) }})
+	ob.Relist = e.watch.Relist
+	e.nodes, e.ob = nodes, ob
+	e.run.Go(func() { ob.Run(ctx) })
 	e.w = walker.New(db, e.r, 4, log)
 	e.w.OnListed = nodes.Materialize
 	e.w.Backoff = func(int) time.Duration { return 10 * time.Millisecond }
@@ -131,8 +171,6 @@ func mountWith(t *testing.T, walk bool, opt func(*Options)) *env {
 			t.Fatal("walk timed out")
 		}
 	}
-	h := hydrate.New(db, e.r, nodes, 300*time.Millisecond, log)
-	h.Conn = e.mon
 	o := Options{
 		DB: db, Lister: e.w, Hydrator: h, Nodes: nodes, Conn: e.mon, Log: log,
 		ListWait: 2 * time.Second, FsName: "fetchmount:test",
@@ -144,30 +182,22 @@ func mountWith(t *testing.T, walk bool, opt func(*Options)) *env {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Remote changes, as the daemon wires them.
-	e.nodes = nodes
-	nodes.Host = "test"
+	e.mu.Lock()
 	e.fsys = f
-	nodes.OnChange = func(c nodemgr.Change) {
-		e.mu.Lock()
-		block := e.blockInval
-		e.mu.Unlock()
-		if block != nil && block(c) {
-			return
-		}
-		f.Invalidate(c)
-	}
-	nodes.OnStale = h.Refresh
-	e.watch = watch.New(watch.Options{DB: db, R: e.r, Nodes: nodes, Conn: e.mon, Log: log, PollInterval: time.Hour})
-	ob.Relist = e.watch.Relist
+	e.mu.Unlock()
 	if walk {
-		go e.watch.Run(ctx, e.w.Done())
+		e.run.Go(func() { e.watch.Run(ctx, e.w.Done()) })
 	}
 	t.Cleanup(func() {
 		if err := f.Unmount(); err != nil {
 			t.Errorf("unmount: %v", err)
 		}
+		// Everything that uses the DB has stopped before it is closed: a
+		// connection still in use is closed later, and could leave files
+		// in the test's directory as it is removed (#86).
 		cancel()
+		e.run.Wait()
+		h.Wait()
 		back.Close()
 		db.Close()
 	})
@@ -175,6 +205,24 @@ func mountWith(t *testing.T, walk bool, opt func(*Options)) *env {
 }
 
 func (e *env) p(rel string) string { return filepath.Join(e.mnt, rel) }
+
+// output runs cmd and returns its standard output (and its error output
+// too if combined). It is started as fusermount is, while the invalidator
+// has no file of the mount open (see FS.forkMu, #86).
+func (e *env) output(cmd *exec.Cmd, combined bool) ([]byte, error) {
+	var out bytes.Buffer
+	cmd.Stdout = &out
+	if combined {
+		cmd.Stderr = &out
+	}
+	e.fsys.forkMu.Lock()
+	err := cmd.Start()
+	e.fsys.forkMu.Unlock()
+	if err == nil {
+		err = cmd.Wait()
+	}
+	return out.Bytes(), err
+}
 
 // waitConn kicks the monitor and waits for it to reach state want.
 func (e *env) waitConn(t *testing.T, want conn.State) {
@@ -211,10 +259,32 @@ func (e *env) remoteHas(p, c string) func() bool {
 	return func() bool { got, ok := e.r.Content(p); return ok && got == c }
 }
 
+// A signal to the test process (the Go runtime preempts goroutines with
+// SIGURG) interrupts a FUSE request in progress: the kernel tells the
+// server, which cancels the request, and the call fails with EINTR, as it
+// should. The os package's functions retry it; calls made directly must
+// too (#86).
+func noEINTR[T any](f func() (T, error)) (T, error) {
+	for {
+		v, err := f()
+		if !errors.Is(err, syscall.EINTR) {
+			return v, err
+		}
+	}
+}
+
+func getxattr(path, attr string, buf []byte) (int, error) {
+	return noEINTR(func() (int, error) { return syscall.Getxattr(path, attr, buf) })
+}
+
+func listxattr(path string, buf []byte) (int, error) {
+	return noEINTR(func() (int, error) { return syscall.Listxattr(path, buf) })
+}
+
 func xattr(t *testing.T, path string) string {
 	t.Helper()
 	buf := make([]byte, 64)
-	n, err := syscall.Getxattr(path, StatusXattr, buf)
+	n, err := getxattr(path, StatusXattr, buf)
 	if err != nil {
 		t.Fatalf("getxattr %s: %v", path, err)
 	}
@@ -266,13 +336,14 @@ func TestTreeAndStat(t *testing.T) {
 		t.Errorf("stat missing: %v", err)
 	}
 	var sfs syscall.Statfs_t
-	if err := syscall.Statfs(e.mnt, &sfs); err != nil || sfs.Blocks == 0 {
+	if _, err := noEINTR(func() (int, error) { return 0, syscall.Statfs(e.mnt, &sfs) }); err != nil || sfs.Blocks == 0 {
 		t.Errorf("statfs = %+v, %v", sfs, err)
 	}
 }
 
 func TestReadHydrates(t *testing.T) {
-	e := mount(t, true)
+	var ns notifications
+	e := mountWith(t, true, ns.hook)
 	// open+close alone doesn't download.
 	f, err := os.Open(e.p("hello.txt"))
 	if err != nil {
@@ -290,29 +361,32 @@ func TestReadHydrates(t *testing.T) {
 		t.Error("status not local after read")
 	}
 	// The kernel's cached attributes are invalidated (asynchronously), so
-	// st_blocks updates well before the 1 s attribute timeout.
-	var st syscall.Stat_t
-	for deadline := time.Now().Add(500 * time.Millisecond); ; {
-		syscall.Stat(e.p("hello.txt"), &st)
-		if st.Blocks != 0 || time.Now().After(deadline) {
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
+	// st_blocks updates well before the 1 s attribute timeout. Once the
+	// invalidation is sent, not after some time (#86).
+	hello, _ := e.db.LookupPath(context.Background(), "hello.txt")
+	if errno := ns.sent(t, "content", hello.ID, ""); errno != 0 {
+		t.Errorf("invalidation: %v", errno)
 	}
-	if st.Blocks == 0 {
+	var st syscall.Stat_t
+	if syscall.Stat(e.p("hello.txt"), &st); st.Blocks == 0 {
 		t.Error("hydrated file still reports 0 blocks")
 	}
 	// Large file, read at an offset; and via mmap.
 	f, _ = os.Open(e.p("docs/deep/er/file.bin"))
-	defer f.Close()
 	buf := make([]byte, 10)
 	if _, err := f.ReadAt(buf, 999990); err != nil || string(buf) != "0123456789" {
 		t.Errorf("ReadAt = %q, %v", buf, err)
 	}
+	// Closed before the child starts. The child's exec closes the copy it
+	// inherits, and that close waits for this process to answer a FLUSH.
+	// Meanwhile the thread that forked is still waiting for the exec, and it
+	// holds its P while it waits. With GOMAXPROCS=1 that is the only P, so
+	// nothing can answer the FLUSH (#86).
+	f.Close()
 	// The mmap is read by another process: see TestMmapHelper.
 	cmd := exec.Command(os.Args[0], "-test.run=^TestMmapHelper$")
 	cmd.Env = append(os.Environ(), mmapHelperEnv+"="+e.p("docs/deep/er/file.bin"))
-	if out, err := cmd.Output(); err != nil || !strings.HasPrefix(string(out), "01234567890123456789") {
+	if out, err := e.output(cmd, false); err != nil || !strings.HasPrefix(string(out), "01234567890123456789") {
 		t.Errorf("mmap = %q, %v", out, err)
 	}
 	if n := e.r.Calls(remotetest.OpOpen, "docs/deep/er/file.bin"); n != 1 {
@@ -380,12 +454,14 @@ func TestOffline(t *testing.T) {
 // R8: a hung remote never blocks metadata or hydrated reads, and a stub read
 // gives up after the no-progress timeout.
 func TestHungRemote(t *testing.T) {
-	e := mount(t, true)
-	os.ReadFile(e.p("docs/report.md"))
+	e := mountTimeout(t, true, nil, 300*time.Millisecond)
+	// With timeouts this short, a busy machine can make the download fail.
+	eventually(t, "report.md downloaded", func() bool { _, err := os.ReadFile(e.p("docs/report.md")); return err == nil })
+	// The watcher's first full listing, after the walk, isn't the mount's.
+	eventually(t, "first listing", func() bool { return e.polls.Load() > 0 })
 	e.setHang(true)
 	defer e.setHang(false)
 
-	start := time.Now()
 	for range 100 {
 		if _, err := os.Stat(e.p("docs/deep/er/file.bin")); err != nil {
 			t.Fatal(err)
@@ -397,10 +473,15 @@ func TestHungRemote(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if d := time.Since(start); d > 2*time.Second {
-		t.Errorf("300 local operations took %v while the remote hung", d)
+	// Nothing waited for the remote, as nothing asked it: counted rather
+	// than timed, which a busy machine can make slow (#86).
+	e.mu.Lock()
+	hung := e.hung
+	e.mu.Unlock()
+	if hung != 0 {
+		t.Errorf("300 local operations made %d calls to the hung remote", hung)
 	}
-	start = time.Now()
+	start := time.Now()
 	if _, err := os.ReadFile(e.p("hello.txt")); !errors.Is(err, syscall.EIO) {
 		t.Errorf("stub read err = %v", err)
 	}
@@ -553,6 +634,22 @@ func TestEditorSaves(t *testing.T) {
 	e := mount(t, true)
 	p := e.p("docs/report.md")
 	os.ReadFile(p) // hydrate
+	// A save is folded into one upload only if it is over within the
+	// debounce. Here the debounce outlasts the test, and Sync Now ends it,
+	// so the steps never race it, however slow they are (#86).
+	ig, _ := nodemgr.NewIgnore(nil)
+	e.nodes.SetWriteOptions(nodemgr.WriteOptions{Debounce: time.Hour, MaxDirtyAge: 2 * time.Hour, Ignore: ig})
+	// Sync Now on every look: the kernel sends the release of a file
+	// written through the mount after close returns, and the upload it
+	// queues waits for the debounce again.
+	synced := func(p, content string) func() bool {
+		return func() bool {
+			if err := e.ob.RetryNow(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			return e.remoteHas(p, content)()
+		}
+	}
 	// vim: swap file, probe file, rename to backup, write new, delete backup.
 	os.WriteFile(e.p("docs/.report.md.swp"), []byte("swap"), 0o600)
 	os.WriteFile(e.p("docs/4913"), nil, 0o644)
@@ -566,7 +663,7 @@ func TestEditorSaves(t *testing.T) {
 		t.Error("swap file not local-only")
 	}
 	os.Remove(e.p("docs/.report.md.swp"))
-	eventually(t, "vim save", e.remoteHas("docs/report.md", "# Report v2\n"))
+	eventually(t, "vim save", synced("docs/report.md", "# Report v2\n"))
 
 	// gedit: write a hidden temporary, rename it over the file.
 	tmp := e.p("docs/.goutputstream-Q1W2E3")
@@ -574,7 +671,7 @@ func TestEditorSaves(t *testing.T) {
 	if err := os.Rename(tmp, p); err != nil {
 		t.Fatal(err)
 	}
-	eventually(t, "gedit save", e.remoteHas("docs/report.md", "# Report v3\n"))
+	eventually(t, "gedit save", synced("docs/report.md", "# Report v3\n"))
 
 	if n := e.r.Calls(remotetest.OpDelete, "docs/report.md"); n != 0 {
 		t.Errorf("report.md deleted on the remote %d times", n)
@@ -635,17 +732,17 @@ func TestConnectivityXattr(t *testing.T) {
 	e := mount(t, true)
 	e.waitConn(t, conn.Online)
 	buf := make([]byte, 32)
-	n, err := syscall.Getxattr(e.mnt, ConnectivityXattr, buf)
+	n, err := getxattr(e.mnt, ConnectivityXattr, buf)
 	if err != nil || string(buf[:n]) != "online" {
 		t.Errorf("connectivity = %q, %v", buf[:n], err)
 	}
 	e.setDown(true)
 	e.waitConn(t, conn.Offline)
-	n, _ = syscall.Getxattr(e.mnt, ConnectivityXattr, buf)
+	n, _ = getxattr(e.mnt, ConnectivityXattr, buf)
 	if string(buf[:n]) != "offline" {
 		t.Errorf("connectivity = %q", buf[:n])
 	}
-	if _, err := syscall.Getxattr(e.p("hello.txt"), ConnectivityXattr, buf); !errors.Is(err, syscall.ENODATA) {
+	if _, err := getxattr(e.p("hello.txt"), ConnectivityXattr, buf); !errors.Is(err, syscall.ENODATA) {
 		t.Errorf("connectivity xattr on a file: %v", err)
 	}
 }
@@ -659,7 +756,7 @@ func TestProfileXattr(t *testing.T) {
 	})
 	get := func(p string) (string, error) {
 		buf := make([]byte, 32)
-		n, err := syscall.Getxattr(p, ProfileXattr, buf)
+		n, err := getxattr(p, ProfileXattr, buf)
 		if err != nil {
 			return "", err
 		}
@@ -679,11 +776,11 @@ func TestProfileXattr(t *testing.T) {
 		t.Errorf("profile xattr on a folder: %v", err)
 	}
 	buf := make([]byte, 256)
-	n, err := syscall.Listxattr(e.mnt, buf)
+	n, err := listxattr(e.mnt, buf)
 	if err != nil || !strings.Contains(string(buf[:n]), ProfileXattr+"\x00") {
 		t.Errorf("listxattr on the root = %q, %v", buf[:n], err)
 	}
-	n, _ = syscall.Listxattr(e.p("hello.txt"), buf)
+	n, _ = listxattr(e.p("hello.txt"), buf)
 	if strings.Contains(string(buf[:n]), ProfileXattr) {
 		t.Errorf("listxattr on a file = %q", buf[:n])
 	}
@@ -693,14 +790,14 @@ func TestProfileXattr(t *testing.T) {
 func TestFolderIconsXattr(t *testing.T) {
 	e := mountWith(t, true, func(o *Options) { o.FolderIcons = "folder-onedrive folder-cloud folder-remote" })
 	buf := make([]byte, 128)
-	n, err := syscall.Getxattr(e.mnt, FolderIconsXattr, buf)
+	n, err := getxattr(e.mnt, FolderIconsXattr, buf)
 	if err != nil || string(buf[:n]) != "folder-onedrive folder-cloud folder-remote" {
 		t.Errorf("folder icons = %q, %v", buf[:n], err)
 	}
-	if _, err := syscall.Getxattr(e.p("docs"), FolderIconsXattr, buf); !errors.Is(err, syscall.ENODATA) {
+	if _, err := getxattr(e.p("docs"), FolderIconsXattr, buf); !errors.Is(err, syscall.ENODATA) {
 		t.Errorf("folder icons on a folder: %v", err)
 	}
-	n, err = syscall.Listxattr(e.mnt, buf)
+	n, err = listxattr(e.mnt, buf)
 	if err != nil || !strings.Contains(string(buf[:n]), FolderIconsXattr+"\x00") {
 		t.Errorf("listxattr on the root = %q, %v", buf[:n], err)
 	}
@@ -710,11 +807,17 @@ func TestFolderIconsXattr(t *testing.T) {
 // a refresh, including new content of a file already read (and cached by
 // the kernel).
 func TestRemoteChanges(t *testing.T) {
-	e := mount(t, true)
+	var ns notifications
+	e := mountWith(t, true, ns.hook)
 	ctx := context.Background()
 	if b, err := os.ReadFile(e.p("hello.txt")); err != nil || string(b) != "hello, world\n" {
 		t.Fatalf("read %q, %v", b, err)
 	}
+	hello, _ := e.db.LookupPath(ctx, "hello.txt")
+	// The read's own invalidation (of st_blocks) isn't the one this waits
+	// for below.
+	ns.sent(t, "content", hello.ID, "")
+	ns.reset()
 	e.r.SetFile("hello.txt", "hello again, world\n", time.Unix(1800000000, 0))
 	e.r.AddFile("docs/new.md", "new")
 	e.r.Remove("docs/report.md")
@@ -724,10 +827,11 @@ func TestRemoteChanges(t *testing.T) {
 	// Read as soon as the new version is in place, well within the
 	// kernel's 1 s attribute timeout: only an invalidation of the page
 	// cache (kept with FOPEN_KEEP_CACHE) makes the new content visible.
-	eventually(t, "new version swapped in", func() bool {
-		n, err := e.db.LookupPath(ctx, "hello.txt")
-		return err == nil && n.Base.Size == 19
-	})
+	// The invalidation is sent just after the swap, from another
+	// goroutine: wait for it, not for the swap (#86).
+	if errno := ns.sent(t, "content", hello.ID, ""); errno != 0 {
+		t.Errorf("invalidation: %v", errno)
+	}
 	if b, err := os.ReadFile(e.p("hello.txt")); err != nil || string(b) != "hello again, world\n" {
 		t.Errorf("read right after the swap: %q, %v (stale page cache?)", b, err)
 	}
@@ -818,7 +922,7 @@ func TestNoHydrate(t *testing.T) {
 		t.Fatal(err)
 	}
 	e := mountWith(t, true, func(o *Options) { o.NoHydrate = filter })
-	out, err := exec.Command("cat", e.p("hello.txt")).CombinedOutput()
+	out, err := e.output(exec.Command("cat", e.p("hello.txt")), true)
 	if err == nil || !strings.Contains(string(out), "Input/output error") {
 		t.Errorf("cat of a stub: %q, %v", out, err)
 	}
@@ -831,11 +935,11 @@ func TestNoHydrate(t *testing.T) {
 	if b, err := os.ReadFile(e.p("hello.txt")); err != nil || string(b) != "hello, world\n" {
 		t.Fatalf("read by another program = %q, %v", b, err)
 	}
-	if out, err := exec.Command("cat", e.p("hello.txt")).Output(); err != nil || string(out) != "hello, world\n" {
+	if out, err := e.output(exec.Command("cat", e.p("hello.txt")), false); err != nil || string(out) != "hello, world\n" {
 		t.Errorf("cat of a downloaded file = %q, %v", out, err)
 	}
 	// stat and xattrs never need content.
-	if out, err := exec.Command("stat", e.p("docs/report.md")).CombinedOutput(); err != nil {
+	if out, err := e.output(exec.Command("stat", e.p("docs/report.md")), true); err != nil {
 		t.Errorf("stat: %s, %v", out, err)
 	}
 }
@@ -943,13 +1047,13 @@ func TestRemoteChangesInotify(t *testing.T) {
 func TestProbeDoesNotHydrate(t *testing.T) {
 	e := mount(t, true)
 	read := func(flags int) (string, error) {
-		fd, err := unix.Open(e.p("hello.txt"), flags|unix.O_CLOEXEC, 0)
+		fd, err := noEINTR(func() (int, error) { return unix.Open(e.p("hello.txt"), flags|unix.O_CLOEXEC, 0) })
 		if err != nil {
 			return "", err
 		}
 		defer unix.Close(fd)
 		buf := make([]byte, 4096)
-		n, err := unix.Read(fd, buf)
+		n, err := noEINTR(func() (int, error) { return unix.Read(fd, buf) })
 		if err != nil {
 			return "", err
 		}
@@ -975,7 +1079,7 @@ func TestProbeDoesNotHydrate(t *testing.T) {
 func pinnedXattr(t *testing.T, path string) string {
 	t.Helper()
 	buf := make([]byte, 8)
-	n, err := syscall.Getxattr(path, PinnedXattr, buf)
+	n, err := getxattr(path, PinnedXattr, buf)
 	if err != nil {
 		t.Fatalf("getxattr %s: %v", path, err)
 	}

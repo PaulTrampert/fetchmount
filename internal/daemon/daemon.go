@@ -280,7 +280,9 @@ func Run(ctx context.Context, o Options) error {
 		}
 		if i == 20 {
 			log.Warn("mount busy; detaching lazily", "err", err)
-			exec.Command("fusermount3", "-u", "-z", p.Local).Run()
+			if err := f.Detach(); err != nil {
+				log.Warn("detaching", "err", err)
+			}
 			break
 		}
 		time.Sleep(250 * time.Millisecond)

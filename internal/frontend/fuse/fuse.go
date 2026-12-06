@@ -13,9 +13,11 @@ package fuse
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"sync"
@@ -147,6 +149,13 @@ type FS struct {
 	announcer  atomic.Int32
 	gmu        sync.Mutex
 	announcing map[entry]announcement
+	// forkMu is held while announce has a file of the mount open, and
+	// while fusermount is started. A child closes the files it inherits
+	// when it execs, and closing one of the mount's sends a FLUSH that
+	// this process must answer. The forking thread keeps its P until the
+	// exec is done, so with GOMAXPROCS=1 nothing could answer: unmounting
+	// hung (#86).
+	forkMu sync.Mutex
 }
 
 // entry names a directory entry.
@@ -274,6 +283,12 @@ func Mount(dir string, o Options) (*FS, error) {
 	f := &FS{opts: o, uid: uint32(os.Getuid()), gid: uint32(os.Getgid()), inodes: map[int64]*fs.Inode{}, refusedSeen: map[string]bool{},
 		dir: dir, announcing: map[entry]announcement{}}
 	root := &node{fsys: f, id: store.RootID}
+	// All set before mounting: the kernel can send requests as soon as
+	// fs.Mount has mounted, before it returns (the race detector caught
+	// lookups reading inodes while it was being filled in, #86).
+	f.inodes[store.RootID] = root.EmbeddedInode()
+	f.inval = make(chan nodemgr.Change, 1024)
+	f.done = make(chan struct{})
 	timeout := time.Second
 	srv, err := fs.Mount(dir, root, &fs.Options{
 		MountOptions: fuse.MountOptions{
@@ -294,9 +309,6 @@ func Mount(dir string, o Options) (*FS, error) {
 		return nil, err
 	}
 	f.server = srv
-	f.inodes[store.RootID] = root.EmbeddedInode()
-	f.inval = make(chan nodemgr.Change, 1024)
-	f.done = make(chan struct{})
 	go f.invalidator()
 	return f, nil
 }
@@ -390,6 +402,8 @@ func (f *FS) announce(c nodemgr.Change) {
 		f.gmu.Unlock()
 	}()
 	p := filepath.Join(f.dir, c.Path)
+	f.forkMu.Lock()
+	defer f.forkMu.Unlock()
 	var err error
 	switch {
 	case c.Gone && a.dir:
@@ -428,11 +442,24 @@ func (f *FS) announced(ctx context.Context, parent int64, name string) (announce
 
 // Unmount unmounts the filesystem.
 func (f *FS) Unmount() error {
+	f.forkMu.Lock()
 	err := f.server.Unmount()
+	f.forkMu.Unlock()
 	if err == nil {
 		f.stopInval.Do(func() { close(f.done) })
 	}
 	return err
+}
+
+// Detach unmounts the filesystem lazily (fusermount3 -z): the mount
+// disappears now, and the kernel lets go of it once no file of it is open.
+func (f *FS) Detach() error {
+	f.forkMu.Lock()
+	defer f.forkMu.Unlock()
+	if out, err := exec.Command("fusermount3", "-u", "-z", f.dir).CombinedOutput(); err != nil {
+		return fmt.Errorf("%v: %s", err, out)
+	}
+	return nil
 }
 
 // Wait blocks until the filesystem is unmounted.

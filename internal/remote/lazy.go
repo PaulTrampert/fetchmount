@@ -88,7 +88,7 @@ func (l *Lazy) get(ctx context.Context) (Remote, error) {
 func (l *Lazy) connect(gen int) {
 	connect := l.Connect
 	if connect == nil {
-		connect = func(ctx context.Context, spec string) (Remote, error) { return Open(ctx, spec, l.Env) }
+		connect = l.open
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), ConnectTimeout)
 	defer cancel()
@@ -97,7 +97,9 @@ func (l *Lazy) connect(gen int) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if gen != l.gen {
-		if r != nil {
+		// Only a successful attempt has a connection to close: a failed one
+		// may still hand back a non-nil Remote holding a nil pointer.
+		if err == nil && r != nil {
 			go shutdown(r)
 		}
 		return
@@ -114,6 +116,16 @@ func (l *Lazy) connect(gen int) {
 	}
 	close(l.connecting)
 	l.connecting = nil
+}
+
+// open is the default Connect. It returns an untyped nil on failure: Open's
+// nil *Rclone, converted to Remote, would compare unequal to nil.
+func (l *Lazy) open(ctx context.Context, spec string) (Remote, error) {
+	r, err := Open(ctx, spec, l.Env)
+	if err != nil {
+		return nil, err
+	}
+	return r, nil
 }
 
 // abandonLocked gives up on a connection attempt in flight: its waiters

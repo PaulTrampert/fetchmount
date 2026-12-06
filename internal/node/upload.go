@@ -109,10 +109,19 @@ func (m *Manager) UploadDone(ctx context.Context, op *store.Op, seq int64, v sto
 	}
 	var became bool
 	err := m.db.Update(ctx, func(tx *store.Tx) error {
+		mine, err := tx.OpBelongs(op)
+		if err != nil {
+			return err
+		}
 		if err := tx.FinishOp(op.ID); err != nil {
 			return err
 		}
-		var err error
+		if !mine {
+			// The node took over another file's remote identity while
+			// this ran (keepCopy): v is the version of an object it no
+			// longer has.
+			return nil
+		}
 		became, err = tx.MarkUploaded(op.NodeID, seq, v, sig, clean)
 		if errors.Is(err, store.ErrNotFound) {
 			return nil // deleted meanwhile

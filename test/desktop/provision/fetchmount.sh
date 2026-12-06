@@ -58,9 +58,14 @@ make)
     dnf -y -q install --setopt=install_weak_deps=False extra-cmake-modules kf6-kio-devel kf6-ki18n-devel \
       kf6-kcoreaddons-devel qt6-qtbase-devel gcc-c++ cmake
   fi
-  make -C /fetchmount install PREFIX=/usr
+  # The copy here has no .git: the tray, the extensions and the plugins are
+  # stamped with the host build's version and commit, as bin/ was built
+  # (fetchmount components).
+  stamp=(VERSION="$(/fetchmount/bin/fetchmount --version)"
+    COMMIT="$(/fetchmount/bin/fetchmountd --build-info | sed -n 's/.*"commit":"\([0-9a-f]*\)".*/\1/p')")
+  make -C /fetchmount install PREFIX=/usr "${stamp[@]}"
   if [ "$desktop" = plasma ]; then
-    make -C /fetchmount install-dolphin PREFIX=/usr
+    make -C /fetchmount install-dolphin PREFIX=/usr "${stamp[@]}"
     # The plugins' unit tests need KF6, which only the VM has.
     QT_QPA_PLATFORM=offscreen ctest --test-dir /fetchmount/desktop/dolphin/build --output-on-failure
   fi

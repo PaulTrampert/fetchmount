@@ -24,6 +24,10 @@
 //	FolderMetadataChanged()          the folder's GVfs metadata changed (the
 //	                                 GTK extension set its icon): make file
 //	                                 managers showing it read it again
+//	GetVersion() → (ss)              the version and git short hash the
+//	                                 running daemon was built as (package
+//	                                 version), which can differ from the
+//	                                 fetchmountd on disk until it restarts
 //
 //	signal StatusChanged(as paths)   batched, at most 10 per second
 //	signal ConflictDetected(s path, s kind)
@@ -40,6 +44,7 @@ import (
 	"fmt"
 	"net/url"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -51,6 +56,7 @@ import (
 	"github.com/PaulTrampert/fetchmount/internal/node"
 	"github.com/PaulTrampert/fetchmount/internal/status"
 	"github.com/PaulTrampert/fetchmount/internal/store"
+	"github.com/PaulTrampert/fetchmount/internal/version"
 )
 
 // Names on the bus.
@@ -80,6 +86,32 @@ func BusName(profile string) string {
 		}
 	}
 	return BusPrefix + "." + b.String()
+}
+
+// ProfileOf returns the profile whose daemon has bus name name, undoing
+// BusName's escapes; ok is false if name isn't a daemon's.
+func ProfileOf(name string) (profile string, ok bool) {
+	esc, found := strings.CutPrefix(name, BusPrefix+".")
+	if !found || esc == "" {
+		return "", false
+	}
+	var b strings.Builder
+	for i := 0; i < len(esc); i++ {
+		if esc[i] != '_' {
+			b.WriteByte(esc[i])
+			continue
+		}
+		if i+2 >= len(esc) {
+			return "", false
+		}
+		c, err := strconv.ParseUint(esc[i+1:i+3], 16, 8)
+		if err != nil {
+			return "", false
+		}
+		b.WriteByte(byte(c))
+		i += 2
+	}
+	return b.String(), true
 }
 
 // Backend is what the service needs from the daemon. Paths are relative
@@ -471,6 +503,10 @@ func (a api) GetActivity() ([]ActivityEntry, *dbus.Error) {
 		out = append(out, x)
 	}
 	return out, nil
+}
+
+func (a api) GetVersion() (string, string, *dbus.Error) {
+	return version.Version, version.Commit, nil
 }
 
 func (a api) GetProfileInfo() (map[string]dbus.Variant, *dbus.Error) {

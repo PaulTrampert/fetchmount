@@ -123,8 +123,10 @@ make build GO_LDFLAGS='-s -w -B gobuildid' VERSION='%{fm_build_version}'
 
 %install
 %set_build_flags
+# The same VERSION here: the tray, the extensions and the Dolphin plugins
+# are stamped with it as they are installed (fetchmount components).
 make install-cli install-tray install-nautilus install-nemo install-caja install-dolphin \
-  PREFIX=%{_prefix} SYSCONFDIR=%{_sysconfdir} DESTDIR=%{buildroot}
+  PREFIX=%{_prefix} SYSCONFDIR=%{_sysconfdir} DESTDIR=%{buildroot} VERSION='%{fm_build_version}'
 strip --strip-unneeded %{buildroot}%{_libdir}/qt6/plugins/kf6/*/fetchmount*.so
 
 %files

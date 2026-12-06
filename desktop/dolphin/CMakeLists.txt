@@ -18,6 +18,11 @@ include(ECMAddTests)
 find_package(KF6 REQUIRED COMPONENTS KIO CoreAddons I18n)
 
 add_definitions(-DTRANSLATION_DOMAIN="fetchmount")
+# What the plugins say they are (fetchmount.h, versionStamp): make
+# install-dolphin passes the Makefile's VERSION and COMMIT.
+set(FETCHMOUNT_VERSION "dev" CACHE STRING "the version the plugins are built as")
+set(FETCHMOUNT_COMMIT "" CACHE STRING "the git short hash the plugins are built from")
+add_compile_definitions(FETCHMOUNT_VERSION="${FETCHMOUNT_VERSION}" FETCHMOUNT_COMMIT="${FETCHMOUNT_COMMIT}")
 # kcoreaddons_add_plugin needs it; KDECMakeSettings leaves it unset here.
 set(CMAKE_LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
 

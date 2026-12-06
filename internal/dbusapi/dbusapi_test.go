@@ -145,6 +145,64 @@ func TestBusName(t *testing.T) {
 	}
 }
 
+func TestProfileOf(t *testing.T) {
+	for _, p := range []string{"work", "work-1", "a.b_c", "2nd", "Ünï"} {
+		if got, ok := ProfileOf(BusName(p)); !ok || got != p {
+			t.Errorf("ProfileOf(BusName(%q)) = %q, %v", p, got, ok)
+		}
+	}
+	for _, name := range []string{"org.fetchmount.Daemon", "org.fetchmount.Daemon.", "org.fetchmount.Tray",
+		"org.fetchmount.DaemonX.work", "org.fetchmount.Daemon.a_2", "org.fetchmount.Daemon.a_zz", ":1.42"} {
+		if got, ok := ProfileOf(name); ok {
+			t.Errorf("ProfileOf(%q) = %q, want not a daemon", name, got)
+		}
+	}
+}
+
+// oldAPI is a daemon's API from before GetVersion.
+type oldAPI struct{}
+
+func (oldAPI) Refresh() *dbus.Error { return nil }
+
+// The running daemons are found by their bus names, and each says which
+// build it is; one from before GetVersion says nothing, without an error.
+func TestRunningAndVersion(t *testing.T) {
+	addr := dbustest.Bus(t)
+	for _, p := range []string{"work-1", "home"} {
+		if _, err := Serve(dbustest.Conn(t, addr), p, "/home/u/"+p, &fake{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A daemon that predates GetVersion: the interface without it.
+	old := dbustest.Conn(t, addr)
+	if err := old.Export(oldAPI{}, Path, Iface); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := old.RequestName(BusName("old"), dbus.NameFlagDoNotQueue); err != nil {
+		t.Fatal(err)
+	}
+	other := dbustest.Conn(t, addr)
+	if _, err := other.RequestName("org.fetchmount.Tray", dbus.NameFlagDoNotQueue); err != nil {
+		t.Fatal(err)
+	}
+	cc := dbustest.Conn(t, addr)
+	ctx := context.Background()
+	got, err := Running(ctx, cc)
+	if err != nil || !slices.Equal(got, []string{"home", "old", "work-1"}) {
+		t.Fatalf("Running = %v, %v", got, err)
+	}
+	v, c, err := NewClient(cc, "work-1").Version(ctx)
+	if err != nil || v != "dev" || c != "" {
+		t.Errorf("Version = %q, %q, %v; want the test binary's (dev, no commit)", v, c, err)
+	}
+	if v, c, err := NewClient(cc, "old").Version(ctx); err != nil || v != "" || c != "" {
+		t.Errorf("old daemon's Version = %q, %q, %v; want nothing and no error", v, c, err)
+	}
+	if _, _, err := NewClient(cc, "gone").Version(ctx); !errors.Is(err, ErrNotRunning) {
+		t.Errorf("Version of a daemon that isn't running: %v", err)
+	}
+}
+
 func TestMethods(t *testing.T) {
 	_, c, f, _ := setup(t)
 	ctx := context.Background()
@@ -242,7 +300,29 @@ func TestFolderIconChanged(t *testing.T) {
 	}
 }
 
+// holdBatches makes batched signals wait for the test to call flush,
+// rather than Interval: calls spread over longer than that, on a busy
+// machine, would be two batches (#86).
+func holdBatches(t *testing.T) {
+	old := Interval
+	Interval = time.Hour
+	t.Cleanup(func() { Interval = old })
+}
+
+// next returns the next signal on ch.
+func next(t *testing.T, ch <-chan *dbus.Signal) *dbus.Signal {
+	t.Helper()
+	select {
+	case sig := <-ch:
+		return sig
+	case <-time.After(2 * time.Second):
+		t.Fatal("no signal")
+		return nil
+	}
+}
+
 func TestDirChanged(t *testing.T) {
+	holdBatches(t)
 	s, _, _, cc := setup(t)
 	cc.AddMatchSignal(dbus.WithMatchInterface(KDirNotify))
 	ch := make(chan *dbus.Signal, 10)
@@ -252,6 +332,7 @@ func TestDirChanged(t *testing.T) {
 	}
 	s.DirChanged("My Docs")
 	s.DirChanged("")
+	s.flush()
 	var urls []string
 	timeout := time.After(2 * time.Second)
 	for len(urls) < 3 {
@@ -269,10 +350,11 @@ func TestDirChanged(t *testing.T) {
 	if got := strings.Join(urls, " "); got != "file:///home/u/Cloud file:///home/u/Cloud/My%20Docs file:///home/u/Cloud/Photos" {
 		t.Errorf("FilesAdded for %s", got)
 	}
-	select {
-	case sig := <-ch:
+	// The next batch has only what came after: signals arrive in order.
+	s.DirChanged("next")
+	s.flush()
+	if sig := next(t, ch); sig.Body[0] != "file:///home/u/Cloud/next" {
 		t.Errorf("extra %v (should be one batch)", sig.Body)
-	case <-time.After(3 * Interval):
 	}
 }
 
@@ -287,6 +369,7 @@ func TestOneDaemonPerProfile(t *testing.T) {
 }
 
 func TestSignals(t *testing.T) {
+	holdBatches(t)
 	s, _, _, cc := setup(t)
 	cc.AddMatchSignal(dbus.WithMatchInterface(Iface))
 	ch := make(chan *dbus.Signal, 10)
@@ -301,6 +384,7 @@ func TestSignals(t *testing.T) {
 	for range 5 {
 		s.ActivityChanged()
 	}
+	s.flush()
 	got := map[string][]any{}
 	count := map[string]int{}
 	timeout := time.After(2 * time.Second)
@@ -327,7 +411,12 @@ func TestSignals(t *testing.T) {
 	if b := got[Iface+".PauseChanged"]; b[0] != true {
 		t.Errorf("PauseChanged %v", b)
 	}
-	time.Sleep(3 * Interval)
+	// Up to the next batch, which signals arrive in order before.
+	s.StatusChanged("next")
+	s.flush()
+	for sig := next(t, ch); sig.Name != Iface+".StatusChanged"; sig = next(t, ch) {
+		count[sig.Name]++
+	}
 	if n := count[Iface+".ActivityChanged"]; n != 1 {
 		t.Errorf("%d ActivityChanged signals, want one batch", n)
 	}

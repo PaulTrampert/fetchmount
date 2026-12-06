@@ -19,7 +19,7 @@ func TestLazy(t *testing.T) {
 	tries := 0
 	up := false
 	l := NewLazy(dir)
-	l.RetryAfter = 50 * time.Millisecond
+	l.RetryAfter = time.Hour
 	l.Connect = func(ctx context.Context, spec string) (Remote, error) {
 		tries++
 		if !up {
@@ -37,8 +37,14 @@ func TestLazy(t *testing.T) {
 	if _, _, err := l.Open(ctx, "f"); err == nil || tries != 1 {
 		t.Fatalf("Open err=%v tries=%d", err, tries)
 	}
+	// Past RetryAfter, a new attempt. It is shortened here, not waited
+	// out: the cached error must still be there for Open above, however
+	// slow the machine (#86).
 	up = true
-	time.Sleep(60 * time.Millisecond)
+	l.mu.Lock()
+	l.RetryAfter = time.Millisecond
+	l.mu.Unlock()
+	time.Sleep(2 * time.Millisecond)
 	es, err := l.List(ctx, "")
 	if err != nil || len(es) != 1 || tries != 2 {
 		t.Fatalf("List = %v, %v, tries %d", es, err, tries)
@@ -184,5 +190,56 @@ func TestLazyStatPrecisionNotify(t *testing.T) {
 	}
 	if ok, err := l.ChangeNotify(ctx, func(string, bool) {}, time.Minute); ok || err != nil {
 		t.Errorf("ChangeNotify on local = %v, %v", ok, err)
+	}
+}
+
+// An attempt that fails after being abandoned is thrown away without
+// shutting anything down, even when its Connect hands back a Remote that
+// holds a nil pointer (issue #106: this crashed the daemon).
+func TestAbandonedFailedAttemptWithTypedNil(t *testing.T) {
+	stuck := make(chan struct{})
+	done := make(chan struct{})
+	var mu sync.Mutex
+	calls := 0
+	l := NewLazy("x:")
+	l.Connect = func(ctx context.Context, spec string) (Remote, error) {
+		mu.Lock()
+		calls++
+		first := calls == 1
+		mu.Unlock()
+		if first {
+			<-stuck
+			defer close(done)
+			var r *Rclone
+			return r, errors.New("connection refused")
+		}
+		return nil, errors.New("connection refused")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	if err := l.Probe(ctx); err == nil {
+		t.Fatal("first probe succeeded")
+	}
+	// Abandon the stuck attempt, then let it fail.
+	l.Reset()
+	close(stuck)
+	<-done
+	// A shutdown goroutine panicking would crash the test binary; give
+	// one the chance to run.
+	time.Sleep(50 * time.Millisecond)
+}
+
+// The default Connect returns an untyped nil when the remote can't be
+// opened, so a nil check on its result means what it says.
+func TestDefaultConnectFailureIsUntypedNil(t *testing.T) {
+	f := filepath.Join(t.TempDir(), "f")
+	os.WriteFile(f, []byte("x"), 0o644)
+	l := NewLazy(f)
+	r, err := l.open(context.Background(), f)
+	if err == nil {
+		t.Fatal("opened a file as a remote")
+	}
+	if r != nil {
+		t.Errorf("open returned %#v with error %v", r, err)
 	}
 }

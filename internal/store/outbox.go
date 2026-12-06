@@ -164,6 +164,23 @@ func (t *Tx) HasRunning(nodeID int64) (bool, error) {
 	return n > 0, err
 }
 
+// DetachRunning makes the node's running ops no longer the node's: their
+// outcome is not to be recorded on it (see OpBelongs). For a node that is
+// taking over another's remote identity while its own upload runs.
+func (t *Tx) DetachRunning(nodeID int64) error {
+	_, err := t.tx.ExecContext(t.ctx, `UPDATE outbox SET node_id = NULL WHERE node_id = ? AND running = 1`, nodeID)
+	return err
+}
+
+// OpBelongs reports whether op is still queued for its node: not
+// finished, and not detached from it (DetachRunning).
+func (t *Tx) OpBelongs(op *Op) (bool, error) {
+	var n int
+	err := t.tx.QueryRowContext(t.ctx, `SELECT count(*) FROM outbox WHERE id = ? AND coalesce(node_id, 0) = ?`,
+		op.ID, op.NodeID).Scan(&n)
+	return n > 0, err
+}
+
 // FinishOp removes a completed op.
 func (t *Tx) FinishOp(id int64) error {
 	_, err := t.tx.ExecContext(t.ctx, `DELETE FROM outbox WHERE id = ?`, id)
@@ -280,9 +297,20 @@ func hasAncestor(set map[string]bool, p string) bool {
 	return false
 }
 
-// ClaimOp marks an op as running, so it isn't merged with or dropped.
-func (d *DB) ClaimOp(ctx context.Context, id int64) error {
-	res, err := d.db.ExecContext(ctx, `UPDATE outbox SET running = 1 WHERE id = ?`, id)
+// ClaimOp marks op, as read from the queue, as running, so it isn't merged
+// with or dropped. ErrNotFound means it is no longer queued: dropped or
+// merged since it was read.
+//
+// The row must still be the same op, not just have the same ID: SQLite
+// reuses the ID of the last row once it is deleted. An editor's save
+// deletes a queued delete of the file and queues the new file's upload in
+// its place, under that ID. Claiming by ID alone, the worker then ran the
+// delete it had read, and finished it by deleting the upload's row: the
+// file was deleted on the remote and its new version never sent (#86).
+func (d *DB) ClaimOp(ctx context.Context, op *Op) error {
+	res, err := d.db.ExecContext(ctx, `UPDATE outbox SET running = 1
+		WHERE id = ? AND running = 0 AND op = ? AND coalesce(node_id, 0) = ? AND path = ? AND path2 = ? AND created_at = ?`,
+		op.ID, op.Kind, op.NodeID, op.Path, op.Path2, timeToDB(op.Created))
 	if err != nil {
 		return err
 	}
@@ -308,6 +336,14 @@ func (d *DB) FinishOp(ctx context.Context, id int64) error {
 func (d *DB) RetryOp(ctx context.Context, id int64, attempts int, notBefore time.Time, lastErr string) error {
 	_, err := d.db.ExecContext(ctx, `UPDATE outbox SET running = 0, attempts = ?, not_before = ?, last_error = ? WHERE id = ?`,
 		attempts, timeToDB(notBefore), lastErr, id)
+	return err
+}
+
+// RetryBusyNow makes node nodeID's ops that are waiting after failing
+// with lastErr due now.
+func (d *DB) RetryBusyNow(ctx context.Context, nodeID int64, lastErr string) error {
+	_, err := d.db.ExecContext(ctx, `UPDATE outbox SET not_before = ? WHERE node_id = ? AND running = 0 AND last_error = ?`,
+		timeToDB(time.Time{}), nodeID, lastErr)
 	return err
 }
 

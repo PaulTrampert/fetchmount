@@ -34,9 +34,19 @@ func TestLocalChangesReachRemote(t *testing.T) {
 	e := setup(t)
 	ctx := context.Background()
 	ig, _ := node.NewIgnore(nil)
-	e.nodes.SetWriteOptions(node.WriteOptions{Debounce: 50 * time.Millisecond, MaxDirtyAge: time.Minute, Ignore: ig})
+	// The save sequence is folded into one upload only if it is over
+	// within the debounce. The debounce here outlasts the test, and Sync
+	// Now ends it, so the steps never race it, however slow they are (#86).
+	e.nodes.SetWriteOptions(node.WriteOptions{Debounce: time.Hour, MaxDirtyAge: 2 * time.Hour, Ignore: ig})
 	e.nodes.OnEnqueue = e.w.Wake
 	e.run(t)
+	syncNow := func() {
+		t.Helper()
+		if err := e.w.RetryNow(ctx); err != nil {
+			t.Fatal(err)
+		}
+		e.drained(t)
+	}
 
 	d, err := e.nodes.Mkdir(ctx, store.RootID, "docs", 0o755)
 	if err != nil {
@@ -44,7 +54,7 @@ func TestLocalChangesReachRemote(t *testing.T) {
 	}
 	e.writeFile(t, d.ID, "notes.md", "v1")
 	e.writeFile(t, d.ID, ".notes.md.swp", "swap")
-	e.drained(t)
+	syncNow()
 
 	// vim's save: backup rename, new file, delete backup.
 	if err := e.nodes.Rename(ctx, d.ID, "notes.md", d.ID, "notes.md~", false); err != nil {
@@ -59,7 +69,7 @@ func TestLocalChangesReachRemote(t *testing.T) {
 	if err := e.nodes.Rename(ctx, store.RootID, "old.txt", d.ID, "moved.txt", false); err != nil {
 		t.Fatal(err)
 	}
-	e.drained(t)
+	syncNow()
 
 	if got := strings.Join(e.r.Paths(), " "); got != "docs/ docs/moved.txt docs/notes.md" {
 		t.Errorf("remote = %s", got)
