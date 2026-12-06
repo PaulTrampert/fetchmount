@@ -314,6 +314,7 @@ func newMonitor(r remote.Remote, p *config.Profile, log *slog.Logger) *conn.Moni
 	if l, ok := r.(*remote.Lazy); ok {
 		o.Probe = l.Probe
 		o.OnOffline = l.Reset
+		o.OnOnline = l.Reset
 	}
 	return conn.New(o)
 }

@@ -121,6 +121,88 @@ func testFastFailure(t *testing.T) {
 	waitState(t, m, Online, time.Second)
 }
 
+// OnOnline runs when an outage ends, not when the monitor first finds the
+// remote or when throttling ends, and before the waiters are woken, so
+// that the first request after an outage gets a fresh connection (issue
+// #112).
+func TestOnOnline(t *testing.T) { synctest.Test(t, testOnOnline) }
+
+func testOnOnline(t *testing.T) {
+	p := &fakeProbe{mode: "ok"}
+	var online atomic.Int32
+	var m *Monitor
+	var woken atomic.Bool // a waiter was woken before OnOnline ran
+	var watch <-chan struct{}
+	m = start(t, p, Options{
+		Throttle:     throttleOf,
+		ThrottleHold: 50 * time.Millisecond,
+		OnOnline: func() {
+			online.Add(1)
+			select {
+			case <-watch:
+				woken.Store(true)
+			default:
+			}
+		},
+	})
+	waitState(t, m, Online, time.Second)
+	synctest.Wait()
+	if n := online.Load(); n != 0 {
+		t.Errorf("OnOnline called %d times on first contact", n)
+	}
+
+	p.set("fail")
+	m.Kick()
+	waitState(t, m, Offline, time.Second)
+	synctest.Wait()
+	_, watch = m.Watch()
+	p.set("ok")
+	m.Retry()
+	waitState(t, m, Online, time.Second)
+	synctest.Wait()
+	if n := online.Load(); n != 1 {
+		t.Errorf("OnOnline called %d times after an outage", n)
+	}
+	if woken.Load() {
+		t.Error("waiters were woken before OnOnline ran")
+	}
+
+	// Throttled → Online isn't an outage ending.
+	m.Report(errSlowDown)
+	waitState(t, m, Throttled, time.Second)
+	time.Sleep(100 * time.Millisecond) // past the hold
+	m.Kick()
+	waitState(t, m, Online, time.Second)
+	synctest.Wait()
+	if n := online.Load(); n != 1 {
+		t.Errorf("OnOnline called %d times after throttling", n)
+	}
+}
+
+// A probe that fails after a request succeeded (one started during an
+// outage that ended meanwhile) doesn't take the monitor offline: that
+// failed the first reads after the outage (issue #112).
+func TestStaleProbeFailure(t *testing.T) { synctest.Test(t, testStaleProbeFailure) }
+
+func testStaleProbeFailure(t *testing.T) {
+	p := &fakeProbe{mode: "ok"}
+	var offline atomic.Int32
+	m := start(t, p, Options{OnOffline: func() { offline.Add(1) }})
+	waitState(t, m, Online, time.Second)
+	p.set("hang")
+	m.Kick()
+	time.Sleep(150 * time.Millisecond) // the probe is running (100 ms coalescing)
+	m.Report(nil)
+	time.Sleep(200 * time.Millisecond) // past its timeout
+	synctest.Wait()
+	if m.State() != Online || offline.Load() != 0 {
+		t.Errorf("state %v, OnOffline called %d times", m.State(), offline.Load())
+	}
+	// Without a success meanwhile, a failed probe still decides.
+	m.Kick()
+	waitState(t, m, Offline, time.Second)
+}
+
 // Failure modes 1, 2 and 5: the probe hangs; the timeout decides.
 func TestHangingProbe(t *testing.T) { synctest.Test(t, testHangingProbe) }
 
