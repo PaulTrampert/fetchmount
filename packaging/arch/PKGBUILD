@@ -10,6 +10,8 @@ pkgver=0.0.0
 # pkgver.sh maps it. build.sh sets it: the source tarball has no .git for
 # make to run git describe in.
 _fmversion=$pkgver
+# The commit, for the same reason (`fetchmount components`).
+_fmcommit=
 pkgrel=1
 pkgdesc='On-demand sync of rclone remotes into a local folder'
 arch=(x86_64)
@@ -35,10 +37,11 @@ build() {
   # relocated. Go's own linker gives them partial RELRO only, which namcap
   # warns about.
   export GOFLAGS='-buildmode=pie -mod=readonly -modcacherw'
-  make build VERSION="$_fmversion"
+  make build VERSION="$_fmversion" COMMIT="$_fmcommit"
   # Configured as install-dolphin does, so that package() doesn't rebuild.
   cmake -S desktop/dolphin -B desktop/dolphin/build -DCMAKE_INSTALL_PREFIX=/usr \
-    -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF -Wno-dev
+    -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF -Wno-dev \
+    -DFETCHMOUNT_VERSION="$_fmversion" -DFETCHMOUNT_COMMIT="$_fmcommit"
   cmake --build desktop/dolphin/build
 }
 
@@ -71,7 +74,7 @@ package_fetchmount-tray() {
     'meld: compare the two versions of a conflict (or kompare, kdiff3, diffuse)'
   )
   cd "$pkgbase-$pkgver"
-  make install-tray PREFIX=/usr SYSCONFDIR=/etc DESTDIR="$pkgdir"
+  make install-tray PREFIX=/usr SYSCONFDIR=/etc DESTDIR="$pkgdir" VERSION="$_fmversion" COMMIT="$_fmcommit"
   _license
 }
 
@@ -82,7 +85,7 @@ package_fetchmount-dolphin() {
   depends=(fetchmount qt6-base kio kbookmarks kcoreaddons ki18n glibc libstdc++)
   optdepends=('fetchmount-tray: tray icon, app window and notifications')
   cd "$pkgbase-$pkgver"
-  make install-dolphin PREFIX=/usr DESTDIR="$pkgdir"
+  make install-dolphin PREFIX=/usr DESTDIR="$pkgdir" VERSION="$_fmversion" COMMIT="$_fmcommit"
   _license
 }
 
@@ -94,7 +97,7 @@ package_fetchmount-nautilus() {
   arch=(any)
   depends=(fetchmount-tray nautilus-python python python-gobject glib2)
   cd "$pkgbase-$pkgver"
-  make install-nautilus PREFIX=/usr DESTDIR="$pkgdir"
+  make install-nautilus PREFIX=/usr DESTDIR="$pkgdir" VERSION="$_fmversion" COMMIT="$_fmcommit"
   _license
 }
 
@@ -103,7 +106,7 @@ package_fetchmount-nemo() {
   arch=(any)
   depends=(fetchmount-tray nemo-python python python-gobject glib2)
   cd "$pkgbase-$pkgver"
-  make install-nemo PREFIX=/usr DESTDIR="$pkgdir"
+  make install-nemo PREFIX=/usr DESTDIR="$pkgdir" VERSION="$_fmversion" COMMIT="$_fmcommit"
   _license
 }
 
@@ -112,6 +115,6 @@ package_fetchmount-caja() {
   arch=(any)
   depends=(fetchmount-tray python-caja python python-gobject glib2)
   cd "$pkgbase-$pkgver"
-  make install-caja PREFIX=/usr DESTDIR="$pkgdir"
+  make install-caja PREFIX=/usr DESTDIR="$pkgdir" VERSION="$_fmversion" COMMIT="$_fmcommit"
   _license
 }

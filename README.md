@@ -157,6 +157,7 @@ fetchmount pin PATH…          # always keep on this device
 fetchmount free PATH…         # free up space
 fetchmount conflicts          # list conflicts; settle one with `fetchmount resolve`
 fetchmount stop | start       # stop or start the daemon, now and at login
+fetchmount components         # installed components and their versions, for bug reports
 fetchmount profile remove docs
 ```
 

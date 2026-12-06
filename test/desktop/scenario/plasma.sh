@@ -42,6 +42,8 @@ daemon_log() { journalctl --user -u fetchmountd@work --no-pager -o cat --since "
 echo "== setup"
 escape
 $S/reset.sh || { echo "reset failed"; exit 1; }
+# Which build each component is, now that the daemon has just started.
+$S/components.sh || failed=1
 # Before Dolphin starts: its thumbnailer can run before the checks below
 # see Dolphin on the accessibility bus.
 start=$(date '+%Y-%m-%d %H:%M:%S')

@@ -22,7 +22,19 @@ GO_LDFLAGS ?= -s -w
 # Without git (an unpacked source tarball) and without VERSION set, the
 # binaries say dev.
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null)
-VERSION_LDFLAGS = $(if $(VERSION),-X github.com/PaulTrampert/fetchmount/internal/version.Version=$(VERSION))
+# The commit they were built from, which a release's VERSION doesn't name
+# (fetchmount components, #96). Packaging that builds from a source
+# tarball passes it the way it passes VERSION.
+COMMIT ?= $(shell git rev-parse --short HEAD 2>/dev/null)
+VERSION_LDFLAGS = $(if $(VERSION),-X github.com/PaulTrampert/fetchmount/internal/version.Version=$(VERSION)) \
+	$(if $(COMMIT),-X github.com/PaulTrampert/fetchmount/internal/version.Commit=$(COMMIT))
+# The tray, the GTK extensions and the Dolphin plugins carry the same
+# version and commit, written in as they are installed, so that
+# `fetchmount components` can tell which build each one is. Python
+# components get them as VERSION and COMMIT lines (dev and empty in the
+# sources); the Dolphin plugins as a string in the binary.
+STAMP_VERSION = $(or $(VERSION),dev)
+stamp_py = -e 's|^VERSION = .*|VERSION = "$(STAMP_VERSION)"|' -e 's|^COMMIT = .*|COMMIT = "$(COMMIT)"|'
 build:
 	$(GO) build -trimpath -ldflags='$(GO_LDFLAGS) $(VERSION_LDFLAGS)' -o $(BIN)/ ./cmd/...
 
@@ -99,6 +111,8 @@ install-cli:
 
 install-tray:
 	install -Dm644 -t $(DESTDIR)$(PREFIX)/share/fetchmount/tray/fetchmount_tray desktop/tray/fetchmount_tray/*.py
+	sed $(stamp_py) desktop/tray/fetchmount_tray/__init__.py \
+		> $(DESTDIR)$(PREFIX)/share/fetchmount/tray/fetchmount_tray/__init__.py
 	install -dm755 $(DESTDIR)$(PREFIX)/bin
 	sed 's|/usr/share/fetchmount/tray|$(PREFIX)/share/fetchmount/tray|' desktop/tray/fetchmount-tray \
 		> $(DESTDIR)$(PREFIX)/bin/fetchmount-tray
@@ -113,7 +127,7 @@ install-tray:
 
 $(addprefix install-,$(FM_EXTENSIONS)): install-%:
 	install -dm755 $(DESTDIR)$(PREFIX)/share/$*-python/extensions
-	sed 's|/usr/share/fetchmount/fm|$(PREFIX)/share/fetchmount/fm|' desktop/gtkfm/$*/fetchmount.py \
+	sed -e 's|/usr/share/fetchmount/fm|$(PREFIX)/share/fetchmount/fm|' $(stamp_py) desktop/gtkfm/$*/fetchmount.py \
 		> $(DESTDIR)$(PREFIX)/share/$*-python/extensions/fetchmount.py
 
 # Removes what the install targets above put in place, split the same way,
@@ -152,14 +166,17 @@ $(addprefix uninstall-,$(FM_EXTENSIONS)): uninstall-%:
 
 # Checks that the per-package targets together install exactly what
 # `install` does, with no file in two packages, and that the uninstall
-# targets remove it all again. No root needed.
-test-install:
+# targets remove it all again, and that what they install says which build
+# it is (fetchmount components reads it back). No root needed.
+test-install: build
 	test/install/split.sh
 	test/install/uninstall.sh
+	test/install/stamp.sh
 
 # The Dolphin plugins (KF6; needs extra-cmake-modules and the KIO headers).
 install-dolphin:
-	cmake -S desktop/dolphin -B desktop/dolphin/build -DCMAKE_INSTALL_PREFIX=$(PREFIX) -DCMAKE_BUILD_TYPE=Release
+	cmake -S desktop/dolphin -B desktop/dolphin/build -DCMAKE_INSTALL_PREFIX=$(PREFIX) -DCMAKE_BUILD_TYPE=Release \
+		-DFETCHMOUNT_VERSION='$(STAMP_VERSION)' -DFETCHMOUNT_COMMIT='$(COMMIT)'
 	cmake --build desktop/dolphin/build
 	DESTDIR=$(DESTDIR) cmake --install desktop/dolphin/build
 

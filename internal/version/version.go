@@ -7,3 +7,10 @@ package version
 // output in CI. A build without the flag (plain `go build`, `go test`)
 // says dev.
 var Version = "dev"
+
+// Commit is the git short hash the binaries were built from, set by make
+// the same way from its COMMIT (git rev-parse --short HEAD). A release's
+// Version names no commit, and two builds of a branch can share one, so
+// bug reports need both. Empty when unknown: built without make, or from
+// a source tarball with no COMMIT given.
+var Commit = ""
