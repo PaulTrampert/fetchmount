@@ -6,7 +6,8 @@
 # for a newer one than Fedora ships, so the `go` on PATH is used.
 
 # The Go binaries are stripped (make build), so a debuginfo package would
-# have only the Dolphin plugins. None is built, and they are stripped below.
+# have only the Dolphin plugins and fetchmount-places. None is built, and they
+# are stripped below.
 %global debug_package %{nil}
 
 Name:           fetchmount
@@ -25,6 +26,7 @@ BuildRequires:  gcc-c++
 BuildRequires:  extra-cmake-modules
 BuildRequires:  qt6-qtbase-devel
 BuildRequires:  kf6-kio-devel
+BuildRequires:  kf6-kbookmarks-devel
 BuildRequires:  kf6-kcoreaddons-devel
 BuildRequires:  kf6-ki18n-devel
 
@@ -70,7 +72,8 @@ Supplements:    (fetchmount and dolphin)
 %description dolphin
 KIO plugins that show fetchmount's sync status as badges in Dolphin and add
 its actions (always keep on this device, free up space, download now, resolve
-conflict) to the context menu.
+conflict) to the context menu, and fetchmount-places, which adds each folder to
+the Places panel with its icon.
 
 %package nautilus
 Summary:        GNOME Files badges and menu actions for fetchmount
@@ -125,7 +128,7 @@ make build GO_LDFLAGS='-s -w -B gobuildid' VERSION='%{fm_build_version}'
 %set_build_flags
 make install-cli install-tray install-nautilus install-nemo install-caja install-dolphin \
   PREFIX=%{_prefix} SYSCONFDIR=%{_sysconfdir} DESTDIR=%{buildroot}
-strip --strip-unneeded %{buildroot}%{_libdir}/qt6/plugins/kf6/*/fetchmount*.so
+strip --strip-unneeded %{buildroot}%{_libdir}/qt6/plugins/kf6/*/fetchmount*.so %{buildroot}%{_bindir}/fetchmount-places
 
 %files
 %license LICENSE
@@ -153,6 +156,7 @@ strip --strip-unneeded %{buildroot}%{_libdir}/qt6/plugins/kf6/*/fetchmount*.so
 %license LICENSE
 %{_libdir}/qt6/plugins/kf6/overlayicon/fetchmountoverlay.so
 %{_libdir}/qt6/plugins/kf6/kfileitemaction/fetchmountactions.so
+%{_bindir}/fetchmount-places
 
 %files nautilus
 %license LICENSE

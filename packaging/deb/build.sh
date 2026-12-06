@@ -16,7 +16,7 @@
 #
 # Needs: bin/fetchmountd and bin/fetchmount (make build), dpkg-dev, and
 # for the Dolphin plugins cmake, g++, extra-cmake-modules, qt6-base-dev,
-# libkf6kio-dev, libkf6coreaddons-dev and libkf6i18n-dev.
+# libkf6kio-dev, libkf6bookmarks-dev, libkf6coreaddons-dev and libkf6i18n-dev.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 
@@ -155,7 +155,8 @@ fm_package() {
 
 This package shows fetchmount's sync state as emblems in $title and adds
 its actions (always keep on this device, free up space, download now,
-resolve conflict) to the context menu."
+resolve conflict) to the context menu. On Plasma, each folder is also in
+the Places panel, with its icon."
 }
 fm_package nautilus "python3-nautilus (>= 4)" "Files (Nautilus)"
 fm_package nemo nemo-python Nemo
@@ -168,12 +169,15 @@ cmake -S desktop/dolphin -B "$work/dolphin-build" -DCMAKE_INSTALL_PREFIX=/usr \
   -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF >/dev/null
 cmake --build "$work/dolphin-build" -j"$(nproc)" >/dev/null
 DESTDIR="$work/fetchmount-dolphin" cmake --install "$work/dolphin-build" >/dev/null
-find "$work/fetchmount-dolphin" -name '*.so' -exec strip --strip-unneeded --remove-section=.comment --remove-section=.note {} +
+# The plugins, and fetchmount-places (the folders in the Places panel).
+dolphin_elfs=$(find "$work/fetchmount-dolphin" \( -name '*.so' -o -path '*/bin/*' \) -type f)
+# shellcheck disable=SC2086
+strip --strip-unneeded --remove-section=.comment --remove-section=.note $dolphin_elfs
 # dpkg-shlibdeps reads debian/control; a stand-in is enough.
 mkdir -p "$work/shlibs/debian"
 printf 'Source: fetchmount\n\nPackage: fetchmount-dolphin\nArchitecture: any\n' > "$work/shlibs/debian/control"
-shlibs=$(cd "$work/shlibs" && find "$work/fetchmount-dolphin" -name '*.so' -print0 |
-  xargs -0 dpkg-shlibdeps -O | sed -n 's/^shlibs:Depends=//p')
+# shellcheck disable=SC2086
+shlibs=$(cd "$work/shlibs" && dpkg-shlibdeps -O $dolphin_elfs | sed -n 's/^shlibs:Depends=//p')
 [ -n "$shlibs" ] || { echo "build.sh: dpkg-shlibdeps found no dependencies" >&2; exit 1; }
 # The plugins talk only to the daemon, over D-Bus, so the tray is
 # recommended (it's how folders are added and problems shown), not required.
