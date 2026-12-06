@@ -3,7 +3,7 @@
 // builds (package components), the versions of what fetchmount relies on
 // but doesn't link in (the kernel, FUSE, systemd, D-Bus, the desktops and
 // their file managers, Qt and Python), and the last minutes of every
-// fetchmount unit's journal. The app's Diagnostics window shows the same
+// fetchmount unit's journal. The About window's Diagnostics tab shows the same
 // text.
 //
 // The report is meant to be shared publicly, so it holds no credentials:

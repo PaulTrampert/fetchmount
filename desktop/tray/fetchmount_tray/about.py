@@ -1,6 +1,7 @@
 """The About window (#93): what fetchmount is, its components and their
-versions, its license and the third-party ones, where to report bugs, and
-this install's directories and profiles.
+versions, its license and the third-party ones, where to report bugs,
+this install's directories and profiles, and the `fetchmount diagnostics`
+report (#94, a tab since #123).
 
 Everything but the Qt and PySide6 versions comes from `fetchmount about
 --json` (internal/about), the same information the command prints, so
@@ -16,7 +17,7 @@ from pathlib import Path
 
 import PySide6
 from PySide6.QtCore import QSize, Qt, qVersion
-from PySide6.QtGui import QBrush, QColor, QGuiApplication, QIcon, QKeySequence, QShortcut
+from PySide6.QtGui import QBrush, QColor, QFontDatabase, QGuiApplication, QIcon, QKeySequence, QShortcut
 from PySide6.QtWidgets import (QDialog, QDialogButtonBox, QFormLayout, QHBoxLayout, QHeaderView, QLabel,
                                QMessageBox, QPlainTextEdit, QPushButton, QTabWidget, QTreeWidget, QTreeWidgetItem,
                                QVBoxLayout, QWidget)
@@ -97,6 +98,8 @@ class AboutDialog(QDialog):
         self.resize(680, 500)
         self.info: dict | None = None
         self._licenses: cli.Run | None = None
+        self._diagnostics: cli.Run | None = None
+        self.report_loaded = False
 
         outer = QVBoxLayout(self)
         top = QHBoxLayout()
@@ -121,12 +124,16 @@ class AboutDialog(QDialog):
         self.loading.setWordWrap(True)
         self.loading.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.tabs.addTab(self.loading, "About")
+        # Diagnostics is there even when `about --json` fails: that is
+        # when its report is needed most.
+        self.diagnostics = self._diagnostics_tab()
+        self.tabs.addTab(self.diagnostics, "Diagnostics")
+        self.licenses: QPlainTextEdit | None = None
         self.tabs.currentChanged.connect(self._tab_changed)
 
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
         self.copy_button = QPushButton(QIcon.fromTheme("edit-copy"), "Copy")
         self.copy_button.setObjectName("copy")
-        self.copy_button.setToolTip("Copy these details, for a bug report")
         self.copy_button.setEnabled(False)
         self.copy_button.clicked.connect(self.copy)
         buttons.addButton(self.copy_button, QDialogButtonBox.ButtonRole.ActionRole)
@@ -151,12 +158,18 @@ class AboutDialog(QDialog):
 
     def show_info(self, info: dict) -> None:
         self.info = info
+        current = self.tabs.currentWidget()
+        self.tabs.blockSignals(True)
         self.tabs.clear()
         self.tabs.addTab(self._about_tab(info), "About")
         self.tabs.addTab(self._components_tab(info), "Components")
         self.tabs.addTab(self._computer_tab(info), "This Computer")
+        self.tabs.addTab(self.diagnostics, "Diagnostics")
         self.tabs.addTab(self._licenses_tab(info), "Licenses")
-        self.copy_button.setEnabled(bool(info.get("text")))
+        if current is self.diagnostics:
+            self.tabs.setCurrentWidget(self.diagnostics)
+        self.tabs.blockSignals(False)
+        self._update_copy()
 
     # -- tabs --------------------------------------------------------------
 
@@ -282,20 +295,75 @@ class AboutDialog(QDialog):
         lay.addLayout(row)
         return w
 
+    def _diagnostics_tab(self) -> QWidget:
+        """`fetchmount diagnostics` as it prints it: the CLI's text is the
+        report, so the tab has no layout of its own. Read when the tab is
+        first opened: it reads the journal and asks many programs their
+        versions, which the rest of the window needn't wait for."""
+        w = QWidget()
+        lay = QVBoxLayout(w)
+        self.report = QPlainTextEdit()
+        self.report.setObjectName("report")
+        # Named once it is read, so accessibility tools (and the desktop
+        # scenarios) can tell.
+        self.report.setAccessibleName("Diagnostics report, not read yet")
+        self.report.setReadOnly(True)
+        self.report.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
+        # The report's tables line up in a fixed-width font.
+        self.report.setFont(QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont))
+        lay.addWidget(self.report)
+        return w
+
     def _tab_changed(self, i: int) -> None:
-        if self.tabs.tabText(i) != "Licenses" or self._licenses is not None:
-            return
+        w = self.tabs.widget(i)
+        if w is self.diagnostics and self._diagnostics is None:
+            self.report.setPlainText("Collecting diagnostics…")
+            self._diagnostics = cli.run(["diagnostics"], self._report_done, self)
+        elif self.licenses is not None and w is self.licenses.parentWidget() and self._licenses is None:
+            def done(ok: bool, out: str, err: str) -> None:
+                if ok:
+                    self.licenses.setPlainText(out)
+                else:
+                    self.licenses.appendPlainText(f"\nCan't read the third-party licenses: {cli.error_text(err)}")
 
-        def done(ok: bool, out: str, err: str) -> None:
-            if ok:
-                self.licenses.setPlainText(out)
-            else:
-                self.licenses.appendPlainText(f"\nCan't read the third-party licenses: {cli.error_text(err)}")
+            self._licenses = cli.run(["about", "--licenses"], done, self)
+        self._update_copy()
 
-        self._licenses = cli.run(["about", "--licenses"], done, self)
+    def _report_done(self, ok: bool, out: str, err: str) -> None:
+        if ok:
+            self.report.setPlainText(out.rstrip("\n"))
+            self.report.setAccessibleName("Diagnostics report")
+            self.report_loaded = True
+        else:
+            self.report.setPlainText(f"fetchmount diagnostics failed:\n\n{cli.error_text(err)}")
+            self.report.setAccessibleName("Diagnostics report, failed")
+        self._update_copy()
 
     # -- actions -----------------------------------------------------------
 
+    def copy_text(self) -> str:
+        """What Copy copies: the current tab's text. The Diagnostics report
+        on its tab, the license texts on Licenses, and on the others the
+        text form of what they show (`fetchmount about`)."""
+        w = self.tabs.currentWidget()
+        if w is self.diagnostics:
+            return self.report.toPlainText() + "\n" if self.report_loaded else ""
+        if self.licenses is not None and w is self.licenses.parentWidget():
+            return self.licenses.toPlainText()
+        return (self.info or {}).get("text", "")
+
+    def _update_copy(self) -> None:
+        w = self.tabs.currentWidget()
+        if w is self.diagnostics:
+            tip = "Copy the report, for a bug report"
+        elif self.licenses is not None and w is self.licenses.parentWidget():
+            tip = "Copy the license texts"
+        else:
+            tip = "Copy these details, for a bug report"
+        self.copy_button.setToolTip(tip)
+        self.copy_button.setEnabled(bool(self.copy_text()))
+
     def copy(self) -> None:
-        if self.info and self.info.get("text"):
-            QGuiApplication.clipboard().setText(self.info["text"])
+        text = self.copy_text()
+        if text:
+            QGuiApplication.clipboard().setText(text)

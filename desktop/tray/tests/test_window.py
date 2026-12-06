@@ -13,7 +13,7 @@ import dbus.mainloop.glib
 
 dbus.mainloop.glib.DBusGMainLoop(set_as_default=True)
 
-from PySide6.QtGui import QAction, QGuiApplication  # noqa: E402
+from PySide6.QtGui import QAction, QFontDatabase, QGuiApplication  # noqa: E402
 from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QLabel, QLineEdit, QPlainTextEdit,  # noqa: E402
                                QPushButton, QTreeWidget, QWidget)
 
@@ -278,32 +278,48 @@ class WindowTest(unittest.TestCase):
         until("reset called", lambda: "folder-icon reset nas" in self.args())
 
     def test_diagnostics(self):
-        # The window's menu opens the CLI's report, read-only, to copy.
+        # The About window's Diagnostics tab shows the CLI's report,
+        # read-only, read only once the tab is opened; Copy then copies it.
         report = "fetchmount diagnostics, 2026-12-06 10:30:00 -05:00\n\n== System ==\nLinux kernel  6.17.1"
-        self.load(rows=[SFTP_ROW], diagnostics=report)
-        action = next(a for a in self.win.app_menu.actions() if a.text() == "Diagnostics…")
-        action.trigger()
-        d = self.win.dialog
-        self.assertEqual(d.objectName(), "diagnostics")
+        d = self.open_about(about=ABOUT, diagnostics=report)
+        until("read", lambda: d.tabs.count() == 5)
+        self.assertNotIn("diagnostics", self.args())
+        copy = d.findChild(QPushButton, "copy")
+        d.tabs.setCurrentWidget(d.diagnostics)
         text = d.findChild(QPlainTextEdit, "report")
         self.assertTrue(text.isReadOnly())
-        copy = d.findChild(QPushButton, "copy")
-        self.assertFalse(copy.isEnabled())  # nothing to copy yet
-        until("report shown", lambda: d.loaded)
-        self.assertIn("diagnostics", self.args())
+        self.assertEqual(text.font().family(), QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont).family())
+        until("report shown", lambda: d.report_loaded)
+        self.assertEqual(self.args().count("diagnostics"), 1)
         self.assertEqual(text.toPlainText(), report)
         self.assertTrue(copy.isEnabled())
         copy.click()
         self.assertEqual(app.clipboard().text(), report + "\n")
+        # Back on About, Copy copies the about text again; the report
+        # isn't read twice.
+        d.tabs.setCurrentIndex(0)
+        copy.click()
+        self.assertEqual(app.clipboard().text(), ABOUT["text"])
+        d.tabs.setCurrentWidget(d.diagnostics)
+        self.assertEqual(self.args().count("diagnostics"), 1)
 
     def test_diagnostics_failed(self):
-        self.load(rows=[], fail={"diagnostics": "unknown command \"diagnostics\""})
-        self.win.show_diagnostics()
-        d = self.win.dialog
-        until("failed", lambda: d.loaded)
-        text = d.findChild(QPlainTextEdit, "report").toPlainText()
-        self.assertIn('unknown command "diagnostics"', text)
+        # Neither command works: the report's tab is still there, with the
+        # error, and nothing to copy.
+        d = self.open_about(fail={"about": "no", "diagnostics": "unknown command \"diagnostics\""})
+        until("about failed", lambda: "Can't read" in d.loading.text())
+        self.assertEqual([d.tabs.tabText(i) for i in range(d.tabs.count())], ["About", "Diagnostics"])
+        d.tabs.setCurrentWidget(d.diagnostics)
+        text = d.findChild(QPlainTextEdit, "report")
+        until("failed", lambda: "unknown command" in text.toPlainText())
+        self.assertIn("fetchmount diagnostics failed", text.toPlainText())
         self.assertFalse(d.findChild(QPushButton, "copy").isEnabled())
+
+    def test_no_separate_diagnostics_menu(self):
+        # The window has one menu, the main one, with About only.
+        self.load(rows=[])
+        self.assertEqual([a.text() for a in self.win.main_menu.actions()], ["About fetchmount"])
+        self.assertFalse(hasattr(self.win, "app_menu"))
 
     def test_edit_and_remove(self):
         show = {"name": "nas", "type": "sftp", "settings": {"host": "nas.lan", "user": "me", "key_file": "~/.ssh/k",
@@ -350,8 +366,9 @@ class WindowTest(unittest.TestCase):
 
     def test_about(self):
         d = self.open_about(about=ABOUT, licenses="fetchmount\n==========\n\nMIT License\n…third-party texts…\n")
-        until("read", lambda: d.tabs.count() == 4)
-        self.assertEqual([d.tabs.tabText(i) for i in range(4)], ["About", "Components", "This Computer", "Licenses"])
+        until("read", lambda: d.tabs.count() == 5)
+        self.assertEqual([d.tabs.tabText(i) for i in range(5)],
+                         ["About", "Components", "This Computer", "Diagnostics", "Licenses"])
         self.assertIsNotNone(d.findChild(QLabel, "hero").pixmap())
         self.assertFalse(d.findChild(QLabel, "hero").pixmap().isNull())
         self.assertIn("Version 0.0.4 (abc1234)", d.findChild(QLabel, "version").text())
@@ -380,10 +397,14 @@ class WindowTest(unittest.TestCase):
         texts = d.findChild(QPlainTextEdit, "license-texts")
         self.assertTrue(texts.toPlainText().startswith("MIT License"))
         self.assertNotIn("about --licenses", self.args())
-        d.tabs.setCurrentIndex(3)
+        d.tabs.setCurrentIndex(4)
         until("licenses read", lambda: "third-party texts" in texts.toPlainText())
         self.assertEqual(self.args().count("about --licenses"), 1)
-        # Copy: the command's text form.
+        # Copy copies the current tab's text: here the license texts, on
+        # the About tab the command's text form.
+        d.findChild(QPushButton, "copy").click()
+        self.assertEqual(QGuiApplication.clipboard().text(), texts.toPlainText())
+        d.tabs.setCurrentIndex(0)
         d.findChild(QPushButton, "copy").click()
         self.assertEqual(QGuiApplication.clipboard().text(), ABOUT["text"])
 

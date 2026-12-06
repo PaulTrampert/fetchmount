@@ -16,7 +16,7 @@ import (
 const logWindow = 10 * time.Minute
 
 // diagnosticsCmd prints a report for bug reports (package diagnostics).
-// The app's Diagnostics window shows its text.
+// The About window's Diagnostics tab shows its text.
 func diagnosticsCmd() *cobra.Command {
 	var asJSON bool
 	var logLines int
