@@ -7,6 +7,7 @@
 package fuse
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -199,6 +200,24 @@ func mountTimeout(t *testing.T, walk bool, opt func(*Options), timeout time.Dura
 
 func (e *env) p(rel string) string { return filepath.Join(e.mnt, rel) }
 
+// output runs cmd and returns its standard output (and its error output
+// too if combined). It is started as fusermount is, while the invalidator
+// has no file of the mount open (see FS.forkMu, #86).
+func (e *env) output(cmd *exec.Cmd, combined bool) ([]byte, error) {
+	var out bytes.Buffer
+	cmd.Stdout = &out
+	if combined {
+		cmd.Stderr = &out
+	}
+	e.fsys.forkMu.Lock()
+	err := cmd.Start()
+	e.fsys.forkMu.Unlock()
+	if err == nil {
+		err = cmd.Wait()
+	}
+	return out.Bytes(), err
+}
+
 // waitConn kicks the monitor and waits for it to reach state want.
 func (e *env) waitConn(t *testing.T, want conn.State) {
 	t.Helper()
@@ -361,7 +380,7 @@ func TestReadHydrates(t *testing.T) {
 	// The mmap is read by another process: see TestMmapHelper.
 	cmd := exec.Command(os.Args[0], "-test.run=^TestMmapHelper$")
 	cmd.Env = append(os.Environ(), mmapHelperEnv+"="+e.p("docs/deep/er/file.bin"))
-	if out, err := cmd.Output(); err != nil || !strings.HasPrefix(string(out), "01234567890123456789") {
+	if out, err := e.output(cmd, false); err != nil || !strings.HasPrefix(string(out), "01234567890123456789") {
 		t.Errorf("mmap = %q, %v", out, err)
 	}
 	if n := e.r.Calls(remotetest.OpOpen, "docs/deep/er/file.bin"); n != 1 {
@@ -897,7 +916,7 @@ func TestNoHydrate(t *testing.T) {
 		t.Fatal(err)
 	}
 	e := mountWith(t, true, func(o *Options) { o.NoHydrate = filter })
-	out, err := exec.Command("cat", e.p("hello.txt")).CombinedOutput()
+	out, err := e.output(exec.Command("cat", e.p("hello.txt")), true)
 	if err == nil || !strings.Contains(string(out), "Input/output error") {
 		t.Errorf("cat of a stub: %q, %v", out, err)
 	}
@@ -910,11 +929,11 @@ func TestNoHydrate(t *testing.T) {
 	if b, err := os.ReadFile(e.p("hello.txt")); err != nil || string(b) != "hello, world\n" {
 		t.Fatalf("read by another program = %q, %v", b, err)
 	}
-	if out, err := exec.Command("cat", e.p("hello.txt")).Output(); err != nil || string(out) != "hello, world\n" {
+	if out, err := e.output(exec.Command("cat", e.p("hello.txt")), false); err != nil || string(out) != "hello, world\n" {
 		t.Errorf("cat of a downloaded file = %q, %v", out, err)
 	}
 	// stat and xattrs never need content.
-	if out, err := exec.Command("stat", e.p("docs/report.md")).CombinedOutput(); err != nil {
+	if out, err := e.output(exec.Command("stat", e.p("docs/report.md")), true); err != nil {
 		t.Errorf("stat: %s, %v", out, err)
 	}
 }
