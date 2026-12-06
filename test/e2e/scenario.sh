@@ -139,7 +139,11 @@ wait_conn() {
 }
 
 # The server, as seen from the client (over SFTP's SSH, not the mount).
-remote() { ssh -q -i ~/.ssh/e2e_key -o BatchMode=yes -o ConnectTimeout=5 "remote@$SERVER_IP" "$@"; }
+# The test logs in with a key of its own, not the daemon's (~/.ssh/e2e_key,
+# the srv remote's), so that run.sh can tell its logins apart from the
+# daemon's in the server's journal (#91).
+TEST_KEY=~/.ssh/e2e_test_key
+remote() { ssh -q -i $TEST_KEY -o BatchMode=yes -o ConnectTimeout=5 "remote@$SERVER_IP" "$@"; }
 # Paths are quoted for the remote shell (conflict copies have spaces).
 remote_is() { # remote_is <relpath> <content>
   [ "$(remote cat "$(printf %q "data/$1")" 2>/dev/null)" = "$2" ]
@@ -198,7 +202,7 @@ fuse-tests)
   ;;
 
 setup)
-  scp -q -i ~/.ssh/e2e_key -o StrictHostKeyChecking=accept-new \
+  scp -q -i $TEST_KEY -o StrictHostKeyChecking=accept-new \
     "remote@$SERVER_IP:manifest.sha256" "remote@$SERVER_IP:manifest.tree" "remote@$SERVER_IP:space.sha256" "$WORK/"
   check "fetched server manifest ($(wc -l < "$WORK/manifest.sha256") files)" test -s "$WORK/manifest.sha256"
   systemctl --user stop "$UNIT" 2> /dev/null
@@ -305,7 +309,7 @@ writes)
   check "old name is gone on the remote" eventually 30 remote_gone Work/rename-me.txt
   check "delete reaches the remote" eventually 30 remote_gone Work/delete-me.txt
   check "16 MiB upload has the right content" \
-    eventually 30 sh -c "[ \"\$(sha256sum < '$W/upload.bin' | cut -d' ' -f1)\" = \"\$(ssh -q -i ~/.ssh/e2e_key remote@$SERVER_IP sha256sum data/Work/upload.bin | cut -d' ' -f1)\" ]"
+    eventually 30 sh -c "[ \"\$(sha256sum < '$W/upload.bin' | cut -d' ' -f1)\" = \"\$(ssh -q -i $TEST_KEY remote@$SERVER_IP sha256sum data/Work/upload.bin | cut -d' ' -f1)\" ]"
   check "editor temporaries never reach the remote" \
     test -z "$(remote "find data -name '*.swp' -o -name '*~' -o -name 4913 -o -name '.goutputstream-*'")"
   check "synced files show as local" eventually 10 status_is Work/vim-me.txt local
@@ -457,7 +461,7 @@ crash-upload)
   check "daemon killed during an upload, and restarted" restart_after_kill
   check "local file intact after the crash" test "$(sha256sum < "$W/crash-upload.bin" | cut -d' ' -f1)" = "$sha"
   check "the upload completes after the restart" \
-    eventually 60 sh -c "[ \"\$(ssh -q -i ~/.ssh/e2e_key remote@$SERVER_IP sha256sum data/Work/crash-upload.bin | cut -d' ' -f1)\" = $sha ]"
+    eventually 60 sh -c "[ \"\$(ssh -q -i $TEST_KEY remote@$SERVER_IP sha256sum data/Work/crash-upload.bin | cut -d' ' -f1)\" = $sha ]"
 
   (cat "$MNT/Media/big2.bin" > /dev/null 2>&1 &)
   sleep 0.3
@@ -695,7 +699,7 @@ profile-remove)
   rm_status_is() { [ "$(fetchmount status "$M/$1" 2> /dev/null | awk '{print $1}')" = "$2" ]; }
   on_server() { remote test -e "$1"; }
   says() { grep -q "$1" <<< "$2"; }
-  ssh -q -i ~/.ssh/e2e_key "remote@$SERVER_IP" \
+  remote \
     'rm -rf rmtest && mkdir -p rmtest/sub && echo kept > rmtest/kept.txt && echo cloud > rmtest/sub/cloud.txt'
   systemctl --user disable --now "fetchmountd@$P" 2> /dev/null
   fusermount3 -uz "$M" 2> /dev/null

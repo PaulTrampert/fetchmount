@@ -24,7 +24,7 @@ VMs made before M4 need `vagrant provision` (the WebDAV server).
 
 Since M5 the remotes under test (`srv`, `dav`) are set up by the `setup` phase with `fetchmount remote add`, in fetchmount's own `~/.config/fetchmount/remotes.conf`; provisioning no longer writes `~/.config/rclone/rclone.conf`, which only holds remotes set up by hand for `cloud.sh` (it imports them into `remotes.conf` with `fetchmount remote import` the first time).
 
-Output goes to `artifacts/<protocol>/e2e.log` (PASS/FAIL per check), `daemon.log` (the daemon's journal) and `peer-daemon.log` (the second machine's).
+Output goes to `artifacts/<protocol>/e2e.log` (PASS/FAIL per check), `daemon.log` (the daemon's journal), `peer-daemon.log` (the second machine's), `sshd.log` (the server's SSH logins, with a line marking the start of each step) and `ssh-logins.txt` (those logins counted per step and by key: the daemon's, which the CLI shares, the test's own and the second machine's). The test's own `ssh` and `scp` use `~/.ssh/e2e_test_key`, not the daemon's `~/.ssh/e2e_key`, so that the two can be told apart.
 
 ## Faults
 
