@@ -46,15 +46,26 @@ func main() {
 func rootCmd() *cobra.Command {
 	defCfg, _ := config.DefaultPath()
 	var cfgPath, rcloneCfg string
+	var showInfo, noLogo bool
 	root := &cobra.Command{
 		Use:          "fetchmount",
-		Short:        "On-demand sync of remote storage into a local directory",
+		Short:        description,
 		SilenceUsage: true,
 		Version:      version.Version,
+		Args:         cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if !showInfo {
+				return cmd.Help()
+			}
+			return printInfo(cmd, cfgPath, !noLogo)
+		},
 	}
 	// The bare version, not cobra's "fetchmount version X", so that
 	// scripts (and CI) can compare it as it is.
 	root.SetVersionTemplate("{{.Version}}\n")
+	root.Flags().BoolVar(&showInfo, "info", false,
+		"show fetchmount's version, components, licence, directories and profiles, beside its icon")
+	root.Flags().BoolVar(&noLogo, "no-logo", false, "with --info: leave the icon out, for text to paste")
 	root.PersistentFlags().StringVar(&cfgPath, "config", defCfg, "fetchmount config file")
 	root.PersistentFlags().StringVar(&rcloneCfg, "rclone-config", "",
 		"rclone config file with the remotes (default: $"+remotecfg.EnvPath+" or ~/.config/fetchmount/remotes.conf)")
