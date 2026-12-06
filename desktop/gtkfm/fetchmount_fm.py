@@ -25,7 +25,10 @@ InfoProvider and MenuProvider and passes everything here.
   the user set is never replaced: metadata::fetchmount-icon records the
   name we set, and the icon is changed only while it is empty or still
   ours. GVfs keeps the metadata by path, so the icon stays while the
-  daemon is stopped.
+  daemon is stopped. The file manager keeps the folder's info, metadata
+  included, until a file monitor event for it, which setting metadata
+  doesn't raise; after a change, the daemon's FolderMetadataChanged
+  raises one, so the new icon is shown at once (#84).
 
 Entries that come or go on the remote need nothing here: the daemon makes
 the kernel raise inotify events for them, which the file manager watches.
@@ -322,7 +325,7 @@ class Core:
         if mount is None:
             return
         if path == mount[0]:
-            self._folder_icon(path)
+            self._folder_icon(path, mount[1])
         if len(self.seen) > self.MAX_SEEN:
             self.seen.clear()
         self.seen[path] = fi
@@ -331,7 +334,7 @@ class Core:
             fi.add_emblem(e)
         log("overlay", path, e)
 
-    def _folder_icon(self, root):
+    def _folder_icon(self, root, profile):
         """Sets the mount root's icon from the theme, unless the user set
         one. Resolved again each time the root is shown, which follows
         icon theme changes."""
@@ -352,6 +355,25 @@ class Core:
             log("folder icon", root, change or "(none)")
         except GLib.Error as e:
             log("folder icon failed", root, e.message)
+            return
+        self._metadata_changed(profile)
+
+    def _metadata_changed(self, profile):
+        """Has the daemon make the file manager read the mount root again,
+        to show the icon just set. The file manager then asks about the
+        root again, and finds nothing to change. Failures are only logged:
+        the icon shows after a reload anyway."""
+        if self.bus is None:
+            return
+
+        def done(conn, res):
+            try:
+                conn.call_finish(res)
+            except GLib.Error as e:
+                log("FolderMetadataChanged failed", e.message)
+
+        self.bus.call(bus_name(profile), OBJECT_PATH, IFACE, "FolderMetadataChanged", None, None,
+                      Gio.DBusCallFlags.NONE, 5000, None, done)
 
     def _emblem(self, path):
         mount = self.mounts.find(path)

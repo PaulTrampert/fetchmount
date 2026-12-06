@@ -247,11 +247,15 @@ class WithDaemon(unittest.TestCase):
         # Not on other folders.
         self.core.update_file_info(FileInfo(ROOT + "/d"))
         self.assertEqual(len(self.writes), 2)
+        # Each change has the daemon make the file manager read the root
+        # again; the file manager caches its metadata (#84).
+        spin(lambda: len(self.calls("call FolderMetadataChanged")) == 2)
 
     def test_folder_icon_keeps_the_users(self):
         self.meta = {"icon": "folder-music", "ours": "folder-cloud"}
         self.core.update_file_info(FileInfo(ROOT))
         self.assertEqual(self.writes, [])
+        self.assertEqual(self.calls("call FolderMetadataChanged"), [])
 
     def test_folder_icon_without_xattr(self):
         self.icons = []
