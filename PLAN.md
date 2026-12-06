@@ -273,6 +273,7 @@ File indexers and thumbnailers will otherwise download the entire tree. Defences
 ### 8.7 Remote changes (R4a, R7)
 - **Backends with change notifications** (Drive, OneDrive, Dropbox, Box, …): driven **only** by `fs.ChangeNotifier`, with no interval polling. As an optional safety net, a profile can set `full_reconcile_interval` (default 24h, `0` disables) to run a full listing occasionally and catch any notifications that were missed.
 - **Backends without notifications** (SMB, SFTP, WebDAV, S3, …): polled every `poll_interval`. The default is **5 minutes**, configured **per profile** (§6), so two SMB profiles can poll at different rates. Each poll diffs a recursive listing against the DB using size/mtime/hash. `fetchmount refresh <profile>` (also on the tray menu) triggers an immediate poll.
+- **Change feeds by item ID** (M7b; OneDrive, Google Drive, Box, pCloud): a service's own feed (`service.ChangeFeed`) replaces rclone's notifications, read at the check interval from a cursor stored in `meta`. A feed that can wait for changes (`service.Waiter`, by long polling) is also read as soon as a wait ends, so changes arrive in seconds; the check interval stays as the fallback, and a wait that fails isn't retried until the feed has been read again.
 - Notification support is detected automatically when the profile starts. A `poll_interval` set on a notification-capable remote is ignored, and a warning is logged.
 - For each changed node:
   - STUB: update metadata (size, mtime, name, parent). Content is never downloaded.

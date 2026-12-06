@@ -176,6 +176,33 @@ func (w *Watcher) Run(ctx context.Context, ready <-chan struct{}) {
 	// connected.
 	notifySet := false
 	var feedTick <-chan time.Time
+	// For a feed that can wait for changes (service.Waiter): once the feed
+	// has been read up to a cursor, arm starts a wait from it, and woken
+	// says the wait ended. Only the latest cursor counts, so arming again
+	// ends the wait before; so do pausing and going offline (disarm),
+	// rather than leaving a request open on the remote until it times
+	// out. The read on resuming, or on coming back online, arms it again.
+	var (
+		waiter     service.Waiter
+		woken      = make(chan struct{}, 1)
+		cancelWait context.CancelFunc
+	)
+	disarm := func() {
+		if cancelWait != nil {
+			cancelWait()
+			cancelWait = nil
+		}
+	}
+	defer disarm()
+	arm := func(cursor string) {
+		disarm()
+		if waiter == nil || cursor == "" || w.o.Pause.Paused() || w.offline() {
+			return
+		}
+		wctx, cancel := context.WithCancel(ctx)
+		cancelWait = cancel
+		go w.wait(wctx, waiter, cursor, woken)
+	}
 	tryNotify := func() {
 		if notifySet || w.offline() {
 			return
@@ -193,6 +220,12 @@ func (w *Watcher) Run(ctx context.Context, ready <-chan struct{}) {
 			t := time.NewTicker(w.o.NotifyInterval)
 			context.AfterFunc(ctx, t.Stop)
 			feedTick = t.C
+			if wt, ok := cf.(service.Waiter); ok {
+				waiter = wt
+				w.o.Log.Info("waiting on the remote's change feed", "reading it at least every", w.o.NotifyInterval)
+				arm(w.cursor)
+				return
+			}
 			w.o.Log.Info("reading the remote's change feed", "every", w.o.NotifyInterval)
 			return
 		}
@@ -270,7 +303,11 @@ func (w *Watcher) Run(ctx context.Context, ready <-chan struct{}) {
 		paused, pauseChanged := w.o.Pause.Watch()
 		if pending && !w.offline() && !paused {
 			pending, feedDue = false, false
-			schedule(w.poll(ctx))
+			err := w.poll(ctx)
+			if err == nil {
+				arm(w.cursor)
+			}
+			schedule(err)
 			continue
 		}
 		if feedDue && w.isFeed() && !w.offline() && !paused {
@@ -280,6 +317,8 @@ func (w *Watcher) Run(ctx context.Context, ready <-chan struct{}) {
 				pending = true
 			} else if err != nil {
 				w.o.Log.Warn("reading the change feed failed; will try again", "err", err)
+			} else {
+				arm(w.cursor)
 			}
 			continue
 		}
@@ -290,6 +329,8 @@ func (w *Watcher) Run(ctx context.Context, ready <-chan struct{}) {
 			pending = true
 		case <-feedTick:
 			feedDue = true
+		case <-woken:
+			feedDue = true
 		case done := <-w.refresh:
 			if w.o.Pause.Paused() {
 				done <- ErrPaused
@@ -297,6 +338,9 @@ func (w *Watcher) Run(ctx context.Context, ready <-chan struct{}) {
 			}
 			err := w.poll(ctx)
 			pending = false
+			if err == nil {
+				arm(w.cursor)
+			}
 			schedule(err)
 			done <- err
 		case d := <-w.relist:
@@ -305,7 +349,9 @@ func (w *Watcher) Run(ctx context.Context, ready <-chan struct{}) {
 				settle = time.After(w.o.Settle)
 			}
 		case <-pauseChanged:
-			if !w.o.Pause.Paused() {
+			if w.o.Pause.Paused() {
+				disarm()
+			} else {
 				// Catch up with what changed meanwhile.
 				if w.isFeed() && w.cursor != "" {
 					feedDue = true
@@ -328,6 +374,9 @@ func (w *Watcher) Run(ctx context.Context, ready <-chan struct{}) {
 			}
 			dirs = map[string]bool{}
 		case <-connChanged:
+			if w.offline() {
+				disarm()
+			}
 			tryNotify()
 			if w.o.Conn.State() == conn.Online {
 				if failures > 0 {
@@ -336,6 +385,40 @@ func (w *Watcher) Run(ctx context.Context, ready <-chan struct{}) {
 				feedDue = w.isFeed() && w.cursor != ""
 			}
 		}
+	}
+}
+
+// waitTimeout is how long one wait on a service.Waiter feed lasts at
+// most: the longest Dropbox allows. The feed is read when it ends either
+// way, so it is also a slow heartbeat.
+const waitTimeout = 8 * time.Minute
+
+// wait waits once on feed wt for changes after cursor (the feed has been
+// read up to it), and tells Run on woken when the wait ends, unless ctx
+// ended it first: Run ends a wait when it pauses, goes offline, or starts
+// a newer one. A wait that fails is not tried again until Run arms one
+// after the next read of the feed (at the check interval at the latest),
+// so a service that fails at once can't make the watcher spin. Likewise a
+// wait that ends at once because the feed has changes Run hasn't read
+// yet: Settle passes before Run is told, so a burst of changes is read
+// together.
+func (w *Watcher) wait(ctx context.Context, wt service.Waiter, cursor string, woken chan<- struct{}) {
+	if err := wt.Wait(ctx, cursor, waitTimeout); err != nil {
+		if ctx.Err() == nil {
+			w.o.Log.Debug("waiting for remote changes failed; reading the feed at the check interval", "err", err)
+		}
+		return
+	}
+	t := time.NewTimer(w.o.Settle)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return
+	case <-t.C:
+	}
+	select {
+	case woken <- struct{}{}:
+	default: // Run will read the feed anyway
 	}
 }
 
