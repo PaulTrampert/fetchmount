@@ -11,14 +11,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/godbus/dbus/v5"
-
 	"github.com/PaulTrampert/fetchmount/internal/components"
-	"github.com/PaulTrampert/fetchmount/internal/dbusapi"
-	"github.com/PaulTrampert/fetchmount/internal/dbustest"
 )
-
-func noBuildInfo(context.Context, string) (string, string, error) { return "", "", errors.New("unused") }
 
 func writeConfig(t *testing.T, dir string, profiles ...string) string {
 	t.Helper()
@@ -36,33 +30,51 @@ func writeConfig(t *testing.T, dir string, profiles ...string) string {
 	return path
 }
 
-// Profiles come from the config, and running ones from the bus: a daemon
-// whose profile has been removed from the config still shows.
+// Profiles come from the config and the bus, sorted together: a daemon
+// whose profile has been removed from the config still shows. A unit's
+// state wins; a stopped one with a daemon on the bus, or a mount, runs.
 func TestCollect(t *testing.T) {
 	dir := t.TempDir()
-	cfg := writeConfig(t, dir, "work", "home")
-	addr := dbustest.Bus(t)
-	for _, p := range []string{"work", "gone"} {
-		if _, err := dbustest.Conn(t, addr).RequestName(dbusapi.BusName(p), dbus.NameFlagDoNotQueue); err != nil {
-			t.Fatal(err)
-		}
-	}
+	cfg := writeConfig(t, dir, "work", "home", "byhand", "mounted", "broken")
+	units := map[string]string{"work": "running", "home": "stopped", "broken": "failed (exit-code)"}
 	in := Collect(context.Background(), Options{
-		Components: components.Options{Version: "0.0.4", Commit: "abc1234", BuildInfo: noBuildInfo,
-			Bus: dbustest.Conn(t, addr)},
+		Components: components.Report{Version: "0.0.4", Commit: "abc1234", Daemons: []components.Daemon{
+			{Profile: "work", Version: "0.0.4"}, {Profile: "byhand", Version: "0.0.3", Mismatch: true}, {Profile: "gone"}}},
 		ConfigFile: cfg, RemotesFile: "/r/remotes.conf", DataDir: "/d/fetchmount",
+		UnitState: func(_ context.Context, p string) (string, error) {
+			if st, ok := units[p]; ok {
+				return st, nil
+			}
+			return "", errors.New("no unit")
+		},
+		Mounted: func(d string) bool { return d == filepath.Join(dir, "mounted") },
 	})
-	want := []Profile{{"home", true, false}, {"work", true, true}, {"gone", false, true}}
-	if len(in.Profiles) != len(want) {
-		t.Fatalf("profiles %+v, want %+v", in.Profiles, want)
+	type row struct {
+		name, state string
+		configured  bool
+		daemon      string
+	}
+	want := []row{{"broken", "failed (exit-code)", true, ""}, {"byhand", "running", true, "0.0.3"},
+		{"gone", "running", false, ""}, {"home", "stopped", true, ""}, {"mounted", "running", true, ""},
+		{"work", "running", true, "0.0.4"}}
+	var got []row
+	for _, p := range in.Profiles {
+		r := row{p.Name, p.State, p.Configured, ""}
+		if p.Daemon != nil {
+			r.daemon = p.Daemon.Version
+		}
+		got = append(got, r)
+	}
+	if len(got) != len(want) {
+		t.Fatalf("profiles %+v, want %+v", got, want)
 	}
 	for i := range want {
-		if in.Profiles[i] != want[i] {
-			t.Errorf("profile %d: %+v, want %+v", i, in.Profiles[i], want[i])
+		if got[i] != want[i] {
+			t.Errorf("profile %d: %+v, want %+v", i, got[i], want[i])
 		}
 	}
-	if in.ConfigDir != filepath.Dir(cfg) || in.DaemonsUnknown || in.ProfilesError != "" {
-		t.Errorf("config dir %q, daemons unknown %v, error %q", in.ConfigDir, in.DaemonsUnknown, in.ProfilesError)
+	if in.ConfigDir != filepath.Dir(cfg) || in.ProfilesError != "" {
+		t.Errorf("config dir %q, error %q", in.ConfigDir, in.ProfilesError)
 	}
 	if in.Version != "0.0.4" || in.Commit != "abc1234" || in.Components.Version != "0.0.4" {
 		t.Errorf("version %q %q, components' %q", in.Version, in.Commit, in.Components.Version)
@@ -72,22 +84,19 @@ func TestCollect(t *testing.T) {
 	}
 }
 
-// No config yet is no profiles, not an error; a broken one says why.
-// Without a bus, whether a daemon runs is unknown.
-func TestCollectWithoutConfigOrBus(t *testing.T) {
+// No config yet is no profiles, not an error; a broken one says why. With
+// no systemd and no bus, a profile is stopped.
+func TestCollectWithoutConfigOrUnits(t *testing.T) {
 	dir := t.TempDir()
-	o := Options{Components: components.Options{Version: "dev", BuildInfo: noBuildInfo},
-		ConfigFile: filepath.Join(dir, "none.toml")}
+	o := Options{Components: components.Report{Version: "dev"}, ConfigFile: filepath.Join(dir, "none.toml")}
 	in := Collect(context.Background(), o)
-	if len(in.Profiles) != 0 || in.ProfilesError != "" || !in.DaemonsUnknown {
-		t.Errorf("profiles %+v, error %q, daemons unknown %v", in.Profiles, in.ProfilesError, in.DaemonsUnknown)
+	if len(in.Profiles) != 0 || in.ProfilesError != "" || in.Components.Daemons == nil {
+		t.Errorf("profiles %+v, error %q, daemons %v", in.Profiles, in.ProfilesError, in.Components.Daemons)
 	}
 	o.ConfigFile = writeConfig(t, dir, "work")
 	in = Collect(context.Background(), o)
-	var b bytes.Buffer
-	in.WriteText(&b)
-	if !strings.Contains(b.String(), "work  unknown (no session bus)") {
-		t.Errorf("text without a bus:\n%s", b.String())
+	if len(in.Profiles) != 1 || in.Profiles[0].State != "stopped" {
+		t.Errorf("no units: %+v", in.Profiles)
 	}
 	os.WriteFile(o.ConfigFile, []byte("[profiles.x\n"), 0o600)
 	in = Collect(context.Background(), o)
@@ -107,7 +116,10 @@ func sample() Info {
 		}, Daemons: []components.Daemon{{Profile: "work", Version: "0.0.3", Mismatch: true}}},
 		ConfigFile: "/home/u/.config/fetchmount/config.toml", ConfigDir: "/home/u/.config/fetchmount",
 		RemotesFile: "/home/u/.config/fetchmount/remotes.conf", DataDir: "/home/u/.local/state/fetchmount",
-		Profiles: []Profile{{"home", true, false}, {"work", true, true}, {"gone", false, true}},
+		Profiles: []Profile{{Name: "gone", State: "running", Daemon: &components.Daemon{Profile: "gone", Version: "0.0.4"}},
+			{Name: "home", Configured: true, State: "stopped"},
+			{Name: "work", Configured: true, State: "running",
+				Daemon: &components.Daemon{Profile: "work", Version: "0.0.3", Mismatch: true}}},
 	}
 }
 
@@ -134,9 +146,9 @@ This computer:
   Data     /home/u/.local/state/fetchmount
 
 Profiles:
-  home  not running
-  work  running
-  gone  running, not in the config
+  gone  running, fetchmountd 0.0.4
+  home  stopped
+  work  running, fetchmountd 0.0.3, differs from fetchmount 0.0.4
 
 License: MIT. Copyright (c) 2026 Paul Trampert
 It includes rclone, go-fuse and 1 other Go module, each under its own license: see 'fetchmount about --licenses'.

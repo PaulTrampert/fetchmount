@@ -1,11 +1,7 @@
 package main
 
 import (
-	"github.com/godbus/dbus/v5"
 	"github.com/spf13/cobra"
-
-	"github.com/PaulTrampert/fetchmount/internal/components"
-	"github.com/PaulTrampert/fetchmount/internal/version"
 )
 
 // componentsCmd lists fetchmount's installed components and their builds
@@ -21,13 +17,7 @@ func componentsCmd() *cobra.Command {
 			"another install, or a daemon that hasn't restarted since an upgrade.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			o := components.Options{Locations: components.DefaultLocations(), Version: version.Version, Commit: version.Commit}
-			// Without a session bus, no running daemons are listed.
-			if bus, err := dbus.ConnectSessionBus(); err == nil {
-				defer bus.Close()
-				o.Bus = bus
-			}
-			r := components.Collect(cmd.Context(), o)
+			r := collectComponents(cmd.Context())
 			if asJSON {
 				return r.WriteJSON(cmd.OutOrStdout())
 			}

@@ -1,6 +1,6 @@
-// Package icons holds no code: these tests check the hero SVGs (#95), the
-// app icon with fetchmount's name, which the README, the About window and
-// `fetchmount --info` show.
+// Package icons holds the hero's text art for `fetchmount --info`. These
+// tests check the hero SVGs (#95), the app icon with fetchmount's name,
+// which the README, the About window and `fetchmount --info` show.
 package icons
 
 import (
@@ -195,4 +195,17 @@ func luminance(hex string) float64 {
 		return math.Pow((s+0.055)/1.055, 2.4)
 	}
 	return 0.2126*lin(v>>16&0xff) + 0.7152*lin(v>>8&0xff) + 0.0722*lin(v&0xff)
+}
+
+// The colours `fetchmount --info` gives the art are the stacked hero's.
+func TestArtColoursAreTheHeros(t *testing.T) {
+	svg := read(t, "fetchmount-hero-stacked.svg")
+	for _, c := range []string{CloudColour, DriveColour, WordColour} {
+		if !strings.Contains(svg, `fill="`+c+`"`) {
+			t.Errorf("%s is not one of the stacked hero's fills", c)
+		}
+	}
+	if HeroArt != read(t, "fetchmount-hero-stacked.txt") || HeroArtMini != read(t, "fetchmount-hero-stacked-mini.txt") {
+		t.Error("the embedded art is not the files'")
+	}
 }

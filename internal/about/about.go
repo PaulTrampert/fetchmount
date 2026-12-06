@@ -42,6 +42,9 @@ const (
 	Description = "fetchmount makes a folder on a remote store look like a local folder on Linux. " +
 		"Every file and folder shows up straight away, and a file's content is downloaded the first " +
 		"time a program reads it."
+	// Summary is the one-line description: the CLI's help and
+	// `fetchmount --info` give it.
+	Summary = "On-demand sync of remote storage into a local directory"
 	URL     = "https://github.com/PaulTrampert/fetchmount"
 	BugsURL = URL + "/issues"
 	License = "MIT"
@@ -52,7 +55,13 @@ const (
 type Profile struct {
 	Name       string `json:"name"`
 	Configured bool   `json:"configured"`
-	Running    bool   `json:"running"`
+	// State is how its daemon is, as 'profile list' says it: the systemd
+	// unit's state ("running", "stopped", "failed (exit-code)", …), or
+	// "running" when a daemon run by hand is on the bus or serves the
+	// mount.
+	State string `json:"state"`
+	// Daemon is the running daemon's build, when it is on the bus.
+	Daemon *components.Daemon `json:"daemon,omitempty"`
 }
 
 // Module is a third-party Go module linked into the binaries.
@@ -89,9 +98,6 @@ type Info struct {
 	Profiles []Profile `json:"profiles"`
 	// ProfilesError says why the config couldn't be read.
 	ProfilesError string `json:"profiles_error,omitempty"`
-	// DaemonsUnknown is set when there was no session bus to ask which
-	// daemons are running.
-	DaemonsUnknown bool `json:"daemons_unknown,omitempty"`
 
 	// Text is the plain text form (WriteText), for the window's Copy
 	// button.
@@ -100,10 +106,19 @@ type Info struct {
 
 // Options is what Collect needs.
 type Options struct {
-	Components  components.Options
+	// Components is what components.Collect found: the caller collects
+	// it, with the session bus it has (or none).
+	Components  components.Report
 	ConfigFile  string
 	RemotesFile string
 	DataDir     string
+	// UnitState gives a profile's systemd unit state (units.State's
+	// Summary); nil, or an error, when there is no systemd user manager
+	// or no unit.
+	UnitState func(ctx context.Context, profile string) (string, error)
+	// Mounted says whether a fetchmount mount is at a local folder; nil
+	// is never.
+	Mounted func(dir string) bool
 }
 
 // DataDir is where profiles keep their state: config.StateDir's parent.
@@ -123,39 +138,83 @@ func Collect(ctx context.Context, o Options) Info {
 		Copyright:   copyright(fetchmount.License),
 		LicenseText: fetchmount.License,
 		ThirdParty:  Modules(ThirdParty),
+		Components:  o.Components,
 		ConfigFile:  o.ConfigFile, ConfigDir: filepath.Dir(o.ConfigFile),
 		RemotesFile: o.RemotesFile, DataDir: o.DataDir,
 		Profiles: []Profile{},
 	}
-	in.Components = components.Collect(ctx, o.Components)
-	in.DaemonsUnknown = o.Components.Bus == nil
-
-	running := map[string]bool{}
-	for _, d := range in.Components.Daemons {
-		running[d.Profile] = true
+	if in.Components.Daemons == nil {
+		in.Components.Daemons = []components.Daemon{}
 	}
-	cfg, err := config.Load(o.ConfigFile)
-	switch {
-	case errors.Is(err, fs.ErrNotExist):
-		// No profile added yet.
-	case err != nil:
+	profiles, err := profileStates(ctx, o, in.Components.Daemons)
+	if err != nil {
 		in.ProfilesError = err.Error()
-	default:
-		for _, p := range cfg.Profiles {
-			in.Profiles = append(in.Profiles, Profile{Name: p.Name, Configured: true, Running: running[p.Name]})
-			delete(running, p.Name)
-		}
-	}
-	sort.Slice(in.Profiles, func(i, j int) bool { return in.Profiles[i].Name < in.Profiles[j].Name })
-	var rest []string
-	for p := range running {
-		rest = append(rest, p)
-	}
-	sort.Strings(rest)
-	for _, p := range rest {
-		in.Profiles = append(in.Profiles, Profile{Name: p, Running: true})
+	} else {
+		in.Profiles = profiles
 	}
 	return in
+}
+
+// profileStates says how each profile's daemon is, sorted by name. A
+// daemon run by hand is running even when systemd says its unit is
+// stopped; one on the bus for a profile not in this config file is listed
+// too.
+func profileStates(ctx context.Context, o Options, daemons []components.Daemon) ([]Profile, error) {
+	cfg, err := config.Load(o.ConfigFile)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return nil, err
+	}
+	onBus := map[string]*components.Daemon{}
+	for i := range daemons {
+		onBus[daemons[i].Profile] = &daemons[i]
+	}
+	configured := func(n string) *config.Profile {
+		if cfg == nil {
+			return nil
+		}
+		return cfg.Profiles[n]
+	}
+	var names []string
+	if cfg != nil {
+		for n := range cfg.Profiles {
+			names = append(names, n)
+		}
+	}
+	for n := range onBus {
+		if configured(n) == nil {
+			names = append(names, n)
+		}
+	}
+	sort.Strings(names)
+	rows := []Profile{}
+	for _, n := range names {
+		p := Profile{Name: n, Configured: configured(n) != nil, State: "stopped", Daemon: onBus[n]}
+		if o.UnitState != nil {
+			if st, err := o.UnitState(ctx, n); err == nil {
+				p.State = st
+			}
+		}
+		if p.State == "stopped" {
+			if p.Daemon != nil {
+				p.State = "running"
+			} else if c := configured(n); c != nil && o.Mounted != nil && o.Mounted(c.Local) {
+				p.State = "running"
+			}
+		}
+		rows = append(rows, p)
+	}
+	return rows, nil
+}
+
+// Build describes a version and commit: "1.2.3 (abc1234)".
+func Build(version, commit string) string {
+	if version == "" {
+		version = "unknown"
+	}
+	if commit != "" {
+		version += " (" + commit + ")"
+	}
+	return version
 }
 
 // copyright is the license's copyright line.
@@ -193,18 +252,8 @@ func Modules(notices string) []Module {
 // WriteText writes the information as plain text, for people and bug
 // reports.
 func (in Info) WriteText(w io.Writer) error {
-	or := func(s, def string) string {
-		if s == "" {
-			return def
-		}
-		return s
-	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "%s %s", in.Name, or(in.Version, "(unknown version)"))
-	if in.Commit != "" {
-		fmt.Fprintf(&b, " (%s)", in.Commit)
-	}
-	fmt.Fprintf(&b, "\n%s\n\n", in.Description)
+	fmt.Fprintf(&b, "%s %s\n%s\n\n", in.Name, Build(in.Version, in.Commit), in.Description)
 	fmt.Fprintf(&b, "Website:      %s\nReport bugs:  %s\n\n", in.URL, in.BugsURL)
 
 	b.WriteString("Components:\n")
@@ -231,7 +280,7 @@ func (in Info) WriteText(w io.Writer) error {
 	}
 	tw = tabwriter.NewWriter(&b, 0, 4, 2, ' ', 0)
 	for _, p := range in.Profiles {
-		fmt.Fprintf(tw, "  %s\t%s\n", p.Name, in.profileState(p))
+		fmt.Fprintf(tw, "  %s\t%s\n", p.Name, in.ProfileText(p))
 	}
 	tw.Flush()
 
@@ -276,16 +325,17 @@ func (in Info) includes() string {
 	return strings.Join(names, ", ") + " and " + modules(other)
 }
 
-func (in Info) profileState(p Profile) string {
-	switch {
-	case !p.Configured:
-		return "running, not in the config"
-	case p.Running:
-		return "running"
-	case in.DaemonsUnknown:
-		return "unknown (no session bus)"
+// ProfileText says how a profile's daemon is, with the running daemon's
+// build and whether it differs from the CLI's.
+func (in Info) ProfileText(p Profile) string {
+	v := p.State
+	if d := p.Daemon; d != nil {
+		v += ", fetchmountd " + Build(d.Version, d.Commit)
+		if d.Mismatch {
+			v += ", differs from fetchmount " + Build(in.Version, "")
+		}
 	}
-	return "not running"
+	return v
 }
 
 // WriteJSON writes the information as one JSON object, with its text

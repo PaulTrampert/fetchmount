@@ -43,8 +43,9 @@ ABOUT = {
         "daemons": [{"profile": "work", "version": "0.0.3", "commit": "0000000", "mismatch": True}]},
     "config_file": "/home/u/.config/fetchmount/config.toml", "config_dir": "/home/u/.config/fetchmount",
     "remotes_file": "/home/u/.config/fetchmount/remotes.conf", "data_dir": "/home/u/.local/state/fetchmount",
-    "profiles": [{"name": "home", "configured": True, "running": False},
-                 {"name": "work", "configured": True, "running": True}],
+    "profiles": [{"name": "gone", "configured": False, "state": "running"},
+                 {"name": "home", "configured": True, "state": "failed (exit-code)"},
+                 {"name": "work", "configured": True, "state": "running"}],
     "text": "fetchmount 0.0.4 (abc1234)\n…the text form…\n",
 }
 
@@ -343,7 +344,8 @@ class WindowTest(unittest.TestCase):
         self.assertEqual(d.findChild(QLabel, "data-dir").text(), "/home/u/.local/state/fetchmount")
         profiles = d.findChild(QTreeWidget, "profiles")
         self.assertEqual([(profiles.topLevelItem(i).text(0), profiles.topLevelItem(i).text(1))
-                          for i in range(profiles.topLevelItemCount())], [("home", "Not running"), ("work", "Running")])
+                          for i in range(profiles.topLevelItemCount())], [("gone", "Running, not in the config"), ("home", "Failed (exit-code)"),
+                                                            ("work", "Running")])
         # Licenses: the summary names what's included; the texts are read
         # once the tab is opened.
         self.assertIn("rclone, go-fuse and 1 other Go module", d.findChild(QLabel, "licenses-summary").text())

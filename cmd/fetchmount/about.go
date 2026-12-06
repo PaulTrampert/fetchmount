@@ -1,6 +1,8 @@
 package main
 
 import (
+	"context"
+
 	"github.com/godbus/dbus/v5"
 	"github.com/spf13/cobra"
 
@@ -13,7 +15,8 @@ import (
 // aboutCmd prints what the About window shows (package about): what
 // fetchmount is, its components and their versions, its license, and
 // this install's directories and profiles. The JSON form is what the
-// window reads.
+// window reads. `fetchmount --info` (info.go) shows the same, collected
+// the same way (collectAbout), beside fetchmount's icon.
 func aboutCmd(rf remoteFlags) *cobra.Command {
 	var asJSON, licenses bool
 	cmd := &cobra.Command{
@@ -28,16 +31,7 @@ func aboutCmd(rf remoteFlags) *cobra.Command {
 			if licenses {
 				return about.WriteLicenses(cmd.OutOrStdout())
 			}
-			o := about.Options{Components: components.Options{Locations: components.DefaultLocations(),
-				Version: version.Version, Commit: version.Commit}, ConfigFile: *rf.cfgPath}
-			// Without a session bus, which daemons run is unknown.
-			if bus, err := dbus.ConnectSessionBus(); err == nil {
-				defer bus.Close()
-				o.Components.Bus = bus
-			}
-			o.RemotesFile, _ = remotecfg.DefaultPath(*rf.rcloneCfg)
-			o.DataDir, _ = about.DataDir()
-			in := about.Collect(cmd.Context(), o)
+			in := collectAbout(cmd.Context(), *rf.cfgPath, *rf.rcloneCfg)
 			if asJSON {
 				return in.WriteJSON(cmd.OutOrStdout())
 			}
@@ -48,4 +42,34 @@ func aboutCmd(rf remoteFlags) *cobra.Command {
 	cmd.Flags().BoolVar(&licenses, "licenses", false, "print the license texts")
 	cmd.MarkFlagsMutuallyExclusive("json", "licenses")
 	return cmd
+}
+
+// collectAbout gathers what `fetchmount about` and `fetchmount --info`
+// show, with the CLI's own settings: the components, the systemd user
+// manager for the profiles' unit states, and the mounts.
+func collectAbout(ctx context.Context, cfgPath, rcloneCfg string) about.Info {
+	o := about.Options{Components: collectComponents(ctx), ConfigFile: cfgPath, Mounted: mountedAt}
+	o.RemotesFile, _ = remotecfg.DefaultPath(rcloneCfg)
+	o.DataDir, _ = about.DataDir()
+	if m, err := connectUnits(ctx); err == nil {
+		defer m.Close()
+		o.UnitState = func(ctx context.Context, profile string) (string, error) {
+			st, err := m.State(ctx, profile)
+			return st.Summary(), err
+		}
+	}
+	return about.Collect(ctx, o)
+}
+
+// collectComponents lists the installed components and running daemons
+// with the CLI's own settings (a variable for tests, which mustn't find
+// the host's).
+var collectComponents = func(ctx context.Context) components.Report {
+	o := components.Options{Locations: components.DefaultLocations(), Version: version.Version, Commit: version.Commit}
+	// Without a session bus, no running daemons are listed.
+	if bus, err := dbus.ConnectSessionBus(); err == nil {
+		defer bus.Close()
+		o.Bus = bus
+	}
+	return components.Collect(ctx, o)
 }

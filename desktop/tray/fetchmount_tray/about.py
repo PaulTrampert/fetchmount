@@ -238,14 +238,12 @@ class AboutDialog(QDialog):
         profiles.setHeaderLabels(["Profile", "Daemon"])
         profiles.header().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
         for p in info.get("profiles") or []:
+            # As `fetchmount profile list` says it: running, stopped,
+            # failed (…).
+            state = p.get("state") or "unknown"
+            state = state[:1].upper() + state[1:]
             if not p.get("configured"):
-                state = "Running, not in the config"
-            elif p.get("running"):
-                state = "Running"
-            elif info.get("daemons_unknown"):
-                state = "Unknown"
-            else:
-                state = "Not running"
+                state += ", not in the config"
             item = QTreeWidgetItem([p["name"], state])
             item.setIcon(0, QIcon.fromTheme("folder-cloud", QIcon.fromTheme("folder")))
             profiles.addTopLevelItem(item)
