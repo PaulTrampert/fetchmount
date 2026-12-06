@@ -177,8 +177,9 @@ func (w *Watcher) applyChanges(ctx context.Context, changes []service.Change) er
 	}
 	// While the directories items moved into are listed, the places
 	// they left keep them (hold): a folder may be listed before the new
-	// folder below it that one of its children moved into. Those places
-	// are listed again at the end, without holding anything.
+	// folder below it that one of its children moved into, a move the
+	// feed may not have reported yet. Those places are listed again at
+	// the end, without holding anything.
 	var held sync.Map
 	unlisted := func(c *store.Node) bool { return !c.Listed }
 	pass := func(dirs []int64, hold bool) error {
@@ -189,7 +190,7 @@ func (w *Watcher) applyChanges(ctx context.Context, changes []service.Change) er
 			if !hold {
 				return entries, nil
 			}
-			out, n, err := w.holdMoved(ctx, dir, entries, moved)
+			out, n, err := w.holdMoved(ctx, dir, entries)
 			if n > 0 {
 				held.Store(dir, true)
 			}
@@ -231,14 +232,14 @@ func isHeld(m *sync.Map, id int64) bool {
 	return ok
 }
 
-// holdMoved adds to directory dir's listing the children it no longer
-// has that the feed says moved elsewhere, unchanged, so applying the
-// listing doesn't delete them before their new place is listed. It
-// returns how many it held.
-func (w *Watcher) holdMoved(ctx context.Context, dir int64, entries []store.Entry, moved map[string]string) ([]store.Entry, int, error) {
-	if len(moved) == 0 {
-		return entries, 0, nil
-	}
+// holdMoved adds to directory dir's listing the children with an item
+// ID it no longer has, unchanged, so applying the listing doesn't delete
+// them before their new place, if they have one, is listed. That holds
+// the ones the feed says moved, and also the ones it hasn't reported
+// yet: a folder moved into a new folder after the feed reported the new
+// folder (#86), or Drive's eventual consistency. It returns how many it
+// held.
+func (w *Watcher) holdMoved(ctx context.Context, dir int64, entries []store.Entry) ([]store.Entry, int, error) {
 	kids, err := w.o.DB.Children(ctx, dir)
 	if err != nil {
 		return nil, 0, err
@@ -252,9 +253,6 @@ func (w *Watcher) holdMoved(ctx context.Context, dir int64, entries []store.Entr
 	n := 0
 	for _, k := range kids {
 		if k.RemoteID == "" || listed[k.RemoteID] {
-			continue
-		}
-		if _, ok := moved[k.RemoteID]; !ok {
 			continue
 		}
 		name := k.RemoteName
