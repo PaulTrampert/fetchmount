@@ -200,7 +200,7 @@ func Open(ctx context.Context, spec string, env service.Env) (*Rclone, error) {
 		return nil, fmt.Errorf("remote %q: %w", spec, err)
 	}
 	r := Wrap(f)
-	env.Fs = f
+	env.Fs, env.Spec = f, spec
 	if r.svc, err = service.Open(ctx, env); err != nil {
 		return nil, fmt.Errorf("remote %q: %w", spec, err)
 	}
