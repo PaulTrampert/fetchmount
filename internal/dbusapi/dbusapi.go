@@ -21,6 +21,9 @@
 //	                                 s), kind, path, destination, error
 //	ResetFolderIcon()                set the folder's icon for KDE again, over
 //	                                 the user's (fetchmount folder-icon reset)
+//	FolderMetadataChanged()          the folder's GVfs metadata changed (the
+//	                                 GTK extension set its icon): make file
+//	                                 managers showing it read it again
 //
 //	signal StatusChanged(as paths)   batched, at most 10 per second
 //	signal ConflictDetected(s path, s kind)
@@ -106,6 +109,10 @@ type Backend interface {
 	// ResetFolderIcon resolves the folder's icon again and sets it, over
 	// one the user chose, and tells file managers.
 	ResetFolderIcon(ctx context.Context) error
+	// FolderMetadataChanged makes file managers that show the folder
+	// (in its parent) read its info again: a change to the mount root
+	// raises no inotify event they would see.
+	FolderMetadataChanged(ctx context.Context) error
 }
 
 // Service exports the API for one profile.
@@ -435,6 +442,10 @@ func (a api) Pause(paused bool) *dbus.Error {
 
 func (a api) ResetFolderIcon() *dbus.Error {
 	return dbusErr(a.s.b.ResetFolderIcon(context.Background()))
+}
+
+func (a api) FolderMetadataChanged() *dbus.Error {
+	return dbusErr(a.s.b.FolderMetadataChanged(context.Background()))
 }
 
 // ActivityEntry is one GetActivity result.

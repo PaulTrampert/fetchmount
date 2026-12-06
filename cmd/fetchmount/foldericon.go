@@ -84,6 +84,12 @@ func resetFolderIcon(cmd *cobra.Command, p *config.Profile, name string) error {
 	if mountedAt(p.Local) {
 		return fmt.Errorf("%s is mounted, but its daemon doesn't answer on the session bus", p.Local)
 	}
+	// GNOME Files shows the GVfs icon cleared above only once it reads the
+	// folder again: raise an event in its parent's watch (the daemon does
+	// the same through the mount when it runs).
+	if err := backing.TouchPath(p.Local); err != nil && !errors.Is(err, os.ErrNotExist) {
+		fmt.Fprintf(cmd.ErrOrStderr(), "Not telling file managers that the folder changed: %v\n", err)
+	}
 	if _, err := os.Stat(filepath.Join(p.Local, backing.InternalDir)); err != nil {
 		// Never started: the daemon writes it when it first starts.
 		return nil

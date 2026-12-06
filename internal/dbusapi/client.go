@@ -110,6 +110,12 @@ func (c *Client) ResetFolderIcon(ctx context.Context) error {
 	return c.call(ctx, "ResetFolderIcon").Err
 }
 
+// FolderMetadataChanged makes file managers read the folder's GVfs
+// metadata again.
+func (c *Client) FolderMetadataChanged(ctx context.Context) error {
+	return c.call(ctx, "FolderMetadataChanged").Err
+}
+
 // Activity returns the recent events, newest first.
 func (c *Client) Activity(ctx context.Context) ([]ActivityEntry, error) {
 	var out []ActivityEntry

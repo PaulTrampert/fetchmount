@@ -5,6 +5,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"unsafe"
+
+	"golang.org/x/sys/unix"
 
 	"github.com/PaulTrampert/fetchmount/internal/foldericon"
 )
@@ -81,10 +84,14 @@ func TestFolderIconResetStopped(t *testing.T) {
 	os.WriteFile(filepath.Join(local, ".directory"), []byte("[Desktop Entry]\nIcon=folder-red\n"), 0o644)
 	set(local, gvfsIcon, "folder-music")
 	set(local, gvfsOurs, "folder-remote")
+	attrib := watchAttrib(t, local)
 
 	out, err := run("", "folder-icon", "reset", "work")
 	if err != nil {
 		t.Fatalf("reset: %v\n%s", err, out)
+	}
+	if !attrib() {
+		t.Error("no IN_ATTRIB for the folder in its parent: GNOME Files would keep showing the old icon")
 	}
 	if !strings.Contains(out, "folder-cloud") {
 		t.Errorf("output: %s", out)
@@ -174,5 +181,32 @@ func TestProfileRemoveGTKFolderIcon(t *testing.T) {
 				t.Errorf("marker left: %q", got)
 			}
 		})
+	}
+}
+
+// watchAttrib watches dir's parent; the function returned says whether
+// an IN_ATTRIB event for dir came since.
+func watchAttrib(t *testing.T, dir string) func() bool {
+	t.Helper()
+	in, err := unix.InotifyInit1(unix.IN_CLOEXEC | unix.IN_NONBLOCK)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { unix.Close(in) })
+	if _, err := unix.InotifyAddWatch(in, filepath.Dir(dir), unix.IN_ATTRIB); err != nil {
+		t.Fatal(err)
+	}
+	return func() bool {
+		buf := make([]byte, 64*1024)
+		n, _ := unix.Read(in, buf)
+		for off := 0; off+unix.SizeofInotifyEvent <= n; {
+			ev := (*unix.InotifyEvent)(unsafe.Pointer(&buf[off]))
+			name := buf[off+unix.SizeofInotifyEvent : off+unix.SizeofInotifyEvent+int(ev.Len)]
+			if strings.TrimRight(string(name), "\x00") == filepath.Base(dir) {
+				return true
+			}
+			off += unix.SizeofInotifyEvent + int(ev.Len)
+		}
+		return false
 	}
 }
