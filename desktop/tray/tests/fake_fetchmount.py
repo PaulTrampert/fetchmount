@@ -9,6 +9,7 @@ Its state is a JSON file ($FAKE_FETCHMOUNT_STATE) the test writes:
     ls       "remote:path" -> entries for `remote ls --json`; missing: fails
     scripts  "add" | "reconnect" -> the JSON lines to play; a question
              waits for an answer
+    diagnostics  what `diagnostics` prints
     fail     command words ("init", "start", …) -> error message
 
 Every call is appended to the state's "calls": its arguments, the settings
@@ -82,6 +83,8 @@ def main(args):
             print(f'Error: no remote "{words[2]}"', file=sys.stderr)
             return 1
         out(st["shows"][words[2]])
+    elif key == "diagnostics":
+        print(st.get("diagnostics", ""), flush=True)
     elif key == "remote ls":
         if words[2] not in st.get("ls", {}):
             print(f"Error: listing {words[2]}: ssh: unable to authenticate", file=sys.stderr)
