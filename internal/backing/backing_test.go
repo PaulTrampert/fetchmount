@@ -11,6 +11,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unsafe"
+
+	"golang.org/x/sys/unix"
 )
 
 func TestOpenRefusesForeignDirectory(t *testing.T) {
@@ -208,5 +211,60 @@ func TestTrash(t *testing.T) {
 	names, _ := d.readDir(TrashDir)
 	if len(names) != 1 || !strings.HasSuffix(names[0], "-g") {
 		t.Errorf("after cleaning: %v (want only the recent g)", names)
+	}
+}
+
+// Touch must raise IN_ATTRIB in the parent's watch, named after the root,
+// and leave the times as they were.
+func TestTouch(t *testing.T) {
+	parent := t.TempDir()
+	root := filepath.Join(parent, "Cloud")
+	if err := os.Mkdir(root, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	d, err := Open(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	before, err := d.Stat("")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for name, touch := range map[string]func() error{
+		"Touch":     d.Touch,
+		"TouchPath": func() error { return TouchPath(root) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			in, err := unix.InotifyInit1(unix.IN_CLOEXEC | unix.IN_NONBLOCK)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer unix.Close(in)
+			if _, err := unix.InotifyAddWatch(in, parent, unix.IN_ATTRIB); err != nil {
+				t.Fatal(err)
+			}
+			if err := touch(); err != nil {
+				t.Fatal(err)
+			}
+			buf := make([]byte, 4096)
+			n, err := unix.Read(in, buf)
+			if err != nil {
+				t.Fatalf("no inotify event: %v", err)
+			}
+			ev := (*unix.InotifyEvent)(unsafe.Pointer(&buf[0]))
+			got := strings.TrimRight(string(buf[unix.SizeofInotifyEvent:unix.SizeofInotifyEvent+ev.Len]), "\x00")
+			if n < unix.SizeofInotifyEvent || ev.Mask&unix.IN_ATTRIB == 0 || got != "Cloud" {
+				t.Errorf("event %#x %q, want IN_ATTRIB Cloud", ev.Mask, got)
+			}
+			after, err := d.Stat("")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if after.Atim != before.Atim || after.Mtim != before.Mtim {
+				t.Errorf("times changed: %v %v, were %v %v", after.Atim, after.Mtim, before.Atim, before.Mtim)
+			}
+		})
 	}
 }

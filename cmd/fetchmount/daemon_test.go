@@ -93,6 +93,8 @@ func (f *fakeDaemon) Pause(ctx context.Context, paused bool) error {
 	return nil
 }
 
+func (f *fakeDaemon) FolderMetadataChanged(ctx context.Context) error { return nil }
+
 func (f *fakeDaemon) ResetFolderIcon(ctx context.Context) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()

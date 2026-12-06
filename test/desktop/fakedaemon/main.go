@@ -138,6 +138,11 @@ func (f *fake) ResetFolderIcon(ctx context.Context) error {
 	return nil
 }
 
+func (f *fake) FolderMetadataChanged(ctx context.Context) error {
+	f.logCall("FolderMetadataChanged")
+	return nil
+}
+
 func (f *fake) Activity(ctx context.Context) ([]activity.Event, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()

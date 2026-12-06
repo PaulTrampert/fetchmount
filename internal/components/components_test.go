@@ -202,6 +202,7 @@ func (daemon) Info(context.Context) (map[string]any, error)         { return nil
 func (daemon) Pause(context.Context, bool) error                    { return nil }
 func (daemon) Activity(context.Context) ([]activity.Event, error)   { return nil, nil }
 func (daemon) ResetFolderIcon(context.Context) error                { return nil }
+func (daemon) FolderMetadataChanged(context.Context) error          { return nil }
 
 // oldDaemon is a daemon's API from before GetVersion.
 type oldDaemon struct{}

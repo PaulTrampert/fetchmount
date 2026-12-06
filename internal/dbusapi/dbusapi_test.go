@@ -29,6 +29,8 @@ type fake struct {
 	freed    []string
 	// iconResets counts ResetFolderIcon calls.
 	iconResets int
+	// metadataChanges counts FolderMetadataChanged calls.
+	metadataChanges int
 }
 
 func (f *fake) Pin(ctx context.Context, rel string, pinned bool) error {
@@ -58,6 +60,13 @@ func (f *fake) Pause(ctx context.Context, paused bool) error {
 func (f *fake) ResetFolderIcon(ctx context.Context) error {
 	f.mu.Lock()
 	f.iconResets++
+	f.mu.Unlock()
+	return nil
+}
+
+func (f *fake) FolderMetadataChanged(ctx context.Context) error {
+	f.mu.Lock()
+	f.metadataChanges++
 	f.mu.Unlock()
 	return nil
 }
@@ -433,6 +442,14 @@ func TestPauseAndActivity(t *testing.T) {
 	f.mu.Lock()
 	if f.iconResets != 1 {
 		t.Errorf("ResetFolderIcon called %d times", f.iconResets)
+	}
+	f.mu.Unlock()
+	if err := c.FolderMetadataChanged(ctx); err != nil {
+		t.Fatal(err)
+	}
+	f.mu.Lock()
+	if f.metadataChanges != 1 {
+		t.Errorf("FolderMetadataChanged called %d times", f.metadataChanges)
 	}
 	f.mu.Unlock()
 	evs, err := c.Activity(ctx)

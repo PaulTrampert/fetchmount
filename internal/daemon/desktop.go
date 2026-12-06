@@ -46,6 +46,9 @@ type desktop struct {
 	// resetIcon writes the root .directory with force (set once mounted,
 	// while the D-Bus API may already be called).
 	resetIcon atomic.Pointer[func() error]
+	// touchRoot is backing.Dir.Touch on the store under the mount (set
+	// once mounted: before, the parent's entry is the store itself).
+	touchRoot atomic.Pointer[func() error]
 
 	bus *dbus.Conn
 	svc *dbusapi.Service
@@ -133,7 +136,28 @@ func (d *desktop) ResetFolderIcon(ctx context.Context) error {
 		return err
 	}
 	d.folderIconChanged()
+	// The CLI has cleared the GVfs metadata: GNOME Files shows the
+	// cleared icon only once it reads the folder again. The extension
+	// sets its own icon after the StatusChanged above, and asks for the
+	// same; this one matters when it sets none.
+	if err := d.FolderMetadataChanged(ctx); err != nil {
+		d.log.Warn("telling file managers the folder changed", "err", err)
+	}
 	return nil
+}
+
+// FolderMetadataChanged implements dbusapi.Backend. GNOME Files (and the
+// other GTK file managers) keep a file's info, its GVfs metadata with
+// it, until a file monitor event for it or a reload; setting metadata
+// raises no event, and a change to the mount root reaches no inotify
+// watch on its parent. Touching the directory underneath the mount does:
+// it is the parent's entry for the folder.
+func (d *desktop) FolderMetadataChanged(ctx context.Context) error {
+	touch := d.touchRoot.Load()
+	if touch == nil {
+		return errors.New("the folder isn't mounted yet")
+	}
+	return (*touch)()
 }
 
 // conflict is the node manager's OnConflict (called with its lock held).

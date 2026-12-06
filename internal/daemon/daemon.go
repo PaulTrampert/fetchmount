@@ -213,6 +213,8 @@ func Run(ctx context.Context, o Options) error {
 		return nil
 	}
 	desk.resetIcon.Store(&resetIcon)
+	touchRoot := back.Touch
+	desk.touchRoot.Store(&touchRoot)
 	nodes.OnConflict = desk.conflict
 	nodes.OnResolved = desk.resolved
 	log.Info("mounted", "local", p.Local, "remote", p.Remote)
