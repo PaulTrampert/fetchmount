@@ -71,7 +71,10 @@ type Hydrator struct {
 	inflight   map[int64]*call
 	refreshing map[int64]bool
 	refreshSem chan struct{} // bounds concurrent refreshes
-	wg         sync.WaitGroup
+	// idle is closed when the last refresh running finishes (nil while
+	// none is). Not a WaitGroup: a refresh may start while Wait waits,
+	// which a WaitGroup doesn't allow (the race detector caught it, #86).
+	idle chan struct{}
 	// Relist, if set, asks for a remote directory to be listed again
 	// (the watcher's Relist): called when a file to download is gone.
 	Relist func(dir string)
@@ -111,14 +114,19 @@ func (h *Hydrator) Refresh(id int64) {
 		h.mu.Unlock()
 		return
 	}
+	if len(h.refreshing) == 0 {
+		h.idle = make(chan struct{})
+	}
 	h.refreshing[id] = true
-	h.wg.Add(1)
 	h.mu.Unlock()
 	go func() {
-		defer h.wg.Done()
 		defer func() {
 			h.mu.Lock()
 			delete(h.refreshing, id)
+			if len(h.refreshing) == 0 {
+				close(h.idle)
+				h.idle = nil
+			}
 			h.mu.Unlock()
 		}()
 		h.refreshSem <- struct{}{}
@@ -167,8 +175,19 @@ func (h *Hydrator) writeLink(ctx context.Context, n *store.Node,
 	return commit(ctx, tmp, rel, v)
 }
 
-// Wait waits for background refreshes to finish (tests).
-func (h *Hydrator) Wait() { h.wg.Wait() }
+// Wait waits until no background refresh is running (tests), including
+// any that start meanwhile.
+func (h *Hydrator) Wait() {
+	for {
+		h.mu.Lock()
+		idle := h.idle
+		h.mu.Unlock()
+		if idle == nil {
+			return
+		}
+		<-idle
+	}
+}
 
 // Ensure makes sure node id's content is local, downloading it if needed.
 // It returns when the content is available, the download fails, or ctx
