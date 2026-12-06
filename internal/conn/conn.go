@@ -98,6 +98,13 @@ type Options struct {
 	// becomes Offline or AuthFailed, e.g. to drop connections that may be
 	// stuck, or that hold the old credentials.
 	OnOffline func()
+	// OnOnline is called (likewise) each time the state becomes Online
+	// after Offline or AuthFailed, e.g. to drop the connection the probes
+	// used during the outage: rclone retries a failed request inside the
+	// call, backing off a little more each time, so the probe that ended
+	// the outage leaves its connection pacing every request by up to
+	// seconds (issue #112). Not after Throttled: that backoff is wanted.
+	OnOnline func()
 	// IsAuth tells a failed probe that the remote refused the credentials
 	// apart from one that couldn't reach it. Nil: never.
 	IsAuth func(error) bool
@@ -318,7 +325,7 @@ func (m *Monitor) set(s State) {
 	}
 	old := m.state
 	m.state = s
-	close(m.changed)
+	changed := m.changed
 	m.changed = make(chan struct{})
 	if s == Online {
 		m.backoff = m.o.MinBackoff
@@ -327,9 +334,15 @@ func (m *Monitor) set(s State) {
 	m.mu.Unlock()
 
 	m.o.Log.Info("connectivity changed", "from", old, "to", s)
-	if s.Down() && m.o.OnOffline != nil {
+	switch {
+	case s.Down() && m.o.OnOffline != nil:
 		m.o.OnOffline()
+	case old.Down() && s == Online && m.o.OnOnline != nil:
+		m.o.OnOnline()
 	}
+	// Only now are the waiters woken (Watch): those that start a request
+	// at once get the connection OnOffline or OnOnline left them.
+	close(changed)
 	for _, f := range subs {
 		f(s)
 	}
