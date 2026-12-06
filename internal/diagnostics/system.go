@@ -98,7 +98,10 @@ var probes = []probe{
 	{name: "systemd", title: "systemd", cmd: []string{"systemctl", "--version"}},
 	{name: "dbus-broker", title: "D-Bus broker", cmd: []string{"dbus-broker", "--version"}},
 	{name: "dbus-daemon", title: "D-Bus daemon", cmd: []string{"dbus-daemon", "--version"}},
-	{name: "plasma", title: "KDE Plasma", cmd: []string{"plasmashell", "--version"}, qt: true},
+	// Not plasmashell --version: without a display it crashes (Fedora
+	// 43, Plasma 6.5), which leaves a core dump and a crash report.
+	// libplasma is released with Plasma, under its version.
+	{name: "plasma", title: "KDE Plasma", lib: "libPlasma"},
 	{name: "kio", title: "KDE Frameworks (KIO)", lib: "libKF6KIOCore"},
 	{name: "dolphin", title: "Dolphin", cmd: []string{"dolphin", "--version"}, qt: true},
 	{name: "gnome-shell", title: "GNOME Shell", cmd: []string{"gnome-shell", "--version"}},

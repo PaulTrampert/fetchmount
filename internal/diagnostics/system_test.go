@@ -44,9 +44,8 @@ func TestSystem(t *testing.T) {
 	script("fusermount3", `echo "fusermount3 version: 3.16.2"`)
 	script("systemctl", `echo "systemd 257 (257.5-1.fc43)"; echo "+PAM +AUDIT"`)
 	script("dbus-broker", `echo "dbus-broker 36"; echo "Enabled features: -"`)
-	// Qt programs are told to use the offscreen platform.
-	script("plasmashell", `[ "$QT_QPA_PLATFORM" = offscreen ] || exit 3; echo "plasmashell 6.3.4"`)
-	// Some programs say their version on stderr.
+	// Qt programs are told to use the offscreen platform. Some say their
+	// version on stderr.
 	script("dolphin", `[ "$QT_QPA_PLATFORM" = offscreen ] || exit 3; echo "dolphin 24.12.3" >&2`)
 	script("python3", `if [ "$1" = --version ]; then echo "Python 3.13.2"; else echo "Traceback: no module named PySide6" >&2; exit 1; fi`)
 	// A program that fails: it's installed, with an error.
@@ -63,6 +62,8 @@ func TestSystem(t *testing.T) {
 	write(t, filepath.Join(lib, "libfuse3.so.3.17.0"), "", 0o755)
 	write(t, filepath.Join(lib64, "libglib-2.0.so.0.8400.1"), "", 0o755)
 	write(t, filepath.Join(lib64, "libQt6Core.so.6.9.0"), "", 0o755)
+	write(t, filepath.Join(lib64, "libPlasma.so.6.3.4"), "", 0o755)
+	link(t, "libPlasma.so.6.3.4", filepath.Join(lib64, "libPlasma.so.7"))
 	write(t, filepath.Join(lib, "libKF6KIOCore.so.6.12.0"), "", 0o755)
 	// Only a link: not a library's real name.
 	link(t, "libKF6KIOCore.so.6.12.0", filepath.Join(lib64, "libKF6KIOCore.so.6"))
