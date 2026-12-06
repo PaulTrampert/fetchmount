@@ -194,7 +194,7 @@ func (w *Worker) Run(ctx context.Context) {
 			w.sleep(ctx, d)
 			continue
 		}
-		if err := w.db.ClaimOp(ctx, op.ID); err != nil {
+		if err := w.db.ClaimOp(ctx, op); err != nil {
 			continue
 		}
 		w.process(ctx, op)

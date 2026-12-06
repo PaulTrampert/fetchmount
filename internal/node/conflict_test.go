@@ -48,7 +48,7 @@ func csetup(t *testing.T) (*env, *store.Op, *[]*store.Conflict, *[]int64) {
 	if err != nil || op.Kind != store.OpUpload {
 		t.Fatal(op, err)
 	}
-	e.db.ClaimOp(ctx, op.ID)
+	e.db.ClaimOp(ctx, op)
 	var cs []*store.Conflict
 	e.m.OnConflict = func(c *store.Conflict) { cs = append(cs, c) }
 	return e, op, &cs, stale

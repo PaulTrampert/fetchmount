@@ -280,9 +280,20 @@ func hasAncestor(set map[string]bool, p string) bool {
 	return false
 }
 
-// ClaimOp marks an op as running, so it isn't merged with or dropped.
-func (d *DB) ClaimOp(ctx context.Context, id int64) error {
-	res, err := d.db.ExecContext(ctx, `UPDATE outbox SET running = 1 WHERE id = ?`, id)
+// ClaimOp marks op, as read from the queue, as running, so it isn't merged
+// with or dropped. ErrNotFound means it is no longer queued: dropped or
+// merged since it was read.
+//
+// The row must still be the same op, not just have the same ID: SQLite
+// reuses the ID of the last row once it is deleted. An editor's save
+// deletes a queued delete of the file and queues the new file's upload in
+// its place, under that ID. Claiming by ID alone, the worker then ran the
+// delete it had read, and finished it by deleting the upload's row: the
+// file was deleted on the remote and its new version never sent (#86).
+func (d *DB) ClaimOp(ctx context.Context, op *Op) error {
+	res, err := d.db.ExecContext(ctx, `UPDATE outbox SET running = 1
+		WHERE id = ? AND running = 0 AND op = ? AND coalesce(node_id, 0) = ? AND path = ? AND path2 = ? AND created_at = ?`,
+		op.ID, op.Kind, op.NodeID, op.Path, op.Path2, timeToDB(op.Created))
 	if err != nil {
 		return err
 	}
