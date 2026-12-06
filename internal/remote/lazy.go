@@ -169,8 +169,13 @@ func (l *Lazy) Probe(ctx context.Context) error {
 // Reset drops the current connection, so the next call connects afresh.
 // The connectivity monitor calls it when the remote goes offline: after a
 // connection dies mid-session, calls on it can hang for minutes even once
-// the network is back. The old remote is shut down in the background,
-// because shutting down a dead connection can block too.
+// the network is back. It calls it again when the remote is back, because
+// the connection the probes used meanwhile is slowed down: a backend that
+// connects without the network (WebDAV) gets a connection the probes'
+// requests fail on, and rclone's pacer backs off after each failure, by
+// up to seconds per request, then recovers only gradually (issue #112).
+// The old remote is shut down in the background, because shutting down a
+// dead connection can block too.
 func (l *Lazy) Reset() {
 	l.mu.Lock()
 	old := l.r
