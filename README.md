@@ -10,16 +10,16 @@ fetchmount is a virtual filesystem for remote storage on Linux, in the spirit of
 
 ![In Dolphin: every file starts cloud-only; opening Welcome.txt downloads it, Download Now downloads the backup, Free Up Space makes Welcome.txt cloud-only again, and a file added on the remote shows up as cloud-only](docs/media/dolphin-on-demand.gif)
 
-## How it works
+## Features
 
-Each synced folder is a **profile**: a folder on a **remote** (a service and an account on it) paired with a local folder. Each profile has its own daemon, `fetchmountd`, which runs as a systemd user service and serves the local folder through FUSE.
-
-- **Listing is local.** The folder tree and file details are kept in a local database, so `ls`, file managers and searches by name never wait on the network.
-- **Content is fetched on first access**, by any program: a file manager, an editor, `cat`. Files not downloaded yet are *cloud-only*. They show their real size but take no disk space.
+- **Every file shows up straight away.** The folder tree and file details are kept in a local database, so `ls`, file managers and searches by name never wait on the network.
+- **Content is downloaded when it's opened**, by any program: a file manager, an editor, `cat`. Until then a file is *cloud-only*: it shows its real size but takes no disk space.
 - **Changes sync both ways.** Local changes are queued and uploaded. Remote changes come from the service's change feed where it has one, or by polling every 5 minutes.
-- **Offline, downloaded files keep working.** Changes wait until the remote is back. Only opening a cloud-only file needs the network.
+- **Downloaded files work offline.** Changes wait until the remote is back. Only opening a cloud-only file needs the network.
 - **Conflicts keep both versions.** If a file changed on both sides, you get a notification and choose which to keep, or keep both.
-- **Space can be freed or reserved.** *Free up space* makes downloaded files cloud-only again, and *Always keep on this device* (pinning) downloads them and keeps them.
+- **Free up space, or keep files on the device.** *Free Up Space* makes downloaded files cloud-only again, and *Always Keep on This Device* downloads them and keeps them.
+- **Status in the file manager.** Emblems show whether each file is cloud-only, downloaded, syncing or in conflict, and the context menu downloads files, frees up space and resolves conflicts.
+- **A tray app** shows whether everything is in sync, pauses and resumes syncing, and adds and manages folders without a terminal.
 
 ## Install
 
@@ -134,6 +134,8 @@ sudo make uninstall-dolphin             # Plasma only
 `uninstall` is the sum of `uninstall-cli`, `uninstall-tray`, `uninstall-nautilus`, `uninstall-nemo` and `uninstall-caja`. `uninstall-dolphin` removes the files listed in `desktop/dolphin/build/install_manifest.txt`, which `make install-dolphin` writes and `make clean` deletes; if it's gone, run `make install-dolphin` again first. The uninstall targets leave `~/.config/fetchmount`, `~/.local/state/fetchmount` and the local folders in place.
 
 ## Usage
+
+Each synced folder is a **profile**: a folder on a **remote** (a service and an account on it) paired with a local folder. Each profile has its own daemon, `fetchmountd`, which runs as a systemd user service and serves the local folder through FUSE.
 
 ### From the app
 
