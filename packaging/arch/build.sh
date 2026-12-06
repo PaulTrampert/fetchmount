@@ -27,7 +27,10 @@ fmversion=$(printf %q "$1")
 fmversion=${fmversion//\\/\\\\}
 fmversion=${fmversion//&/\\&}
 fmversion=${fmversion//|/\\|}
+# The commit is a hex hash: no quoting needed.
+fmcommit=$(git rev-parse --short HEAD)
 sed -e "s/^pkgver=.*/pkgver=$pkgver/" -e "s|^_fmversion=.*|_fmversion=$fmversion|" \
+  -e "s|^_fmcommit=.*|_fmcommit=$fmcommit|" \
   packaging/arch/PKGBUILD > "$work/PKGBUILD"
 
 (cd "$work" && PKGDEST="$repo" PKGEXT=.pkg.tar.zst makepkg -f --noconfirm)

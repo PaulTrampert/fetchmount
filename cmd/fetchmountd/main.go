@@ -3,10 +3,12 @@
 //
 //	fetchmountd [flags] <profile>
 //	fetchmountd --version
+//	fetchmountd --build-info
 package main
 
 import (
 	"context"
+	"encoding/json"
 	"flag"
 	"fmt"
 	"log/slog"
@@ -33,6 +35,7 @@ func run() int {
 	debug := flag.Bool("debug", false, "verbose logging")
 	fuseDebug := flag.Bool("fuse-debug", false, "log every FUSE request")
 	showVersion := flag.Bool("version", false, "print the version and exit")
+	buildInfo := flag.Bool("build-info", false, "print the version and commit as JSON and exit")
 	flag.Usage = func() {
 		fmt.Fprintf(flag.CommandLine.Output(), "usage: %s [flags] <profile>\n", os.Args[0])
 		flag.PrintDefaults()
@@ -42,6 +45,15 @@ func run() int {
 		// The bare version, as `fetchmount --version` prints it, so that
 		// scripts can compare the two.
 		fmt.Println(version.Version)
+		return 0
+	}
+	if *buildInfo {
+		// How `fetchmount components` learns which build the fetchmountd
+		// on disk is, which can differ from the CLI's.
+		json.NewEncoder(os.Stdout).Encode(struct {
+			Version string `json:"version"`
+			Commit  string `json:"commit"`
+		}{version.Version, version.Commit})
 		return 0
 	}
 	if flag.NArg() != 1 {

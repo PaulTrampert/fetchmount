@@ -23,8 +23,23 @@ inline const QLoggingCategory &fetchmountLog()
     return category;
 }
 
+#ifndef FETCHMOUNT_VERSION
+#define FETCHMOUNT_VERSION "dev"
+#endif
+#ifndef FETCHMOUNT_COMMIT
+#define FETCHMOUNT_COMMIT ""
+#endif
+
 namespace fetchmount
 {
+
+// The version and commit the plugin was built as (CMakeLists.txt), which
+// `fetchmount components` reads from the installed .so: it looks for the
+// "@(#)fetchmount " prefix (what(1)'s convention) and takes the version
+// and commit after it, up to the terminating NUL. No code reads it: used
+// keeps the compiler from dropping it, and retain the linker (with
+// --gc-sections).
+[[gnu::used, gnu::retain]] static const char versionStamp[] = "@(#)fetchmount " FETCHMOUNT_VERSION " " FETCHMOUNT_COMMIT;
 
 inline const QString Iface = QStringLiteral("org.fetchmount.Daemon");
 inline const QString ObjectPath = QStringLiteral("/org/fetchmount/Daemon");
