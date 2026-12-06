@@ -117,6 +117,39 @@ func TestBothChangedWaitsForWriters(t *testing.T) {
 	}
 }
 
+// Keeping the copy while its own upload runs: what that upload sends is
+// deleted, and it doesn't replace the version the copy takes over, which
+// would make the copy's next upload a second conflict (#86).
+func TestResolveKeepLocalWhileCopyUploads(t *testing.T) {
+	ctx := context.Background()
+	e, op, _, _ := csetup(t)
+	c, err := e.m.BothChanged(ctx, op, rv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cop, err := e.db.NextOp(ctx)
+	if err != nil || cop.NodeID != c.CopyID {
+		t.Fatalf("copy's upload %+v, %v", cop, err)
+	}
+	if err := e.db.ClaimOp(ctx, cop); err != nil {
+		t.Fatal(err)
+	}
+	e.hydrate(t, "a.txt", "theirs")
+	if err := e.m.Resolve(ctx, c.ID, store.KeepLocal); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.m.UploadDone(ctx, cop, 1, store.Version{Hash: "md5:mine", Size: 5, MTime: mt}); err != nil {
+		t.Fatal(err)
+	}
+	n := e.node(t, "a.txt")
+	if n.ID != c.CopyID || n.State != store.StateDirty || n.Base.Size != 6 {
+		t.Errorf("a.txt %+v: should be dirty, with the base of the version it replaces", n)
+	}
+	if got := e.ops(t); got != "delete "+c.CopyPath+", upload a.txt" {
+		t.Errorf("ops = %s", got)
+	}
+}
+
 func TestResolveBothChanged(t *testing.T) {
 	ctx := context.Background()
 	for _, keep := range []string{store.KeepLocal, store.KeepRemote, store.KeepBoth} {

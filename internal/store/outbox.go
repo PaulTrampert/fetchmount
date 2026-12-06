@@ -164,6 +164,23 @@ func (t *Tx) HasRunning(nodeID int64) (bool, error) {
 	return n > 0, err
 }
 
+// DetachRunning makes the node's running ops no longer the node's: their
+// outcome is not to be recorded on it (see OpBelongs). For a node that is
+// taking over another's remote identity while its own upload runs.
+func (t *Tx) DetachRunning(nodeID int64) error {
+	_, err := t.tx.ExecContext(t.ctx, `UPDATE outbox SET node_id = NULL WHERE node_id = ? AND running = 1`, nodeID)
+	return err
+}
+
+// OpBelongs reports whether op is still queued for its node: not
+// finished, and not detached from it (DetachRunning).
+func (t *Tx) OpBelongs(op *Op) (bool, error) {
+	var n int
+	err := t.tx.QueryRowContext(t.ctx, `SELECT count(*) FROM outbox WHERE id = ? AND coalesce(node_id, 0) = ?`,
+		op.ID, op.NodeID).Scan(&n)
+	return n > 0, err
+}
+
 // FinishOp removes a completed op.
 func (t *Tx) FinishOp(id int64) error {
 	_, err := t.tx.ExecContext(t.ctx, `DELETE FROM outbox WHERE id = ?`, id)

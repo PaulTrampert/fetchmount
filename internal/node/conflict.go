@@ -321,6 +321,14 @@ func (m *Manager) keepCopy(ctx context.Context, c *store.Conflict) error {
 				return journal{}, err
 			}
 		}
+		// The copy's upload, if running, goes to the path deleted above:
+		// what it uploads is no longer src's. Recorded as src's, its
+		// version would replace the one inherited below, and src's next
+		// upload would find "their" version changed: a second conflict
+		// (#86).
+		if err := tx.DetachRunning(src.ID); err != nil {
+			return journal{}, err
+		}
 		if err := tx.InheritRemote(src.ID, dst.ID); err != nil {
 			return journal{}, err
 		}
