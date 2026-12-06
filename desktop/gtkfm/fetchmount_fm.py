@@ -28,7 +28,9 @@ InfoProvider and MenuProvider and passes everything here.
   daemon is stopped. The file manager keeps the folder's info, metadata
   included, until a file monitor event for it, which setting metadata
   doesn't raise; after a change, the daemon's FolderMetadataChanged
-  raises one, so the new icon is shown at once (#84).
+  raises one, so the new icon is shown at once (#84). The file manager
+  doesn't ask about the root again when the icon theme changes, so a
+  theme change does that for every root it showed.
 
 Entries that come or go on the remote need nothing here: the daemon makes
 the kernel raise inotify events for them, which the file manager watches.
@@ -188,6 +190,18 @@ def theme_has_icon(name):
         return None
 
 
+def watch_icon_theme(changed):
+    """Calls changed when the file manager's icon theme changes."""
+    try:
+        from gi.repository import Gtk
+        settings = Gtk.Settings.get_default()
+    except Exception as e:  # no GTK loaded in this process
+        log("not watching the icon theme", e)
+        return
+    if settings is not None:
+        settings.connect("notify::gtk-icon-theme-name", lambda *_: changed())
+
+
 def pick_icon(names, has):
     """The first of names the theme has, "" for none, or None if the theme
     can't be asked."""
@@ -310,6 +324,8 @@ class Core:
         if self.bus is not None:
             self.bus.signal_subscribe(None, IFACE, "StatusChanged", OBJECT_PATH, None,
                                       Gio.DBusSignalFlags.NONE, self._status_changed)
+        self.watch_icon_theme = watch_icon_theme
+        self._theme_watched = False
         log("loaded in", name)
 
     # Badges.
@@ -341,6 +357,9 @@ class Core:
         names = self.folder_icons(root)
         if not names:
             return  # a daemon without the xattr
+        if not self._theme_watched:
+            self._theme_watched = True
+            self.watch_icon_theme(self.icon_theme_changed)
         want = pick_icon(names, self.has_icon)
         if want is None:
             return
@@ -369,11 +388,21 @@ class Core:
         def done(conn, res):
             try:
                 conn.call_finish(res)
+                log("folder shown again", profile)
             except GLib.Error as e:
                 log("FolderMetadataChanged failed", e.message)
 
         self.bus.call(bus_name(profile), OBJECT_PATH, IFACE, "FolderMetadataChanged", None, None,
                       Gio.DBusCallFlags.NONE, 5000, None, done)
+
+    def icon_theme_changed(self):
+        """Asks about the mount roots shown again, so their icons are
+        resolved in the new theme."""
+        for p, fi in list(self.seen.items()):
+            mount = self.mounts.find(p)
+            if mount is not None and p == mount[0]:
+                log("icon theme changed", p)
+                fi.invalidate_extension_info()
 
     def _emblem(self, path):
         mount = self.mounts.find(path)

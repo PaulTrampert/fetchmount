@@ -212,17 +212,34 @@ icon_is folder-music && pass "an icon the user set is kept" || fail "an icon the
 gio set -t unset "$C" metadata::custom-icon-name
 $S/apps.sh "$HOME" > /dev/null
 eventually 10 "once the user's icon is removed, ours is set again" icon_is folder-remote
+# The icon theme changes while the folder is shown (#84): GNOME Files
+# doesn't ask the extension about it again by itself. A user theme with
+# folder-cloud, which fetchmount prefers to folder-remote.
+th=~/.local/share/icons/fetchmount-test
+mkdir -p $th/scalable/places
+printf '[Icon Theme]\nName=fetchmount-test\nInherits=Adwaita\nDirectories=scalable/places\n\n[scalable/places]\nSize=64\nMinSize=8\nMaxSize=512\nType=Scalable\n' > $th/index.theme
+cp /usr/share/icons/hicolor/scalable/apps/fetchmount.svg $th/scalable/places/folder-cloud.svg
+gsettings set org.gnome.desktop.interface icon-theme fetchmount-test
+eventually 10 "the icon theme changes: GNOME Files sets the new theme's icon (folder-cloud)" icon_is folder-cloud
+gsettings set org.gnome.desktop.interface icon-theme Adwaita
+eventually 10 "and back (folder-remote)" icon_is folder-remote
+rm -rf $th
 
 echo "== Reset Folder Icon (#66)"
 gio set "$C" metadata::custom-icon-name folder-music
 $S/apps.sh "$HOME" > /dev/null
 sleep 3
 icon_is folder-music && pass "the user's icon is set" || fail "the user's icon is set: $(icon_meta)"
+before=$(wc -l < "$log")
 fetchmount folder-icon reset work > /dev/null && pass "fetchmount folder-icon reset" || fail "fetchmount folder-icon reset"
 # The CLI clears the icon and the daemon repaints the folder: GNOME Files
 # sets ours again, without a restart.
 eventually 10 "GNOME Files sets the theme's icon again" icon_is folder-remote
 eventually 5 "and records it as ours" bash -c "gio info -a metadata::fetchmount-icon $C | grep -q 'fetchmount-icon: folder-remote'"
+# GNOME Files keeps the folder's metadata until an event in its parent's
+# watch; the daemon raises one, so the icon is shown without a reload
+# (#84; screenshots in the PR).
+eventually 5 "the daemon makes GNOME Files read the folder again" bash -c "tail -n +$((before + 1)) $log | grep -q 'folder shown again work'"
 
 echo
 if ((failed)); then echo "SCENARIO FAILED"; exit 1; fi

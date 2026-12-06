@@ -193,6 +193,8 @@ class WithDaemon(unittest.TestCase):
             self.writes.append((p, name))
             self.meta.update(icon=name, ours=name)
         self.core.write_icon = write
+        self.theme_watchers = []
+        self.core.watch_icon_theme = self.theme_watchers.append
         self.core.mounts.read_at = time.monotonic() + 3600
         self.core.mounts.mounts = [(ROOT, "work")]
 
@@ -250,6 +252,15 @@ class WithDaemon(unittest.TestCase):
         # Each change has the daemon make the file manager read the root
         # again; the file manager caches its metadata (#84).
         spin(lambda: len(self.calls("call FolderMetadataChanged")) == 2)
+
+    def test_folder_icon_follows_theme_changes(self):
+        root, sub = FileInfo(ROOT), FileInfo(ROOT + "/d")
+        self.core.update_file_info(root)
+        self.core.update_file_info(sub)
+        self.assertEqual(self.theme_watchers, [self.core.icon_theme_changed], "not watching the theme")
+        self.theme_watchers[0]()
+        # Only the root is asked about again, and then resolved in the new theme.
+        self.assertEqual((root.invalidated, sub.invalidated), (1, 0))
 
     def test_folder_icon_keeps_the_users(self):
         self.meta = {"icon": "folder-music", "ours": "folder-cloud"}
