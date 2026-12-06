@@ -29,7 +29,7 @@ The packages are split by what they depend on, not by desktop. Install `fetchmou
 |---|---|---|
 | `fetchmount` | the daemon, the CLI, the systemd user unit, icons | always; on its own for a headless machine |
 | `fetchmount-tray` | the tray icon and the app | any desktop |
-| `fetchmount-dolphin` | emblems and menu actions in Dolphin | Plasma |
+| `fetchmount-dolphin` | emblems and menu actions in Dolphin, each folder in the Places panel | Plasma |
 | `fetchmount-nautilus` | emblems and menu actions in Files | GNOME |
 | `fetchmount-nemo` | emblems and menu actions in Nemo | Cinnamon |
 | `fetchmount-caja` | emblems and menu actions in Caja | MATE |
@@ -97,7 +97,7 @@ On Fedora, `fetchmount` and `fetchmount-dolphin` recommend the tray, and on GNOM
 | C++ compiler | any | `install-dolphin` |
 | extra-cmake-modules | 6 | `install-dolphin` |
 | Qt 6: Core, DBus, Widgets | 6 | `install-dolphin` |
-| KF6: KIO, CoreAddons, I18n | 6 | `install-dolphin` |
+| KF6: KIO, Bookmarks, CoreAddons, I18n | 6 | `install-dolphin` |
 
 `build` is `make build`. `make install` installs the CLI, the tray and the Nautilus, Nemo and Caja extensions (each extension only does something if its file manager is installed), and `make install-dolphin` installs the Dolphin plugins. `make install` is the sum of `install-cli`, `install-tray`, `install-nautilus`, `install-nemo` and `install-caja`, the parts the packages are split into, if you want only some of them. "Any" means no minimum is known. Everything has been tested on Fedora 43.
 

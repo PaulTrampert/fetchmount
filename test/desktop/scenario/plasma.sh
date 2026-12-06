@@ -249,6 +249,41 @@ eventually 20 "Reset Folder Icon in the app window writes ours" reset_from_windo
 $S/apps.sh "$HOME" > /dev/null
 eventually 10 "Dolphin shows it" root_icon_is folder-cloud
 
+echo "== the folder in KDE's Places (#87)"
+place_is() { [ "$(python3 $S/places.py show "$1")" = "$2" ]; }
+no_place() { ! python3 $S/places.py show "$1"; }
+restart_daemon() {
+  systemctl --user restart fetchmountd@work
+  eventually 10 "the daemon restarted" bash -c "mountpoint -q $C"
+}
+# reset.sh started the profile afresh: its entry was added then.
+eventually 10 "the profile's folder is in Places, with its icon" place_is work "work | $C | folder-cloud"
+$S/apps.sh $C > /dev/null
+eventually 15 "Dolphin's Places panel shows it" $A has dolphin "list item" work
+set_theme Adwaita
+eventually 10 "a theme change changes its icon (Adwaita: folder-remote)" place_is work "work | $C | folder-remote"
+set_theme breeze
+eventually 10 "back to Breeze: folder-cloud" place_is work "work | $C | folder-cloud"
+# The user renames it and gives it an icon of their own (what Dolphin's
+# Edit dialog writes).
+python3 $S/places.py edit work "My Cloud" folder-red
+restart_daemon
+set_theme Adwaita
+sleep 3
+place_is work "My Cloud | $C | folder-red" && pass "the user's name and icon are kept" || fail "the user's name and icon are kept: $(python3 $S/places.py show work)"
+set_theme breeze
+# The user removes it.
+python3 $S/places.py delete work
+restart_daemon
+sleep 3
+no_place work && pass "an entry the user removed isn't added again" || fail "an entry the user removed isn't added again"
+# A profile set up, then removed.
+fetchmount init places --local ~/PlacesTest --remote srv:data --no-check > /dev/null 2>&1
+eventually 15 "a new profile's folder is added" place_is places "places | $HOME/PlacesTest | folder-cloud"
+fetchmount profile remove places --delete-files --yes > /dev/null 2>&1
+no_place places && pass "removed with the profile" || fail "removed with the profile"
+kwriteconfig6 --file kdeglobals --group Icons --key Theme --delete
+
 echo
 if ((failed)); then echo "SCENARIO FAILED"; exit 1; fi
 echo "SCENARIO PASSED"

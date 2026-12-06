@@ -444,6 +444,9 @@ func TestUnescapeMount(t *testing.T) {
 func TestMain(m *testing.M) {
 	connectUnits = func(context.Context) (unitManager, error) { return nil, units.ErrNoSystemd }
 	journal = func(context.Context, string, int) string { return "" }
+	// Never the real session's KDE Places (profile remove): a name that
+	// isn't on PATH, unless a test puts it there.
+	daemon.PlacesHelper = "fetchmount-places-test"
 	os.Exit(m.Run())
 }
 
