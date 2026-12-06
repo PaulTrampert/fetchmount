@@ -54,7 +54,8 @@ type env struct {
 	hang  bool // all remote calls block until cancelled
 	hung  int  // remote calls made while hang was set
 	fsys  *FS
-	polls atomic.Int32 // the watcher's full listings
+	polls atomic.Int32   // the watcher's full listings
+	run   sync.WaitGroup // the goroutines started for the mount
 	// blockInval, if set, keeps the changes it matches from reaching the
 	// mount's invalidator, as if they had been dropped.
 	blockInval func(nodemgr.Change) bool
@@ -135,7 +136,7 @@ func mountTimeout(t *testing.T, walk bool, opt func(*Options), timeout time.Dura
 		IdleInterval: time.Hour,
 		Log:          log,
 	})
-	go e.mon.Run(ctx)
+	e.run.Go(func() { e.mon.Run(ctx) })
 	h := hydrate.New(db, e.r, nodes, timeout, log)
 	h.Conn = e.mon
 	ob := outbox.New(db, e.r, nodes, e.mon, timeout, log)
@@ -158,7 +159,7 @@ func mountTimeout(t *testing.T, walk bool, opt func(*Options), timeout time.Dura
 		AfterPoll: func(error) { e.polls.Add(1) }})
 	ob.Relist = e.watch.Relist
 	e.nodes, e.ob = nodes, ob
-	go ob.Run(ctx)
+	e.run.Go(func() { ob.Run(ctx) })
 	e.w = walker.New(db, e.r, 4, log)
 	e.w.OnListed = nodes.Materialize
 	e.w.Backoff = func(int) time.Duration { return 10 * time.Millisecond }
@@ -185,13 +186,18 @@ func mountTimeout(t *testing.T, walk bool, opt func(*Options), timeout time.Dura
 	e.fsys = f
 	e.mu.Unlock()
 	if walk {
-		go e.watch.Run(ctx, e.w.Done())
+		e.run.Go(func() { e.watch.Run(ctx, e.w.Done()) })
 	}
 	t.Cleanup(func() {
 		if err := f.Unmount(); err != nil {
 			t.Errorf("unmount: %v", err)
 		}
+		// Everything that uses the DB has stopped before it is closed: a
+		// connection still in use is closed later, and could leave files
+		// in the test's directory as it is removed (#86).
 		cancel()
+		e.run.Wait()
+		h.Wait()
 		back.Close()
 		db.Close()
 	})
