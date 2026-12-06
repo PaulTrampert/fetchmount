@@ -69,6 +69,35 @@ eventually 10 "$what" shows button "Add Folder…"
 eventually 10 "it lists the work folder" shows label "work"
 eventually 5 "with its account" shows label "SFTP (SSH) · remote@127.0.0.1 · /data…*"
 
+echo "== about"
+# The window's main menu has one entry, About fetchmount: Down and Enter.
+# Qt doesn't put the open menu on the accessibility bus (see below).
+open_about() {
+  ydotool key 42:1 42:0 > /dev/null
+  $A do $APP button "Main menu" || return 1
+  sleep 1
+  ydotool key 108:1 108:0 > /dev/null; sleep 0.2; ydotool key 28:1 28:0 > /dev/null
+  for _ in $(seq 10); do shows "page tab" Components && return 0; sleep 0.3; done
+  ydotool key 1:1 1:0 > /dev/null   # Escape: a menu left open
+  return 1
+}
+eventually 20 "the main menu opens the About window, read from fetchmount about" open_about
+eventually 5 "with a Copy button" shows button Copy
+pace; $A select $APP "page tab" Components
+eventually 5 "Components lists the tray" shows "table cell" "Tray and app"
+pace; $A select $APP "page tab" "This Computer"
+eventually 5 "This Computer lists the work profile" shows "table cell" work
+fetchmount about | grep -qE '^  work +running$' && pass "fetchmount about says work runs" || fail "fetchmount about says work runs"
+fetchmount about | grep -q '^  tray .*/share/fetchmount/tray/' && pass "and finds the tray" || fail "and finds the tray"
+[ -f "$(dirname "$(fetchmount components --json | python3 -c "import json,sys; print(next(c['path'] for c in json.load(sys.stdin)['components'] if c['name']=='tray'))")")/fetchmount-hero-stacked.svg" ] &&
+  pass "the hero is installed with the tray" || fail "the hero is installed with the tray"
+# Not grep -q on the pipe: it stops reading, and with pipefail the
+# writer's SIGPIPE fails the check.
+grep -q '^github.com/rclone/rclone ' <(fetchmount about --licenses) && pass "the license texts include rclone's" ||
+  fail "the license texts include rclone's"
+press Close
+eventually 5 "Close closes it" bash -c "! $A has $APP 'page tab' Components"
+
 echo "== add a folder"
 press "Add Folder…"
 eventually 10 "the add dialog opens" shows "list item" "SFTP (SSH)"
