@@ -309,6 +309,22 @@ class MainWindow(QWidget):
         self.add_button.setObjectName("add")
         self.add_button.clicked.connect(self.add)
         head.addWidget(self.add_button)
+        # The window's own menu, as GNOME and KDE apps have one at the top
+        # right (a hamburger or ⋮ button).
+        self.app_menu = QMenu(self)
+        self.app_menu.setObjectName("app-menu")
+        about = self.app_menu.addAction(icon("help-about"), "About fetchmount", self.about)
+        about.setObjectName("about")
+        menu_button = QToolButton()
+        menu_button.setObjectName("app-menu-button")
+        menu_button.setIcon(icon("application-menu", "open-menu"))
+        menu_button.setToolTip("Main menu")
+        menu_button.setAccessibleName("Main menu")
+        menu_button.setAutoRaise(True)
+        # popup(), not setMenu(), as for the rows' menus.
+        menu_button.clicked.connect(
+            lambda: self.app_menu.popup(menu_button.mapToGlobal(QPoint(0, menu_button.height()))))
+        head.addWidget(menu_button)
 
         self.scroll = QScrollArea()
         self.scroll.setWidgetResizable(True)
@@ -506,3 +522,7 @@ class MainWindow(QWidget):
     def add(self) -> None:
         from .wizard import AddDialog
         self.open_dialog(AddDialog(self))
+
+    def about(self) -> None:
+        from .about import AboutDialog
+        self.open_dialog(AboutDialog(self))

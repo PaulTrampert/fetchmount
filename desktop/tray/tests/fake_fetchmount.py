@@ -9,6 +9,7 @@ Its state is a JSON file ($FAKE_FETCHMOUNT_STATE) the test writes:
     ls       "remote:path" -> entries for `remote ls --json`; missing: fails
     scripts  "add" | "reconnect" -> the JSON lines to play; a question
              waits for an answer
+    about    what `about --json` prints; licenses: what `about --licenses` prints
     fail     command words ("init", "start", …) -> error message
 
 Every call is appended to the state's "calls": its arguments, the settings
@@ -73,7 +74,12 @@ def main(args):
     if fail:
         print("Error: " + fail, file=sys.stderr)
         return 1
-    if key == "profile list":
+    if words[0] == "about":
+        if "--licenses" in args:
+            print(st.get("licenses", ""), end="")
+        else:
+            out(st.get("about", {}))
+    elif key == "profile list":
         out(st.get("rows", []))
     elif key == "remote list":
         out(st.get("remotes", []))

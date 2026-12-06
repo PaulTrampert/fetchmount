@@ -13,7 +13,9 @@ import dbus.mainloop.glib
 
 dbus.mainloop.glib.DBusGMainLoop(set_as_default=True)
 
-from PySide6.QtWidgets import QApplication, QCheckBox, QComboBox, QLabel, QLineEdit, QPushButton, QWidget  # noqa: E402
+from PySide6.QtGui import QAction, QGuiApplication  # noqa: E402
+from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QLabel, QLineEdit, QPlainTextEdit,  # noqa: E402
+                               QPushButton, QTreeWidget, QWidget)
 
 from fetchmount_tray import providers  # noqa: E402
 from fetchmount_tray.conflicts import ConflictWindow  # noqa: E402
@@ -23,6 +25,28 @@ from test_tray import Fake, until  # noqa: E402
 
 app = QApplication.instance() or QApplication(sys.argv[:1])
 HERE = os.path.dirname(os.path.abspath(__file__))
+
+# What `fetchmount about --json` prints (internal/about), cut down: the
+# Nemo extension isn't installed, and the daemon of work is an older build.
+ABOUT = {
+    "name": "fetchmount", "description": "fetchmount makes a folder on a remote store look like a local folder.",
+    "version": "0.0.4", "commit": "abc1234", "url": "https://github.com/PaulTrampert/fetchmount",
+    "bugs_url": "https://github.com/PaulTrampert/fetchmount/issues", "license": "MIT",
+    "copyright": "Copyright (c) 2026 Paul Trampert", "license_text": "MIT License\n\nCopyright (c) 2026 Paul Trampert\n",
+    "third_party": [{"path": "github.com/rclone/rclone", "version": "v1.73.0", "license": "MIT"},
+                    {"path": "github.com/hanwen/go-fuse/v2", "version": "v2.11.0", "license": "BSD-3-Clause"},
+                    {"path": "golang.org/x/sys", "version": "v0.49.0", "license": "BSD-3-Clause"}],
+    "components": {"version": "0.0.4", "commit": "abc1234", "components": [
+        {"name": "fetchmount", "title": "Command-line tool", "installed": True, "path": "/usr/bin/fetchmount",
+         "version": "0.0.4", "commit": "abc1234", "mismatch": False},
+        {"name": "nemo", "title": "Nemo extension", "installed": False, "mismatch": False}],
+        "daemons": [{"profile": "work", "version": "0.0.3", "commit": "0000000", "mismatch": True}]},
+    "config_file": "/home/u/.config/fetchmount/config.toml", "config_dir": "/home/u/.config/fetchmount",
+    "remotes_file": "/home/u/.config/fetchmount/remotes.conf", "data_dir": "/home/u/.local/state/fetchmount",
+    "profiles": [{"name": "home", "configured": True, "running": False},
+                 {"name": "work", "configured": True, "running": True}],
+    "text": "fetchmount 0.0.4 (abc1234)\n…the text form…\n",
+}
 
 SFTP_ROW = {"name": "nas", "local": "/tmp/Nas", "remote": "nas:media", "remote_name": "nas", "remote_type": "sftp",
             "server": "nas.lan", "user": "me", "state": "stopped", "failing": False, "at_login": False,
@@ -287,6 +311,57 @@ class WindowTest(unittest.TestCase):
         until("description read", lambda: d.description == "Set up by the cloud-fs app")
         d.findChild(QPushButton, "remove").click()
         until("removed", lambda: "remote delete nas" in self.args())
+
+    def open_about(self, **st):
+        self.load(rows=[], **st)
+        self.win.app_menu.findChild(QAction, "about").trigger()
+        d = self.win.dialog
+        self.assertEqual(d.objectName(), "about")
+        return d
+
+    def test_about(self):
+        d = self.open_about(about=ABOUT, licenses="fetchmount\n==========\n\nMIT License\n…third-party texts…\n")
+        until("read", lambda: d.tabs.count() == 4)
+        self.assertEqual([d.tabs.tabText(i) for i in range(4)], ["About", "Components", "This Computer", "Licenses"])
+        self.assertIsNotNone(d.findChild(QLabel, "hero").pixmap())
+        self.assertFalse(d.findChild(QLabel, "hero").pixmap().isNull())
+        self.assertIn("Version 0.0.4 (abc1234)", d.findChild(QLabel, "version").text())
+        self.assertIn("https://github.com/PaulTrampert/fetchmount/issues", d.findChild(QLabel, "links").text())
+        # The older daemon stands out on the first tab, and in the list.
+        self.assertIn("Daemon of work", d.findChild(QLabel, "mismatch").text())
+        comps = d.findChild(QTreeWidget, "components")
+        rows = {comps.topLevelItem(i).text(0): comps.topLevelItem(i) for i in range(comps.topLevelItemCount())}
+        self.assertEqual(rows["Command-line tool"].text(1), "0.0.4")
+        self.assertEqual(rows["Nemo extension"].text(1), "Not installed")
+        self.assertTrue(rows["Nemo extension"].isDisabled())
+        old = rows["Daemon of work (running)"]
+        self.assertEqual(old.text(1), "0.0.3")
+        self.assertIn("another version", old.toolTip(1))
+        self.assertNotEqual(old.foreground(1).color(), rows["Command-line tool"].foreground(1).color())
+        self.assertEqual(rows["Command-line tool"].toolTip(1), "")
+        # This computer: the directories and the profiles' daemons.
+        self.assertEqual(d.findChild(QLabel, "data-dir").text(), "/home/u/.local/state/fetchmount")
+        profiles = d.findChild(QTreeWidget, "profiles")
+        self.assertEqual([(profiles.topLevelItem(i).text(0), profiles.topLevelItem(i).text(1))
+                          for i in range(profiles.topLevelItemCount())], [("home", "Not running"), ("work", "Running")])
+        # Licenses: the summary names what's included; the texts are read
+        # once the tab is opened.
+        self.assertIn("rclone, go-fuse and 1 other Go module", d.findChild(QLabel, "licenses-summary").text())
+        texts = d.findChild(QPlainTextEdit, "license-texts")
+        self.assertTrue(texts.toPlainText().startswith("MIT License"))
+        self.assertNotIn("about --licenses", self.args())
+        d.tabs.setCurrentIndex(3)
+        until("licenses read", lambda: "third-party texts" in texts.toPlainText())
+        self.assertEqual(self.args().count("about --licenses"), 1)
+        # Copy: the command's text form.
+        d.findChild(QPushButton, "copy").click()
+        self.assertEqual(QGuiApplication.clipboard().text(), ABOUT["text"])
+
+    def test_about_fails(self):
+        d = self.open_about(fail={"about": "unknown command \"about\" for \"fetchmount\""})
+        until("error shown", lambda: "Can't read" in d.loading.text())
+        self.assertIn("unknown command", d.loading.text())
+        self.assertFalse(d.findChild(QPushButton, "copy").isEnabled())
 
 
 if __name__ == "__main__":
