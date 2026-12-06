@@ -237,6 +237,8 @@ func TestDeleteRefusedWhenRemoteChanged(t *testing.T) {
 	if len(cs) != 1 || cs[0].Kind != store.ConflictLocalDeleted || cs[0].Path != "old.txt" {
 		t.Errorf("conflicts %+v", cs)
 	}
+	// The relist comes after the op has left the queue (#86).
+	until(t, "relisted", func() bool { mu.Lock(); defer mu.Unlock(); return len(relisted) > 0 })
 	mu.Lock()
 	defer mu.Unlock()
 	if strings.Join(relisted, ",") != "" || len(relisted) != 1 {
