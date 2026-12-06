@@ -163,9 +163,12 @@ fm_package caja python3-caja Caja
 
 # The Dolphin plugins, against this release's KF6. A build directory of
 # their own, so that a developer's desktop/dolphin/build isn't reused.
+# They say the version and commit the other packages do (fetchmount
+# components).
 rm -rf "$work/dolphin-build"
 cmake -S desktop/dolphin -B "$work/dolphin-build" -DCMAKE_INSTALL_PREFIX=/usr \
-  -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF >/dev/null
+  -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF \
+  -DFETCHMOUNT_VERSION="$VERSION" -DFETCHMOUNT_COMMIT="$(git rev-parse --short HEAD 2>/dev/null)" >/dev/null
 cmake --build "$work/dolphin-build" -j"$(nproc)" >/dev/null
 DESTDIR="$work/fetchmount-dolphin" cmake --install "$work/dolphin-build" >/dev/null
 find "$work/fetchmount-dolphin" -name '*.so' -exec strip --strip-unneeded --remove-section=.comment --remove-section=.note {} +
