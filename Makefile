@@ -166,10 +166,12 @@ $(addprefix uninstall-,$(FM_EXTENSIONS)): uninstall-%:
 
 # Checks that the per-package targets together install exactly what
 # `install` does, with no file in two packages, and that the uninstall
-# targets remove it all again. No root needed.
-test-install:
+# targets remove it all again, and that what they install says which build
+# it is (fetchmount components reads it back). No root needed.
+test-install: build
 	test/install/split.sh
 	test/install/uninstall.sh
+	test/install/stamp.sh
 
 # The Dolphin plugins (KF6; needs extra-cmake-modules and the KIO headers).
 install-dolphin:
