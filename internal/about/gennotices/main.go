@@ -16,9 +16,11 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"embed"
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -30,6 +32,7 @@ import (
 
 type module struct {
 	Path, Version, Dir string
+	fsys               fs.FS    // Dir's files; nil: the directory on disk
 	files              []string // license files, relative to Dir
 	text               string   // their contents, each under its name
 	license            string
@@ -38,6 +41,35 @@ type module struct {
 // licenseFile matches the names modules give their license and notice
 // files: LICENSE, LICENSE.txt, LICENSE-MIT, COPYING, NOTICE, …
 var licenseFile = regexp.MustCompile(`(?i)^(licen[cs]e|copying|notice|unlicense|patents)([._-].*)?$`)
+
+// goLicense is Go's LICENSE and PATENTS, as the official distribution
+// (go.dev/dl) has them in GOROOT.
+//
+//go:embed golicense
+var goLicense embed.FS
+
+// warnIfGoLicenseChanged says so when the running toolchain carries Go's
+// license files and they differ from the copy here: Go changed them, and
+// the copy needs updating. Only a warning, so that the output never
+// depends on the toolchain.
+func warnIfGoLicenseChanged(copy fs.FS) {
+	out, err := exec.Command("go", "env", "GOROOT").Output()
+	if err != nil {
+		return
+	}
+	goroot := strings.TrimSpace(string(out))
+	for _, name := range []string{"LICENSE", "PATENTS"} {
+		theirs, err := os.ReadFile(filepath.Join(goroot, name))
+		if err != nil {
+			continue // not every distribution keeps them in GOROOT
+		}
+		ours, _ := fs.ReadFile(copy, name)
+		if !bytes.Equal(theirs, ours) {
+			fmt.Fprintf(os.Stderr, "gennotices: warning: %s differs from internal/about/gennotices/golicense/%s: update the copy\n",
+				filepath.Join(goroot, name), name)
+		}
+	}
+}
 
 const rule = "--------------------------------------------------------------------------------"
 
@@ -64,22 +96,16 @@ func generate(w io.Writer) error {
 	if err != nil {
 		return err
 	}
-	goroot, err := exec.Command("go", "env", "GOROOT").Output()
+	// Go's own license comes from the copy here, not from the toolchain
+	// that runs this: distributions move or drop the files (Arch's go
+	// package has LICENSE in /usr/share/licenses/go and no PATENTS), and
+	// the file must come out the same wherever it is generated.
+	sub, err := fs.Sub(goLicense, "golicense")
 	if err != nil {
-		return fmt.Errorf("go env GOROOT: %w", err)
+		return err
 	}
-	// Go's own LICENSE is in GOROOT, except where a distribution moves
-	// it to its licenses directory (Arch's go package).
-	std := &module{Path: "Go", Version: "(standard library and runtime)"}
-	for _, d := range []string{strings.TrimSpace(string(goroot)), "/usr/share/licenses/go", "/usr/share/doc/golang"} {
-		if _, err := os.Stat(filepath.Join(d, "LICENSE")); err == nil {
-			std.Dir = d
-			break
-		}
-	}
-	if std.Dir == "" {
-		return fmt.Errorf("Go's LICENSE is neither in GOROOT (%s) nor in the usual places", strings.TrimSpace(string(goroot)))
-	}
+	std := &module{Path: "Go", Version: "(standard library and runtime)", Dir: "golicense", fsys: sub}
+	warnIfGoLicenseChanged(sub)
 	for _, m := range append([]*module{std}, mods...) {
 		if err := m.read(); err != nil {
 			return err
@@ -134,34 +160,46 @@ aren't part of fetchmount's packages.
 	return nil
 }
 
+// targets are the platforms fetchmount's binaries are built for (the
+// tarballs and packages: Makefile, .github/workflows). The modules listed
+// are those linked on any of them.
+var targets = []string{"linux/amd64", "linux/arm64"}
+
 // modules lists the modules linked into the commands, without the main
-// module, sorted by path.
+// module, sorted by path. Everything that decides which packages are
+// built is set here, not taken from the environment, so that the list
+// is the same wherever it is generated: the targets, cgo off (as the
+// Makefile builds) and no GOFLAGS (which could add build tags).
 func modules() ([]*module, error) {
-	cmd := exec.Command("go", "list", "-deps",
-		"-f", "{{with .Module}}{{if not .Main}}{{.Path}}\t{{.Version}}\t{{if .Replace}}{{.Replace.Dir}}{{else}}{{.Dir}}{{end}}{{end}}{{end}}",
-		"./cmd/...")
 	// From the module's root, wherever it is run from (go generate runs
 	// it in internal/about).
 	gomod, err := exec.Command("go", "env", "GOMOD").Output()
 	if err != nil {
 		return nil, fmt.Errorf("go env GOMOD: %w", err)
 	}
-	cmd.Dir = filepath.Dir(strings.TrimSpace(string(gomod)))
-	cmd.Stderr = os.Stderr
-	out, err := cmd.Output()
-	if err != nil {
-		return nil, fmt.Errorf("go list: %w", err)
-	}
 	seen := map[string]bool{}
 	var mods []*module
-	sc := bufio.NewScanner(bytes.NewReader(out))
-	for sc.Scan() {
-		f := strings.Split(sc.Text(), "\t")
-		if len(f) != 3 || seen[f[0]] {
-			continue
+	for _, t := range targets {
+		goos, goarch, _ := strings.Cut(t, "/")
+		cmd := exec.Command("go", "list", "-deps",
+			"-f", "{{with .Module}}{{if not .Main}}{{.Path}}\t{{.Version}}\t{{if .Replace}}{{.Replace.Dir}}{{else}}{{.Dir}}{{end}}{{end}}{{end}}",
+			"./cmd/...")
+		cmd.Dir = filepath.Dir(strings.TrimSpace(string(gomod)))
+		cmd.Env = append(os.Environ(), "GOOS="+goos, "GOARCH="+goarch, "CGO_ENABLED=0", "GOFLAGS=")
+		cmd.Stderr = os.Stderr
+		out, err := cmd.Output()
+		if err != nil {
+			return nil, fmt.Errorf("go list (%s): %w", t, err)
 		}
-		seen[f[0]] = true
-		mods = append(mods, &module{Path: f[0], Version: f[1], Dir: f[2]})
+		sc := bufio.NewScanner(bytes.NewReader(out))
+		for sc.Scan() {
+			f := strings.Split(sc.Text(), "\t")
+			if len(f) != 3 || seen[f[0]] {
+				continue
+			}
+			seen[f[0]] = true
+			mods = append(mods, &module{Path: f[0], Version: f[1], Dir: f[2]})
+		}
 	}
 	sort.Slice(mods, func(i, j int) bool { return mods[i].Path < mods[j].Path })
 	return mods, nil
@@ -169,7 +207,10 @@ func modules() ([]*module, error) {
 
 // read finds the module's license files and works out their license.
 func (m *module) read() error {
-	ents, err := os.ReadDir(m.Dir)
+	if m.fsys == nil {
+		m.fsys = os.DirFS(m.Dir)
+	}
+	ents, err := fs.ReadDir(m.fsys, ".")
 	if err != nil {
 		return fmt.Errorf("%s: %w", m.Path, err)
 	}
@@ -179,7 +220,7 @@ func (m *module) read() error {
 		if e.IsDir() || !licenseFile.MatchString(e.Name()) {
 			continue
 		}
-		data, err := os.ReadFile(filepath.Join(m.Dir, e.Name()))
+		data, err := fs.ReadFile(m.fsys, e.Name())
 		if err != nil {
 			return fmt.Errorf("%s: %w", m.Path, err)
 		}
