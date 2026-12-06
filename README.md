@@ -12,7 +12,7 @@ fetchmount is a virtual filesystem for remote storage on Linux, in the spirit of
 
 ## Features
 
-- **Every file shows up straight away.** The folder tree and file details are kept in a local database, so `ls`, file managers and searches by name never wait on the network.
+- **Local listing.** The folder tree and file details are kept in a local database, so `ls`, file managers and searches by name never wait on the network.
 - **Content is downloaded when it's opened**, by any program: a file manager, an editor, `cat`. Until then a file is *cloud-only*: it shows its real size but takes no disk space.
 - **Changes sync both ways.** Local changes are queued and uploaded. Remote changes come from the service's change feed where it has one, or by polling every 5 minutes.
 - **Downloaded files work offline.** Changes wait until the remote is back. Only opening a cloud-only file needs the network.
