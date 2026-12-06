@@ -87,7 +87,7 @@ pace; $A select $APP "page tab" Components
 eventually 5 "Components lists the tray" shows "table cell" "Tray and app"
 pace; $A select $APP "page tab" "This Computer"
 eventually 5 "This Computer lists the work profile" shows "table cell" work
-fetchmount about | grep -qE '^  work +running$' && pass "fetchmount about says work runs" || fail "fetchmount about says work runs"
+fetchmount about | grep -qE '^  work +running, fetchmountd ' && pass "fetchmount about says work runs" || fail "fetchmount about says work runs"
 fetchmount about | grep -q '^  tray .*/share/fetchmount/tray/' && pass "and finds the tray" || fail "and finds the tray"
 [ -f "$(dirname "$(fetchmount components --json | python3 -c "import json,sys; print(next(c['path'] for c in json.load(sys.stdin)['components'] if c['name']=='tray'))")")/fetchmount-hero-stacked.svg" ] &&
   pass "the hero is installed with the tray" || fail "the hero is installed with the tray"
