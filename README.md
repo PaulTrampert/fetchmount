@@ -13,13 +13,13 @@ fetchmount is a virtual filesystem for remote storage on Linux, in the spirit of
 ## Features
 
 - **Local listing.** The folder tree and file details are kept in a local database, so `ls`, file managers and searches by name never wait on the network.
-- **Content is downloaded when it's opened**, by any program: a file manager, an editor, `cat`. Until then a file is *cloud-only*: it shows its real size but takes no disk space.
-- **Changes sync both ways.** Local changes are queued and uploaded. Remote changes come from the service's change feed where it has one, or by polling every 5 minutes.
-- **Downloaded files work offline.** Changes wait until the remote is back. Only opening a cloud-only file needs the network.
-- **Conflicts keep both versions.** If a file changed on both sides, you get a notification and choose which to keep, or keep both.
-- **Free up space, or keep files on the device.** *Free Up Space* makes downloaded files cloud-only again, and *Always Keep on This Device* downloads them and keeps them.
-- **Status in the file manager.** Emblems show whether each file is cloud-only, downloaded, syncing or in conflict, and the context menu downloads files, frees up space and resolves conflicts.
-- **A tray app** shows whether everything is in sync, pauses and resumes syncing, and adds and manages folders without a terminal.
+- **Download on open.** A file's content is downloaded when any program opens it: a file manager, an editor, `cat`. Until then the file is *cloud-only*: it shows its real size but takes no disk space.
+- **Two-way sync.** Local changes are queued and uploaded. Remote changes come from the service's change feed where it has one, or by polling every 5 minutes.
+- **Works offline.** Downloaded files keep working, and changes wait until the remote is back. Only opening a cloud-only file needs the network.
+- **Conflict handling.** If a file changed on both sides, you get a notification and choose which version to keep, or keep both.
+- **Free up space or keep on device.** *Free Up Space* makes downloaded files cloud-only again, and *Always Keep on This Device* downloads them and keeps them.
+- **File manager integration.** Emblems show whether each file is cloud-only, downloaded, syncing or in conflict, and the context menu downloads files, frees up space and resolves conflicts.
+- **Tray app.** It shows whether everything is in sync, pauses and resumes syncing, and adds and manages folders without a terminal.
 
 ## Install
 
