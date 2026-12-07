@@ -1,23 +1,25 @@
 # <img src="desktop/icons/fetchmount-hero-horizontal.svg" alt="fetchmount" height="64">
 
-[![CI](https://github.com/PaulTrampert/fetchmount/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/PaulTrampert/fetchmount/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/PaulTrampert/fetchmount)](https://github.com/PaulTrampert/fetchmount/releases/latest)
-
-fetchmount makes a folder on a remote store look like a local folder on Linux. Every file and folder shows up straight away, and a file's content is downloaded the first time a program reads it. From then on it stays on the device and syncs both ways. It works with OneDrive, Google Drive, Nextcloud, SFTP, SMB, WebDAV and the other services rclone supports, uses rclone's code as a library (the `rclone` program isn't needed), and comes with a tray app and status emblems for Dolphin, Files (Nautilus), Nemo and Caja.
-
 > [!WARNING]
 > **fetchmount is alpha software and can lose data.** Keep backups, and don't point it at the only copy of anything. Changes you make in the folder are sent to the remote, deletions included. What is known to be missing or incomplete is tracked in the [open issues](https://github.com/PaulTrampert/fetchmount/issues) and [milestones](https://github.com/PaulTrampert/fetchmount/milestones).
 
-## How it works
+[![CI](https://github.com/PaulTrampert/fetchmount/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/PaulTrampert/fetchmount/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/PaulTrampert/fetchmount)](https://github.com/PaulTrampert/fetchmount/releases/latest)
 
-Each synced folder is a **profile**: a folder on a **remote** (a service and an account on it) paired with a local folder. Each profile has its own daemon, `fetchmountd`, which runs as a systemd user service and serves the local folder through FUSE.
+fetchmount is a virtual filesystem for remote storage on Linux, in the spirit of OneDrive's Files On-Demand and Dropbox's online-only files. Every file and folder on the remote shows up locally, but a file's content is downloaded only when something opens it, or when you choose to keep it on the device. Changes sync both ways. It uses rclone's code (the `rclone` program isn't needed), so it works with OneDrive, Google Drive, Nextcloud, SFTP, SMB, WebDAV and any other remote rclone supports. File manager integration is provided for Dolphin, GNOME Files, Nemo, and Caja.
 
-- **Listing is local.** The folder tree and file details are kept in a local database, so `ls`, file managers and searches by name never wait on the network.
-- **Content is fetched on first access**, by any program: a file manager, an editor, `cat`. Files not downloaded yet are *cloud-only*. They show their real size but take no disk space.
-- **Changes sync both ways.** Local changes are queued and uploaded. Remote changes come from the service's change feed where it has one, or by polling every 5 minutes.
-- **Offline, downloaded files keep working.** Changes wait until the remote is back. Only opening a cloud-only file needs the network.
-- **Conflicts keep both versions.** If a file changed on both sides, you get a notification and choose which to keep, or keep both.
-- **Space can be freed or reserved.** *Free up space* makes downloaded files cloud-only again, and *Always keep on this device* (pinning) downloads them and keeps them.
+![In Dolphin: every file starts cloud-only; opening Welcome.txt downloads it, Download Now downloads the backup, Free Up Space makes Welcome.txt cloud-only again, and a file added on the remote shows up as cloud-only](docs/media/dolphin-on-demand.gif)
+
+## Features
+
+- **Local listing.** The folder tree and file details are kept in a local database, so `ls`, file managers and searches by name never wait on the network.
+- **Download on open.** A file's content is downloaded when any program opens it: a file manager, an editor, `cat`. Until then the file is *cloud-only*: it shows its real size but takes no disk space.
+- **Two-way sync.** Local changes are queued and uploaded. Remote changes come from the service's change feed where it has one, or by polling every 5 minutes.
+- **Works offline.** Downloaded files keep working, and changes wait until the remote is back. Only opening a cloud-only file needs the network.
+- **Conflict handling.** If a file changed on both sides, you get a notification and choose which version to keep, or keep both.
+- **Free up space or keep on device.** *Free Up Space* makes downloaded files cloud-only again, and *Always Keep on This Device* downloads them and keeps them.
+- **File manager integration.** Emblems show whether each file is cloud-only, downloaded, syncing or in conflict, and the context menu downloads files, frees up space and resolves conflicts.
+- **Tray app.** It shows whether everything is in sync, pauses and resumes syncing, and adds and manages folders without a terminal.
 
 ## Install
 
@@ -38,44 +40,45 @@ The Nautilus, Nemo and Caja packages bring in the tray. The Dolphin one doesn't,
 
 ### Arch Linux
 
-The releases carry a pacman repository, for x86_64 only so far. Add it to `/etc/pacman.conf`:
+x86_64 only. The packages aren't signed yet, hence `SigLevel = Optional TrustAll`.
 
-```ini
-[fetchmount]
-SigLevel = Optional TrustAll
-Server = https://github.com/PaulTrampert/fetchmount/releases/latest/download
-```
-
-The packages and the repository aren't signed yet, which is what `SigLevel = Optional TrustAll` allows: pacman trusts whatever the server sends. Then install, for example on Plasma:
-
-```sh
-sudo pacman -Sy fetchmount fetchmount-tray fetchmount-dolphin
-```
-
-The repository always points at the newest release. To stay on an older one, use `Server = https://github.com/PaulTrampert/fetchmount/releases/download/v<version>` instead.
+1. Add the repository to `/etc/pacman.conf`:
+   ```ini
+   [fetchmount]
+   SigLevel = Optional TrustAll
+   Server = https://github.com/PaulTrampert/fetchmount/releases/latest/download
+   ```
+   To stay on an older release, use `releases/download/v<version>` instead of `releases/latest/download`.
+2. Install the packages for your desktop, for example on Plasma:
+   ```sh
+   sudo pacman -Sy fetchmount fetchmount-tray fetchmount-dolphin
+   ```
 
 ### Debian and Ubuntu
 
-Each [release](https://github.com/PaulTrampert/fetchmount/releases) has deb packages for Debian 13, Ubuntu 26.04 and Ubuntu 26.10, the oldest releases that ship both PySide6 (for the tray) and KF6 (for the Dolphin plugins). Debian 12 and Ubuntu 24.04 have neither and get no packages. The packages are the ones in the table above. Each version ends with the release it was built for (`+deb13`, `+ubuntu26.04` or `+ubuntu26.10`), so download the ones for your release, and install them with apt from the folder you downloaded them to. apt also installs what they depend on. For example, on Plasma:
+Debian 13, Ubuntu 26.04 and Ubuntu 26.10, amd64. Older releases lack PySide6 and KF6.
 
-```sh
-sudo apt install ./fetchmount_*.deb ./fetchmount-tray_*.deb ./fetchmount-dolphin_*.deb
-```
-
-On Debian and Ubuntu, `fetchmount-dolphin` recommends `fetchmount-tray`, so apt installs the tray with it unless recommends are turned off. There is no apt repository yet, so updates are installed the same way.
+1. From the [latest release](https://github.com/PaulTrampert/fetchmount/releases/latest), download the packages for your desktop that end in your release: `+deb13`, `+ubuntu26.04` or `+ubuntu26.10`.
+2. Install them from the download folder, for example on Plasma:
+   ```sh
+   sudo apt install ./fetchmount_*.deb ./fetchmount-tray_*.deb ./fetchmount-dolphin_*.deb
+   ```
+3. To update, repeat with the next release. There is no apt repository yet.
 
 ### Fedora
 
-Each [release](https://github.com/PaulTrampert/fetchmount/releases) has rpms for Fedora 43 (x86_64), named as in [Which packages](#which-packages). Download the ones for your desktop into an empty folder and install them with dnf, which pulls in what they depend on:
+Fedora 43, x86_64. The packages aren't signed yet.
 
-```sh
-# Plasma
-sudo dnf install ./fetchmount-0*.rpm ./fetchmount-tray-*.rpm ./fetchmount-dolphin-*.rpm
-# GNOME
-sudo dnf install ./fetchmount-0*.rpm ./fetchmount-tray-*.rpm ./fetchmount-nautilus-*.rpm
-```
-
-On Fedora, `fetchmount` and `fetchmount-dolphin` recommend the tray, and on GNOME dnf also installs the AppIndicator extension; enable it in the Extensions app. The packages aren't signed, and there is no dnf repository yet, so updates are installed the same way. `sudo dnf remove 'fetchmount*'` removes them again, and leaves your settings in `~/.config/fetchmount` and the downloaded files in your folders.
+1. From the [latest release](https://github.com/PaulTrampert/fetchmount/releases/latest), download the rpms for your desktop into an empty folder.
+2. Install them from that folder:
+   ```sh
+   # Plasma
+   sudo dnf install ./fetchmount-0*.rpm ./fetchmount-tray-*.rpm ./fetchmount-dolphin-*.rpm
+   # GNOME
+   sudo dnf install ./fetchmount-0*.rpm ./fetchmount-tray-*.rpm ./fetchmount-nautilus-*.rpm
+   ```
+3. On GNOME, enable the AppIndicator extension (dnf installs it) in the Extensions app.
+4. To update, repeat with the next release. There is no dnf repository yet. `sudo dnf remove 'fetchmount*'` uninstalls, keeping your settings and downloaded files.
 
 ### From source
 
@@ -99,72 +102,94 @@ On Fedora, `fetchmount` and `fetchmount-dolphin` recommend the tray, and on GNOM
 | Qt 6: Core, DBus, Widgets | 6 | `install-dolphin` |
 | KF6: KIO, Bookmarks, CoreAddons, I18n | 6 | `install-dolphin` |
 
-`build` is `make build`. `make install` installs the CLI, the tray and the Nautilus, Nemo and Caja extensions (each extension only does something if its file manager is installed), and `make install-dolphin` installs the Dolphin plugins. `make install` is the sum of `install-cli`, `install-tray`, `install-nautilus`, `install-nemo` and `install-caja`, the parts the packages are split into, if you want only some of them. "Any" means no minimum is known. Everything has been tested on Fedora 43.
+"Any" means no minimum is known. Tested on Fedora 43.
 
-On Fedora, for example:
+1. Install the dependencies, for example on Fedora:
+   ```sh
+   # Everything
+   sudo dnf install golang make fuse3 python3-pyside6 python3-dbus
+   # Plasma: the Dolphin plugins
+   sudo dnf install cmake gcc-c++ extra-cmake-modules kf6-kio-devel kf6-kcoreaddons-devel kf6-ki18n-devel qt6-qtbase-devel
+   # GNOME
+   sudo dnf install nautilus-python python3-gobject gnome-shell-extension-appindicator
+   ```
+2. Build and install:
+   ```sh
+   make build
+   sudo make install PREFIX=/usr           # daemon, CLI, tray app, GTK file manager extensions, icons
+   sudo make install-dolphin PREFIX=/usr   # Plasma only
+   ```
+   `install` is `install-cli`, `install-tray`, `install-nautilus`, `install-nemo` and `install-caja`, the parts the packages are split into: run only the ones you want. The default `PREFIX`, `/usr/local`, hasn't been tested.
+3. Log out and back in, so that the tray starts and the file managers load their extensions.
 
-```sh
-# Everything
-sudo dnf install golang make fuse3 python3-pyside6 python3-dbus
-# Plasma: the Dolphin plugins
-sudo dnf install cmake gcc-c++ extra-cmake-modules kf6-kio-devel kf6-kcoreaddons-devel kf6-ki18n-devel qt6-qtbase-devel
-# GNOME
-sudo dnf install nautilus-python python3-gobject gnome-shell-extension-appindicator
-```
+To uninstall:
 
-Then build and install:
+1. Remove each profile with `fetchmount profile remove <profile>` (`fetchmount profile list` names them). Downloaded files stay in the local folder.
+2. Run the uninstall targets with the `PREFIX` you installed with:
+   ```sh
+   sudo make uninstall PREFIX=/usr
+   sudo make uninstall-dolphin             # Plasma only
+   ```
+   `uninstall-dolphin` needs `desktop/dolphin/build/install_manifest.txt`. If `make clean` deleted it, run `make install-dolphin` again first.
 
-```sh
-make build
-sudo make install PREFIX=/usr           # daemon, CLI, tray app, GTK file manager extensions, icons
-sudo make install-dolphin PREFIX=/usr   # Plasma only
-```
-
-`PREFIX=/usr` is what the test VMs use. The default, `/usr/local`, hasn't been tested. Log out and back in afterwards so that the tray starts and the file managers load their extensions.
-
-To uninstall, first remove each profile with `fetchmount profile remove <profile>` (`fetchmount profile list` names them), which stops its daemon, disables its unit and deletes its database, and keeps the downloaded files in the local folder. Then run the uninstall targets with the `PREFIX` you installed with:
-
-```sh
-sudo make uninstall PREFIX=/usr
-sudo make uninstall-dolphin             # Plasma only
-```
-
-`uninstall` is the sum of `uninstall-cli`, `uninstall-tray`, `uninstall-nautilus`, `uninstall-nemo` and `uninstall-caja`. `uninstall-dolphin` removes the files listed in `desktop/dolphin/build/install_manifest.txt`, which `make install-dolphin` writes and `make clean` deletes; if it's gone, run `make install-dolphin` again first. The uninstall targets leave `~/.config/fetchmount`, `~/.local/state/fetchmount` and the local folders in place.
+Settings (`~/.config/fetchmount`), state (`~/.local/state/fetchmount`) and the local folders are left in place.
 
 ## Usage
 
+Each synced folder is a **profile**: a folder on a **remote** (a service and an account on it) paired with a local folder. Each profile has its own daemon, `fetchmountd`, which runs as a systemd user service and serves the local folder through FUSE.
+
 ### From the app
 
-Open *fetchmount* from the app launcher, or from the tray icon's menu (*Open fetchmount…*). *Add Folder…* walks through choosing a service, signing in, choosing the remote folder and choosing the local one, then mounts it. The window lists each folder with its state and any problem, along with the action that fixes it. Each folder's menu syncs it now, pauses it, starts or stops it, edits its connection or removes it.
+1. Open *fetchmount* from the app launcher, or *Open fetchmount…* from the tray icon's menu. A left click on the tray icon opens it too.
 
-The app sets up OneDrive, Google Drive, Nextcloud, ownCloud, WebDAV, SFTP, SMB and FTP. Use the CLI for other services.
+   ![The app launcher with fetchmount found by searching](docs/media/usage-launcher.png)
+   ![The tray icon's menu, with Open fetchmount… at the top](docs/media/usage-tray-menu.png)
+2. Click *Add Folder…*.
 
-In the file manager, emblems show each file's state: cloud-only, downloaded, always kept, syncing, waiting to upload, conflict, error, or never synced. The context menu has *Always Keep on This Device*, *Free Up Space*, *Download Now* and, for a file in conflict, *Resolve Conflict*.
+   ![The fetchmount window, with Add Folder… at the top right](docs/media/usage-window.png)
+3. Choose where your files are, and click *Next*. The app sets up OneDrive, Google Drive, Nextcloud, ownCloud, WebDAV, SFTP, SMB and FTP; use the terminal for other services.
+
+   ![Add a Synced Folder: the list of services](docs/media/usage-add-service.png)
+4. Sign in. Depending on the service, that means a server and a user name, or signing in through your browser.
+5. Choose the folder on the remote to sync, and click *Next*.
+
+   ![Add a Synced Folder: the folders on the remote](docs/media/usage-add-remote-folder.png)
+6. Name the folder on this computer, and click *Add Folder*. It must be new or empty.
+
+   ![Add a Synced Folder: the name and the local folder](docs/media/usage-add-local-folder.png)
+7. Open the folder in your file manager. Emblems show each file's state, and the context menu has *Download Now*, *Always Keep on This Device*, *Free Up Space* and, for a file in conflict, *Resolve Conflict*.
+
+   ![Dolphin's context menu on a cloud-only file, with Download Now and Always Keep on This Device](docs/media/usage-context-menu.png)
+
+The app's window lists each folder with its state and any problem, with the action that fixes it. Each folder's menu syncs it now, pauses it, starts or stops it, edits its connection or removes it.
 
 ### From the terminal
 
+1. Set up a remote. [docs/remotes.md](docs/remotes.md) covers each kind of service.
+   ```sh
+   fetchmount remote add od onedrive    # opens a browser to sign in
+   fetchmount remote add nas sftp host=nas.lan user=me key_file=~/.ssh/id_ed25519
+   ```
+2. Add a profile. This checks the remote and mounts the folder, now and at every login.
+   ```sh
+   fetchmount init docs --local ~/Cloud/Docs --remote od:Documents
+   ```
+3. Check on it with `fetchmount info`: connected, syncing, pending changes, problems.
+
+Other commands. Inside a profile's folder, or with only one profile, they don't need the profile's name. `fetchmount --help` lists them all.
+
 ```sh
-# Set up a remote: an SFTP server with a key, or OneDrive (opens a browser to sign in).
-fetchmount remote add nas sftp host=nas.lan user=me key_file=~/.ssh/id_ed25519
-fetchmount remote add od onedrive
-
-# Add a profile: checks the remote, starts the daemon and mounts the folder, now and at every login.
-fetchmount init docs --local ~/Cloud/Docs --remote od:Documents
-
-fetchmount info               # the profile's state: connected, syncing, pending changes, problems
 fetchmount status FILE…       # the sync state of files
 fetchmount pin PATH…          # always keep on this device
 fetchmount free PATH…         # free up space
 fetchmount conflicts          # list conflicts; settle one with `fetchmount resolve`
 fetchmount stop | start       # stop or start the daemon, now and at login
+fetchmount profile remove docs
 fetchmount components         # installed components and their versions, for bug reports
 fetchmount diagnostics        # a report to paste into a bug report: versions and recent logs, no secrets
-fetchmount --info              # about fetchmount: versions, licence, directories and profiles, beside its icon
+fetchmount --info             # about fetchmount: versions, licence, directories and profiles, beside its icon
 fetchmount about              # the same details as plain text, with bug and remotes links (--licenses: the license texts)
-fetchmount profile remove docs
 ```
-
-Inside a profile's folder, or with only one profile, commands don't need the profile's name. `fetchmount --help` lists every command. [docs/remotes.md](docs/remotes.md) covers setting up each kind of service, where remotes are kept, and the `--json` output for scripts.
 
 ## Versioning
 
