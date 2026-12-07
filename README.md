@@ -140,9 +140,26 @@ Each synced folder is a **profile**: a folder on a **remote** (a service and an 
 
 ### From the app
 
-1. Open *fetchmount* from the app launcher, or *Open fetchmount…* from the tray icon's menu.
-2. Click *Add Folder…*, choose a service, sign in, and choose the remote folder and the local one. The app sets up OneDrive, Google Drive, Nextcloud, ownCloud, WebDAV, SFTP, SMB and FTP; use the terminal for other services.
-3. Open the local folder in your file manager. Emblems show each file's state, and the context menu has *Download Now*, *Always Keep on This Device*, *Free Up Space* and, for a file in conflict, *Resolve Conflict*.
+1. Open *fetchmount* from the app launcher, or *Open fetchmount…* from the tray icon's menu. A left click on the tray icon opens it too.
+
+   ![The app launcher with fetchmount found by searching](docs/media/usage-launcher.png)
+   ![The tray icon's menu, with Open fetchmount… at the top](docs/media/usage-tray-menu.png)
+2. Click *Add Folder…*.
+
+   ![The fetchmount window, with Add Folder… at the top right](docs/media/usage-window.png)
+3. Choose where your files are, and click *Next*. The app sets up OneDrive, Google Drive, Nextcloud, ownCloud, WebDAV, SFTP, SMB and FTP; use the terminal for other services.
+
+   ![Add a Synced Folder: the list of services](docs/media/usage-add-service.png)
+4. Sign in. Depending on the service, that means a server and a user name, or signing in through your browser.
+5. Choose the folder on the remote to sync, and click *Next*.
+
+   ![Add a Synced Folder: the folders on the remote](docs/media/usage-add-remote-folder.png)
+6. Name the folder on this computer, and click *Add Folder*. It must be new or empty.
+
+   ![Add a Synced Folder: the name and the local folder](docs/media/usage-add-local-folder.png)
+7. Open the folder in your file manager. Emblems show each file's state, and the context menu has *Download Now*, *Always Keep on This Device*, *Free Up Space* and, for a file in conflict, *Resolve Conflict*.
+
+   ![Dolphin's context menu on a cloud-only file, with Download Now and Always Keep on This Device](docs/media/usage-context-menu.png)
 
 The app's window lists each folder with its state and any problem, with the action that fixes it. Each folder's menu syncs it now, pauses it, starts or stops it, edits its connection or removes it.
 
