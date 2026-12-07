@@ -140,36 +140,39 @@ Each synced folder is a **profile**: a folder on a **remote** (a service and an 
 
 ### From the app
 
-Open *fetchmount* from the app launcher, or from the tray icon's menu (*Open fetchmount…*). *Add Folder…* walks through choosing a service, signing in, choosing the remote folder and choosing the local one, then mounts it. The window lists each folder with its state and any problem, along with the action that fixes it. Each folder's menu syncs it now, pauses it, starts or stops it, edits its connection or removes it.
+1. Open *fetchmount* from the app launcher, or *Open fetchmount…* from the tray icon's menu.
+2. Click *Add Folder…*, choose a service, sign in, and choose the remote folder and the local one. The app sets up OneDrive, Google Drive, Nextcloud, ownCloud, WebDAV, SFTP, SMB and FTP; use the terminal for other services.
+3. Open the local folder in your file manager. Emblems show each file's state, and the context menu has *Download Now*, *Always Keep on This Device*, *Free Up Space* and, for a file in conflict, *Resolve Conflict*.
 
-The app sets up OneDrive, Google Drive, Nextcloud, ownCloud, WebDAV, SFTP, SMB and FTP. Use the CLI for other services.
-
-In the file manager, emblems show each file's state: cloud-only, downloaded, always kept, syncing, waiting to upload, conflict, error, or never synced. The context menu has *Always Keep on This Device*, *Free Up Space*, *Download Now* and, for a file in conflict, *Resolve Conflict*.
+The app's window lists each folder with its state and any problem, with the action that fixes it. Each folder's menu syncs it now, pauses it, starts or stops it, edits its connection or removes it.
 
 ### From the terminal
 
+1. Set up a remote. [docs/remotes.md](docs/remotes.md) covers each kind of service.
+   ```sh
+   fetchmount remote add od onedrive    # opens a browser to sign in
+   fetchmount remote add nas sftp host=nas.lan user=me key_file=~/.ssh/id_ed25519
+   ```
+2. Add a profile. This checks the remote and mounts the folder, now and at every login.
+   ```sh
+   fetchmount init docs --local ~/Cloud/Docs --remote od:Documents
+   ```
+3. Check on it with `fetchmount info`: connected, syncing, pending changes, problems.
+
+Other commands. Inside a profile's folder, or with only one profile, they don't need the profile's name. `fetchmount --help` lists them all.
+
 ```sh
-# Set up a remote: an SFTP server with a key, or OneDrive (opens a browser to sign in).
-fetchmount remote add nas sftp host=nas.lan user=me key_file=~/.ssh/id_ed25519
-fetchmount remote add od onedrive
-
-# Add a profile: checks the remote, starts the daemon and mounts the folder, now and at every login.
-fetchmount init docs --local ~/Cloud/Docs --remote od:Documents
-
-fetchmount info               # the profile's state: connected, syncing, pending changes, problems
 fetchmount status FILE…       # the sync state of files
 fetchmount pin PATH…          # always keep on this device
 fetchmount free PATH…         # free up space
 fetchmount conflicts          # list conflicts; settle one with `fetchmount resolve`
 fetchmount stop | start       # stop or start the daemon, now and at login
+fetchmount profile remove docs
 fetchmount components         # installed components and their versions, for bug reports
 fetchmount diagnostics        # a report to paste into a bug report: versions and recent logs, no secrets
-fetchmount --info              # about fetchmount: versions, licence, directories and profiles, beside its icon
+fetchmount --info             # about fetchmount: versions, licence, directories and profiles, beside its icon
 fetchmount about              # the same details as plain text, with bug and remotes links (--licenses: the license texts)
-fetchmount profile remove docs
 ```
-
-Inside a profile's folder, or with only one profile, commands don't need the profile's name. `fetchmount --help` lists every command. [docs/remotes.md](docs/remotes.md) covers setting up each kind of service, where remotes are kept, and the `--json` output for scripts.
 
 ## Versioning
 
