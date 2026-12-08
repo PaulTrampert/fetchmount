@@ -74,10 +74,12 @@ fedora: make fuse3 systemd
 arch: make fuse3 systemd
 debian: make fuse3 systemd
 
+# Qt's SVG plugins draw the icons and the About window's hero. Fedora's
+# PySide6 brings them; Arch's and Debian's don't.
 [install-tray]
-fedora: make python3 python3-pyside6 python3-dbus
-arch: make python pyside6 python-dbus
-debian: make python3 python3-pyside6.qtcore python3-pyside6.qtgui python3-pyside6.qtwidgets python3-dbus
+fedora: make python3 python3-pyside6 python3-dbus qt6-qtsvg
+arch: make python pyside6 python-dbus qt6-svg
+debian: make python3 python3-pyside6.qtcore python3-pyside6.qtgui python3-pyside6.qtwidgets python3-dbus qt6-svg-plugins
 
 # GNOME shows no tray icons without the AppIndicator extension. Ubuntu
 # ships its own build of it, enabled.

@@ -88,13 +88,21 @@ add_target() {
 }
 for t in "${targets[@]}"; do add_target "$t"; done
 
-# @go stands for Go; everything else is a package, each once.
+# @go stands for Go; everything else is a package.
 want_go=false
 pkgs=()
 for p in "${packages[@]}"; do
-  if [ "$p" = @go ]; then want_go=true; continue; fi
-  case " ${pkgs[*]} " in *" $p "*) ;; *) pkgs+=("$p") ;; esac
+  if [ "$p" = @go ]; then want_go=true; else pkgs+=("$p"); fi
 done
+# dedupe: each package once, in the order first named.
+dedupe() {
+  local uniq=() p
+  for p in "${pkgs[@]+"${pkgs[@]}"}"; do
+    case " ${uniq[*]} " in *" $p "*) ;; *) uniq+=("$p") ;; esac
+  done
+  pkgs=("${uniq[@]+"${uniq[@]}"}")
+}
+dedupe
 
 # Something to install by hand only if its command isn't already there.
 todo=()
@@ -133,6 +141,8 @@ if $want_go; then
     [ "$family" != debian ] || pkgs+=(ca-certificates)
   fi
 fi
+
+dedupe
 
 sudo=()
 if [ "$(id -u)" != 0 ]; then
