@@ -145,7 +145,7 @@ func Run(ctx context.Context, o Options) error {
 	// Everything else shares one limit on operations in flight (#109).
 	backend, _ := remotecfg.Kind(p.Remote)
 	lim := remote.NewLimited(r, p.RemoteOps(backend))
-	log.Debug("remote operations limited", "max", lim.Limit(), "backend", backend)
+	log.Info("remote operations at once", "max", lim.Limit(), "backend", backend)
 	r = lim
 	act := activity.New()
 	paused, err := db.GetMeta(ctx, MetaPaused)
