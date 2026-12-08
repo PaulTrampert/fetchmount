@@ -412,6 +412,38 @@ func TestQueuedForSlotIsNotStalled(t *testing.T) {
 	until(t, "the slot given back", func() bool { return lim.InFlight() == 0 })
 }
 
+// A call given up on as stalled gives its slot back (#136), so the op's
+// retry runs while the stuck call lingers rather than queueing behind it.
+func TestStalledCallGivesSlotBack(t *testing.T) {
+	e := setup(t)
+	lim := remote.NewLimited(e.r, 1)
+	e.w.r = lim
+	unstick := make(chan struct{})
+	returned := make(chan struct{})
+	var calls atomic.Int32
+	e.r.SetFault(func(ctx context.Context, op, p string) error {
+		if op == remotetest.OpMkdir && calls.Add(1) == 1 {
+			defer close(returned)
+			<-unstick // ignores ctx
+			return errors.New("too late")
+		}
+		return nil
+	})
+	e.run(t)
+	e.enqueue(t, store.Op{Kind: store.OpMkdir, Path: "d"})
+	until(t, "the retry", func() bool { return calls.Load() >= 2 })
+	e.drained(t)
+	if !e.r.HasDir("d") {
+		t.Error("the retry made no dir")
+	}
+	if n, s := lim.InFlight(), lim.Stuck(); n != 0 || s != 1 {
+		t.Errorf("while the stuck call lingers: %d in flight, %d stuck; want 0 and 1", n, s)
+	}
+	close(unstick)
+	<-returned
+	until(t, "the stuck call no longer counted", func() bool { return lim.Stuck() == 0 && lim.InFlight() == 0 })
+}
+
 // A full account: the upload waits for space (not counted as a failure), is the file's error meanwhile, and goes once there's space
 // and Sync Now is pressed.
 func TestRemoteFull(t *testing.T) {
