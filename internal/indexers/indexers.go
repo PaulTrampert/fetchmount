@@ -1,7 +1,9 @@
 // Package indexers keeps desktop file indexers out of a mount (PLAN.md
 // §8.3): indexing would download every file. It configures KDE's Baloo and
-// GNOME's LocalSearch (Tracker 3); the no-hydrate list (package nohydrate)
-// refuses any indexer that isn't configured, or runs before this does.
+// GNOME's LocalSearch (Tracker 3), and lists the mount as a network mount
+// for KDE, so KIO doesn't read files to work out their type; the no-hydrate
+// list (package nohydrate) refuses any indexer that isn't configured, or
+// runs before this does.
 package indexers
 
 import (
@@ -34,8 +36,9 @@ var LookPath = exec.LookPath
 // Timeout bounds each indexer command.
 var Timeout = 10 * time.Second
 
-// Exclude makes sure every installed indexer skips dir. It never fails the
-// caller: problems are logged.
+// Exclude makes sure every installed indexer skips dir, and that KIO
+// matches MIME types there by name only. It never fails the caller:
+// problems are logged.
 func Exclude(ctx context.Context, dir string, log *slog.Logger) {
 	if err := excludeBaloo(ctx, dir); err != nil {
 		log.Warn("could not exclude the mount from Baloo indexing (cloud-only files are refused to it anyway)",
@@ -44,6 +47,12 @@ func Exclude(ctx context.Context, dir string, log *slog.Logger) {
 	if err := excludeLocalSearch(ctx, dir); err != nil {
 		log.Warn("could not exclude the mount from LocalSearch indexing (cloud-only files are refused to it anyway)",
 			"err", err)
+	}
+	if added, err := markSlow(dir); err != nil {
+		log.Warn("could not list the mount in KDE's network_mounts (KIO before 6.32 may download files to see their type)",
+			"err", err)
+	} else if added {
+		log.Info("listed the mount in KDE's network_mounts; file managers started before this still read files to see their type until restarted")
 	}
 }
 
