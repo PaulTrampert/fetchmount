@@ -418,7 +418,10 @@ func (h *Hydrator) download(ctx context.Context, cancel context.CancelCauseFunc,
 		return err
 	}
 	// The remote answered in full; whatever goes wrong now is not about
-	// connectivity.
+	// connectivity. Nor is it a stall: hashing and committing are local
+	// work, and a slow disk mustn't make waiters give up on a download
+	// that has arrived.
+	wd.Stop()
 	h.report(nil)
 	if entry.Size >= 0 && size != entry.Size {
 		return fmt.Errorf("%w: got %d bytes, remote says %d", ErrMismatch, size, entry.Size)

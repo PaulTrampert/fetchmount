@@ -247,7 +247,7 @@ func TestStallTimesOut(t *testing.T) {
 // flight isn't a stall (#109), and the download holds its slot until it
 // ends.
 func TestQueuedForSlotIsNotStalled(t *testing.T) {
-	e := setup(t, 100*time.Millisecond)
+	e := setup(t, 200*time.Millisecond)
 	lim := remote.NewLimited(e.r, 1)
 	e.h.r = lim
 	ctx := context.Background()
@@ -267,7 +267,7 @@ func TestQueuedForSlotIsNotStalled(t *testing.T) {
 	select {
 	case err := <-done:
 		t.Fatalf("download ended (%v) while queued for a slot", err)
-	case <-time.After(300 * time.Millisecond): // 3 timeouts
+	case <-time.After(600 * time.Millisecond): // 3 timeouts
 	}
 	if opened.Load() {
 		t.Fatal("the download reached the remote without a slot")
