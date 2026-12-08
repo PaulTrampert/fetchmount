@@ -1,5 +1,6 @@
 // Package pcloud is the service extension for pCloud (package service,
-// PLAN.md M7b): the change feed is pCloud's /diff, read by item ID.
+// PLAN.md M7b): the change feed is pCloud's /diff, read by item ID, which
+// also waits for changes (service.Waiter).
 package pcloud
 
 import (
@@ -16,6 +17,7 @@ import (
 	"time"
 
 	"github.com/rclone/rclone/backend/pcloud"
+	"github.com/rclone/rclone/fs"
 	"github.com/rclone/rclone/fs/config/configstruct"
 
 	"github.com/PaulTrampert/fetchmount/internal/service"
@@ -67,6 +69,7 @@ func open(ctx context.Context, env service.Env) (service.Service, error) {
 	return &Service{
 		client: client, invalidate: src.Invalidate, api: "https://" + host,
 		finder: f, root: env.Fs.Root(), rootFolder: rootFolder, now: time.Now,
+		maxWait: time.Duration(fs.GetConfig(ctx).Timeout),
 	}, nil
 }
 
@@ -79,6 +82,7 @@ type Service struct {
 	root       string // the profile's root below rootFolder, in rclone's names
 	rootFolder string // rclone's root_folder_id ("d0", the account's root, by default)
 	now        func() time.Time
+	maxWait    time.Duration // rclone's --timeout, which bounds a reply's wait (0: none)
 
 	mu     sync.Mutex
 	rootID string
@@ -87,6 +91,7 @@ type Service struct {
 var (
 	_ service.Service    = (*Service)(nil)
 	_ service.ChangeFeed = (*Service)(nil)
+	_ service.Waiter     = (*Service)(nil)
 )
 
 // Name implements service.Service.
@@ -342,6 +347,79 @@ func (s *Service) Changes(ctx context.Context, cursor string) ([]service.Change,
 		return out, cursor, nil
 	}
 	return out, makeCursor(pos, now), nil
+}
+
+// /diff with block=1 doesn't reply until there is an event after diffid.
+// pCloud ends a blocked call itself, after about a minute by rclone's
+// account, and rclone's ChangeNotify gives one 90 s. A wait is made of
+// blocked calls of at most blockCall each (variables for tests).
+var (
+	blockCall = 90 * time.Second
+	// minBlock: a blocked call that comes back sooner than this with
+	// nothing new didn't block, and waiting on would only spin.
+	minBlock = 5 * time.Second
+	// maxQuick: how many blocked calls in a row may come back at once
+	// with nothing new but a newer diff ID before Wait gives up on /diff.
+	maxQuick = 3
+)
+
+// Wait implements service.Waiter with /diff's long polling. It asks for
+// one event: whether there is any is all a wait needs to know, and
+// Changes reads them.
+func (s *Service) Wait(ctx context.Context, cursor string, timeout time.Duration) error {
+	from, _, err := parseCursor(cursor)
+	if err != nil {
+		return err
+	}
+	per := blockCall
+	if s.maxWait > 0 {
+		// rclone's HTTP transport gives up on a reply after --timeout.
+		// Not below minBlock, though: shorter calls would make the wait
+		// spin with a --timeout that small.
+		per = max(min(per, s.maxWait*3/4), minBlock)
+	}
+	deadline := time.Now().Add(timeout)
+	quick := 0 // blocked calls in a row that came back at once
+	for {
+		left := time.Until(deadline)
+		if left <= 0 {
+			return nil
+		}
+		call := min(left, per)
+		cctx, cancel := context.WithTimeout(ctx, call)
+		start := time.Now()
+		var d diffReply
+		q := url.Values{"diffid": {strconv.FormatInt(from, 10)}, "block": {"1"}, "limit": {"1"}}
+		err := s.get(cctx, "diff", q, &d)
+		ended := cctx.Err() // before cancel: did this call's own time run out?
+		cancel()
+		switch {
+		case ctx.Err() != nil:
+			return ctx.Err()
+		case err != nil && errors.Is(ended, context.DeadlineExceeded):
+			// The call outlasted its time with nothing new: block again.
+			continue
+		case err != nil:
+			return err
+		case len(d.Entries) > 0:
+			return nil
+		case time.Since(start) < minBlock && call >= minBlock:
+			// A newer diff ID may only mean the cursor was behind pCloud's
+			// latest one (IDs have gaps), which pCloud might answer at
+			// once: block again from there. The same diff ID, or a run of
+			// such replies, means /diff doesn't block, and waiting on it
+			// would spin.
+			quick++
+			if d.DiffID <= from || quick > maxQuick {
+				return errors.New("pcloud: /diff came back at once with nothing new, so it can't be waited on")
+			}
+		default:
+			quick = 0
+		}
+		// pCloud ended the call with nothing new. Nothing happened up to
+		// the reply's diff ID (IDs may have gaps), so block from there.
+		from = max(from, d.DiffID)
+	}
 }
 
 // changes turns an event into changes. pCloud has no move event: a move
