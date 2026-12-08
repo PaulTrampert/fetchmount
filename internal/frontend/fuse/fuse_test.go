@@ -1152,6 +1152,110 @@ func TestFreeAndPinThroughMount(t *testing.T) {
 	}
 }
 
+// A file written through the mount counts as used when it is last
+// closed, like one opened, and uploading it doesn't change that (#132):
+// a new file, an editor's temporary file renamed over a synced one, and a
+// file copied in with cp. So the size limit doesn't free the files just
+// written first.
+func TestLastUseOfWrittenFiles(t *testing.T) {
+	e := mount(t, true)
+	ctx := context.Background()
+	h := e.fsys.opts.Hydrator
+	// Downloaded without opening them, so no release can arrive late and
+	// give them a use time after the writes below.
+	ids := map[string]int64{}
+	for _, rel := range []string{"hello.txt", "docs/report.md"} {
+		n, err := e.db.LookupPath(ctx, rel)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := h.Ensure(ctx, n.ID); err != nil {
+			t.Fatal(err)
+		}
+		ids[rel] = n.ID
+	}
+	if err := e.nodes.FlushAccessTimes(ctx); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(10 * time.Millisecond) // a clock with a coarse tick
+	before := time.Now()
+
+	// A new file.
+	if err := os.WriteFile(e.p("docs/new.txt"), []byte("new\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// The editor pattern: a temporary file renamed over a synced one.
+	tmp := e.p("docs/.goutputstream-Q1W2E3")
+	if err := os.WriteFile(tmp, []byte("# Report v2\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(tmp, e.p("docs/report.md")); err != nil {
+		t.Fatal(err)
+	}
+	// Copied in with cp.
+	src := filepath.Join(t.TempDir(), "photo.jpg")
+	if err := os.WriteFile(src, []byte("not really a photo"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := e.output(exec.Command("cp", src, e.p("docs/photo.jpg")), true); err != nil {
+		t.Fatalf("cp: %v: %s", err, out)
+	}
+	// Written to the DB while the files may still be waiting to upload:
+	// the upload mustn't reset it.
+	if err := e.nodes.FlushAccessTimes(ctx); err != nil {
+		t.Fatal(err)
+	}
+	written := map[string]string{
+		"docs/new.txt":   "new\n",
+		"docs/report.md": "# Report v2\n",
+		"docs/photo.jpg": "not really a photo",
+	}
+	for rel, c := range written {
+		eventually(t, "upload of "+rel, e.remoteHas(rel, c))
+		eventually(t, rel+" synced", func() bool { return xattr(t, e.p(rel)) == StatusLocal })
+	}
+	// The kernel sends the release after close returns, so the close is
+	// only known to be in by now: the upload is queued on it.
+	after := time.Now()
+	for rel := range written {
+		n, err := e.db.LookupPath(ctx, rel)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n.State != store.StateClean {
+			t.Errorf("%s: state %s", rel, n.State)
+		}
+		// At least the open from before the upload.
+		if n.LastAccess.Before(before) {
+			t.Errorf("%s: last use %v after the upload, before it was written (%v)", rel, n.LastAccess, before)
+		}
+	}
+	if err := e.nodes.FlushAccessTimes(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for rel := range written {
+		n, _ := e.db.LookupPath(ctx, rel)
+		if n.LastAccess.Before(before) || n.LastAccess.After(after) {
+			t.Errorf("%s: last use %v, want its close, between %v and %v", rel, n.LastAccess, before, after)
+		}
+		ids[rel] = n.ID
+	}
+	// Least recently used first: the file downloaded before the writes,
+	// then the ones written.
+	cands, err := e.db.Evictable(ctx, time.Now().Add(time.Hour), 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, c := range cands {
+		p, _ := e.db.LocalPath(ctx, c.ID)
+		got = append(got, p)
+	}
+	if len(cands) != 4 || cands[0].ID != ids["hello.txt"] {
+		t.Errorf("evictable, least recently used first: %v", got)
+	}
+}
+
 // A freed file whose pages are still in the kernel's page cache, because
 // the invalidation sent when it was freed never reached the kernel, is
 // still read through the daemon, and downloaded, on the next open: Open
