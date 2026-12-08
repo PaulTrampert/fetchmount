@@ -185,6 +185,65 @@ func TestSyncNowWhileRunning(t *testing.T) {
 	}
 }
 
+// Sync Now the moment a failing change's error shows, before the change
+// is put back with its backoff, tries it again at once. This is the window
+// #139's flaky test hit: the status read "error", Sync Now found the op
+// still running and skipped it, and the backoff was then written over it.
+// Activity's OnEvent runs inside Finish, so Sync Now lands in exactly that
+// window.
+func TestSyncNowWhenErrorShows(t *testing.T) {
+	for _, full := range []bool{false, true} {
+		name := map[bool]string{false: "error", true: "full"}[full]
+		t.Run(name, func(t *testing.T) {
+			e := setup(t)
+			act := activity.New()
+			e.w.Activity = act
+			e.w.Backoff = func(int) time.Duration { return time.Hour }
+			e.w.FullRetry = time.Hour
+			e.r.Full.Store(full)
+			var calls atomic.Int32
+			e.r.SetFault(func(ctx context.Context, op, p string) error {
+				if op != remotetest.OpPut {
+					return nil
+				}
+				if calls.Add(1) == 1 {
+					if !full {
+						return errors.New("server error")
+					}
+					return nil // fails with ErrFull
+				}
+				e.r.Full.Store(false)
+				return nil
+			})
+			var once sync.Once
+			syncNow := make(chan error, 1)
+			act.OnEvent = func(ev activity.Event) {
+				if ev.Err != "" {
+					once.Do(func() { syncNow <- e.w.RetryNow(context.Background()) })
+				}
+			}
+			id := e.file(t, "new.txt", "data")
+			e.run(t)
+			e.enqueue(t, store.Op{Kind: store.OpUpload, NodeID: id, Path: "new.txt"})
+			select {
+			case err := <-syncNow:
+				if err != nil {
+					t.Fatal(err)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("no failure to Sync Now on")
+			}
+			e.settled(t, act)
+			if c, _ := e.r.Content("new.txt"); c != "data" || calls.Load() != 2 {
+				t.Errorf("remote %q after %d tries", c, calls.Load())
+			}
+			if _, ok := act.Failed(id); ok {
+				t.Error("the error stayed")
+			}
+		})
+	}
+}
+
 // A failure with no Sync Now since the try began still waits its backoff:
 // an earlier Sync Now doesn't carry over to the next failure.
 func TestSyncNowBeforeTryDoesNotCarryOver(t *testing.T) {
