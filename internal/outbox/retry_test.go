@@ -135,6 +135,78 @@ func TestSyncNowAfterLongFailure(t *testing.T) {
 	}
 }
 
+// Sync Now while a change is being sent, which then fails, tries it again
+// at once rather than after its backoff. Sync Now makes only waiting ops
+// due, and this one was running: it used to wait its whole backoff, and a
+// Sync Now the moment its error showed was lost the same way (#139).
+func TestSyncNowWhileRunning(t *testing.T) {
+	for _, full := range []bool{false, true} {
+		name := map[bool]string{false: "error", true: "full"}[full]
+		t.Run(name, func(t *testing.T) {
+			e := setup(t)
+			act := activity.New()
+			e.w.Activity = act
+			e.w.Backoff = func(int) time.Duration { return time.Hour }
+			e.w.FullRetry = time.Hour
+			e.r.Full.Store(full)
+			started, release := make(chan struct{}), make(chan struct{})
+			var calls atomic.Int32
+			e.r.SetFault(func(ctx context.Context, op, p string) error {
+				if op != remotetest.OpPut {
+					return nil
+				}
+				if calls.Add(1) == 1 {
+					close(started)
+					<-release
+					if !full {
+						return errors.New("server error")
+					}
+					return nil // fails with ErrFull
+				}
+				e.r.Full.Store(false)
+				return nil
+			})
+			id := e.file(t, "new.txt", "data")
+			e.run(t)
+			e.enqueue(t, store.Op{Kind: store.OpUpload, NodeID: id, Path: "new.txt"})
+			<-started
+			if err := e.w.RetryNow(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			close(release)
+			e.settled(t, act)
+			if c, _ := e.r.Content("new.txt"); c != "data" || calls.Load() != 2 {
+				t.Errorf("remote %q after %d tries", c, calls.Load())
+			}
+			if _, ok := act.Failed(id); ok {
+				t.Error("the error stayed")
+			}
+		})
+	}
+}
+
+// A failure with no Sync Now since the try began still waits its backoff:
+// an earlier Sync Now doesn't carry over to the next failure.
+func TestSyncNowBeforeTryDoesNotCarryOver(t *testing.T) {
+	e := setup(t)
+	e.w.Backoff = func(int) time.Duration { return time.Hour }
+	if err := e.w.RetryNow(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	e.r.SetFault(func(ctx context.Context, op, p string) error {
+		if op == remotetest.OpPut {
+			return errors.New("server error")
+		}
+		return nil
+	})
+	id := e.file(t, "new.txt", "data")
+	e.run(t)
+	e.enqueue(t, store.Op{Kind: store.OpUpload, NodeID: id, Path: "new.txt"})
+	if op := e.attempted(t, 1); time.Until(op.NotBefore) < 30*time.Minute {
+		t.Errorf("next try at %v", op.NotBefore)
+	}
+}
+
 // A restart tries a failing change at once, like Sync Now.
 func TestRestartRetriesAtOnce(t *testing.T) {
 	e := setup(t)

@@ -76,6 +76,11 @@ type Worker struct {
 	// slowUntil (Unix nanoseconds) is when the wait the remote last asked
 	// for is over: no op runs before then.
 	slowUntil atomic.Int64
+	// syncNows counts Sync Now requests (RetryNow). An op that is running
+	// when one comes isn't made due by it (it is not waiting yet), so the
+	// op's failure is put back due at once instead of after its backoff
+	// if the count changed while it ran (#139).
+	syncNows atomic.Uint64
 }
 
 // Full reports whether the last upload was refused because the remote's
@@ -132,6 +137,9 @@ func (w *Worker) Wake() {
 // RetryNow tries waiting ops at once (Sync Now): after a failure, however
 // long it has been failing, or while the remote is full.
 func (w *Worker) RetryNow(ctx context.Context) error {
+	// Counted before the queue is made due: an op that is running now
+	// isn't, and retryOp sees the count when it puts that op back.
+	w.syncNows.Add(1)
 	w.slowUntil.Store(0)
 	if err := w.db.RetryAllNow(ctx); err != nil {
 		return err
@@ -229,6 +237,7 @@ func (w *Worker) process(ctx context.Context, op *store.Op) {
 		log = log.With("to", op.Path2)
 	}
 	start := time.Now()
+	syncNows := w.syncNows.Load()
 	w.Activity.Start(op.NodeID)
 	err := w.run(ctx, op)
 	ev := activity.Event{Kind: eventKind(op.Kind), Path: op.Path, To: op.Path2}
@@ -288,9 +297,7 @@ func (w *Worker) process(ctx context.Context, op *store.Op) {
 		w.report(nil)
 		ev.Err = "the remote is full: " + err.Error()
 		w.Activity.Finish(op.NodeID, ev, true)
-		if err := w.db.RetryOp(ctx, op.ID, op.Attempts, time.Now().Add(w.FullRetry), err.Error()); err != nil {
-			log.Error("outbox: recording failure", "err", err)
-		}
+		w.retryOp(ctx, log, op, op.Attempts, time.Now().Add(w.FullRetry), err, syncNows)
 		return
 	}
 	// Only failures while the remote is reachable count against the
@@ -327,8 +334,31 @@ func (w *Worker) process(ctx context.Context, op *store.Op) {
 	default:
 		log.Warn("sync failed; will retry", "attempt", attempts, "in", d, "err", err)
 	}
-	if err := w.db.RetryOp(ctx, op.ID, attempts, time.Now().Add(d), err.Error()); err != nil {
+	w.retryOp(ctx, log, op, attempts, time.Now().Add(d), err, syncNows)
+}
+
+// retryOp puts failed op back in the queue, to run again after notBefore,
+// or at once if Sync Now was asked for since syncNows was read, when the op
+// was about to run. Sync Now makes only waiting ops due, and the op was
+// running then: without this, a Sync Now that came while it ran (or just
+// after its error showed, which is before this) did nothing for it, and it
+// waited its whole backoff, up to MaxBackoff (#139).
+//
+// The count is read again after the op is put back: RetryNow counts before
+// it makes the waiting ops due, so a Sync Now either finds the op waiting
+// or has been counted by then.
+func (w *Worker) retryOp(ctx context.Context, log *slog.Logger, op *store.Op, attempts int, notBefore time.Time, cause error, syncNows uint64) {
+	if w.syncNows.Load() != syncNows {
+		notBefore = time.Time{}
+	}
+	if err := w.db.RetryOp(ctx, op.ID, attempts, notBefore, cause.Error()); err != nil {
 		log.Error("outbox: recording failure", "err", err)
+		return
+	}
+	if !notBefore.IsZero() && w.syncNows.Load() != syncNows {
+		if err := w.db.RetryOp(ctx, op.ID, attempts, time.Time{}, cause.Error()); err != nil {
+			log.Error("outbox: recording failure", "err", err)
+		}
 	}
 }
 
