@@ -7,7 +7,7 @@ PREFIX ?= /usr/local
 SYSCONFDIR ?= /etc
 DESTDIR ?=
 
-.PHONY: build test test-fuse test-tray test-fm test-install e2e-tools vet e2e clean tarball rpm \
+.PHONY: deps build test test-fuse test-tray test-fm test-install e2e-tools vet e2e clean tarball rpm \
 	deb install install-cli install-tray install-nautilus install-nemo install-caja install-dolphin \
 	uninstall uninstall-cli uninstall-tray uninstall-nautilus uninstall-nemo uninstall-caja uninstall-dolphin \
 	arch-repo
@@ -35,6 +35,13 @@ VERSION_LDFLAGS = $(if $(VERSION),-X github.com/PaulTrampert/fetchmount/internal
 # sources); the Dolphin plugins as a string in the binary.
 STAMP_VERSION = $(or $(VERSION),dev)
 stamp_py = -e 's|^VERSION = .*|VERSION = "$(STAMP_VERSION)"|' -e 's|^COMMIT = .*|COMMIT = "$(COMMIT)"|'
+
+# Installs the distribution's packages the given targets need, and Go
+# (scripts/install-deps.sh, scripts/deps.txt). It asks before running sudo.
+TARGETS ?= build test test-tray test-fm
+deps:
+	scripts/install-deps.sh $(TARGETS)
+
 build:
 	$(GO) build -trimpath -ldflags='$(GO_LDFLAGS) $(VERSION_LDFLAGS)' -o $(BIN)/ ./cmd/...
 
