@@ -1,5 +1,6 @@
 #include "fetchmount.h"
 
+#include <QTemporaryFile>
 #include <QTest>
 
 class FetchmountTest : public QObject
@@ -48,6 +49,49 @@ private Q_SLOTS:
         }
         QCOMPARE(fetchmount::folderEmblem(QString()), QString());
         QCOMPARE(fetchmount::folderEmblem(QStringLiteral("something-new")), QString());
+    }
+
+    // An EINTR is retried; any other failure is returned as it is.
+    void retryEintr()
+    {
+        int calls = 0;
+        auto interrupted = [&](int times, int lastErrno, ssize_t result) {
+            calls = 0;
+            return fetchmount::retryEintr([&]() -> ssize_t {
+                if (++calls <= times) {
+                    errno = EINTR;
+                    return -1;
+                }
+                errno = lastErrno;
+                return result;
+            });
+        };
+        QCOMPARE(interrupted(0, 0, 6), ssize_t(6));
+        QCOMPARE(calls, 1);
+        QCOMPARE(interrupted(3, 0, 6), ssize_t(6));
+        QCOMPARE(calls, 4);
+        QCOMPARE(interrupted(2, ENODATA, -1), ssize_t(-1));
+        QCOMPARE(calls, 3);
+        QCOMPARE(errno, ENODATA);
+        // Only a failure is retried: errno is stale after a success.
+        QCOMPARE(interrupted(1, EINTR, 0), ssize_t(0));
+        QCOMPARE(calls, 2);
+    }
+
+    // The helpers read the xattrs from a real file (no mount needed: any
+    // file system with user xattrs will do).
+    void readXattrs()
+    {
+        QTemporaryFile f;
+        QVERIFY(f.open());
+        const QByteArray p = QFile::encodeName(f.fileName());
+        if (setxattr(p.constData(), "user.fetchmount.status", "local", 5, 0) != 0) {
+            QSKIP("no user xattrs on this file system");
+        }
+        QVERIFY(setxattr(p.constData(), "user.fetchmount.pinned", "1", 1, 0) == 0);
+        QCOMPARE(fetchmount::status(f.fileName()), QStringLiteral("local"));
+        QVERIFY(fetchmount::pinned(f.fileName()));
+        QCOMPARE(fetchmount::profileState(f.fileName()), QString());
     }
 };
 
