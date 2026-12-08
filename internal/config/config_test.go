@@ -155,24 +155,30 @@ remote = "srv:data"
 local = "/b"
 remote = "srv:other"
 max_remote_ops = 3
+
+[profiles.unlimited]
+local = "/c"
+remote = "srv:third"
+max_remote_ops = 0
 `))
 	if err != nil {
 		t.Fatal(err)
 	}
 	d := c.Profiles["dflt"]
-	if got := d.RemoteOps("sftp"); got != DefaultRemoteOpsSFTP {
-		t.Errorf("sftp default = %d, want %d", got, DefaultRemoteOpsSFTP)
+	for b, want := range map[string]int{
+		"sftp": DefaultRemoteOpsLimited, "ftp": DefaultRemoteOpsLimited,
+		"webdav": 0, "drive": 0, "": 0,
+	} {
+		if got := d.RemoteOps(b); got != want {
+			t.Errorf("%q default = %d, want %d", b, got, want)
+		}
 	}
-	if got := d.RemoteOps("webdav"); got != DefaultRemoteOps {
-		t.Errorf("webdav default = %d, want %d", got, DefaultRemoteOps)
-	}
-	if got := d.RemoteOps(""); got != DefaultRemoteOps {
-		t.Errorf("unknown backend's default = %d, want %d", got, DefaultRemoteOps)
-	}
-	s := c.Profiles["set"]
-	for _, b := range []string{"sftp", "drive"} {
-		if got := s.RemoteOps(b); got != 3 {
-			t.Errorf("%s with max_remote_ops = 3: %d", b, got)
+	for name, want := range map[string]int{"set": 3, "unlimited": 0} {
+		p := c.Profiles[name]
+		for _, b := range []string{"sftp", "drive"} {
+			if got := p.RemoteOps(b); got != want {
+				t.Errorf("%s on %s: %d, want %d", name, b, got, want)
+			}
 		}
 	}
 }

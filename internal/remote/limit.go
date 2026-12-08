@@ -17,8 +17,8 @@ import (
 // once (issue #109). rclone's SFTP backend opens a new SSH connection for
 // every operation in flight when its pool is empty, with no limit, and
 // enough handshakes at once trip sshd's MaxStartups: the server then drops
-// connections, and reads fail. Other backends get a limit too, so that a
-// burst of reads can't open an unbounded number of connections anywhere.
+// connections, and reads fail. FTP is the same. Other backends are limited
+// only when the profile asks (max_remote_ops).
 //
 // Every call holds a slot while it runs, and a download (Open, OpenID)
 // holds its slot until its reader is closed. A call made with a context

@@ -142,11 +142,15 @@ func Run(ctx context.Context, o Options) error {
 	// The probe uses the remote as it is: limited, it could queue behind
 	// long downloads and make the remote look offline.
 	mon := newMonitor(r, p, log)
-	// Everything else shares one limit on operations in flight (#109).
+	// Everything else shares one limit on operations in flight (#109), if
+	// the profile or the backend has one.
 	backend, _ := remotecfg.Kind(p.Remote)
-	lim := remote.NewLimited(r, p.RemoteOps(backend))
-	log.Info("remote operations at once", "max", lim.Limit(), "backend", backend)
-	r = lim
+	if n := p.RemoteOps(backend); n > 0 {
+		r = remote.NewLimited(r, n)
+		log.Info("remote operations at once", "max", n, "backend", backend)
+	} else {
+		log.Info("remote operations at once", "max", "unlimited", "backend", backend)
+	}
 	act := activity.New()
 	paused, err := db.GetMeta(ctx, MetaPaused)
 	if err != nil {
