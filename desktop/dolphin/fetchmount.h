@@ -13,6 +13,7 @@
 
 #include <sys/xattr.h>
 
+#include <cerrno>
 #include <optional>
 
 // Off by default; QT_LOGGING_RULES="fetchmount.dolphin.debug=true" turns it on
@@ -130,12 +131,35 @@ private:
     QElapsedTimer m_age;
 };
 
+// retryEintr calls f until it fails with something other than EINTR. A
+// signal delivered to Dolphin while getxattr waits on the mount interrupts
+// the FUSE request, and the call fails with EINTR although nothing is wrong
+// with the file (#115); taken as "no value", that drops the file's overlay
+// until the next refresh. Python (PEP 475) and Go retry the same way.
+template<typename F>
+inline ssize_t retryEintr(F f)
+{
+    ssize_t n;
+    do {
+        n = f();
+    } while (n < 0 && errno == EINTR);
+    return n;
+}
+
+// readXattr reads path's xattr name into buf, retrying on EINTR.
+inline ssize_t readXattr(const QString &path, const char *name, char *buf, size_t size)
+{
+    const QByteArray p = QFile::encodeName(path);
+    return retryEintr([&] {
+        return getxattr(p.constData(), name, buf, size);
+    });
+}
+
 // status returns path's user.fetchmount.status xattr ("" if none).
 inline QString status(const QString &path)
 {
     char buf[64];
-    const QByteArray p = QFile::encodeName(path);
-    const ssize_t n = getxattr(p.constData(), "user.fetchmount.status", buf, sizeof buf);
+    const ssize_t n = readXattr(path, "user.fetchmount.status", buf, sizeof buf);
     return n > 0 ? QString::fromLatin1(buf, int(n)) : QString();
 }
 
@@ -144,8 +168,7 @@ inline QString status(const QString &path)
 inline bool pinned(const QString &path)
 {
     char buf[8];
-    const QByteArray p = QFile::encodeName(path);
-    const ssize_t n = getxattr(p.constData(), "user.fetchmount.pinned", buf, sizeof buf);
+    const ssize_t n = readXattr(path, "user.fetchmount.pinned", buf, sizeof buf);
     return n == 1 && buf[0] == '1';
 }
 
@@ -154,8 +177,7 @@ inline bool pinned(const QString &path)
 inline QString profileState(const QString &root)
 {
     char buf[32];
-    const QByteArray p = QFile::encodeName(root);
-    const ssize_t n = getxattr(p.constData(), "user.fetchmount.profile", buf, sizeof buf);
+    const ssize_t n = readXattr(root, "user.fetchmount.profile", buf, sizeof buf);
     return n > 0 ? QString::fromLatin1(buf, int(n)) : QString();
 }
 
