@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -32,6 +33,19 @@ type fakeBox struct {
 	fail func(w http.ResponseWriter, r *http.Request) bool
 	// asUser is the as-user header of the last request.
 	asUser string
+
+	// Long polling: url is the server's, changed is closed and replaced
+	// on every event, options and gets count OPTIONS /events and GETs on
+	// the realtime server, and maxRetries and retryTimeout are what
+	// OPTIONS /events gives.
+	url          string
+	changed      chan struct{}
+	options      int
+	gets         int
+	maxRetries   string
+	retryTimeout int
+	// hold, if set, holds GETs on the realtime server without an answer.
+	hold bool
 }
 
 type fakeItem struct {
@@ -51,13 +65,15 @@ type fakeEvent struct {
 const base = 1152922976252290000
 
 func newFakeBox(t *testing.T) (*fakeBox, *Service) {
-	b := &fakeBox{t: t, items: map[string]*fakeItem{"0": {id: "0", folder: true, status: "active"}}}
+	b := &fakeBox{t: t, items: map[string]*fakeItem{"0": {id: "0", folder: true, status: "active"}},
+		changed: make(chan struct{}), maxRetries: "10", retryTimeout: 610}
 	b.add("0", "Profile", true)
 	b.add("0", "Elsewhere", true)
 	srv := httptest.NewServer(b)
 	t.Cleanup(srv.Close)
+	b.url = srv.URL
 	s := &Service{client: srv.Client(), invalidate: func() {}, api: srv.URL + "/2.0", finder: b,
-		root: "Profile", rootFolder: "0"}
+		pollClient: srv.Client(), root: "Profile", rootFolder: "0"}
 	return b, s
 }
 
@@ -75,6 +91,53 @@ func (b *fakeBox) event(typ, id string) {
 	it := b.items[id]
 	it.seq++
 	b.log = append(b.log, fakeEvent{id: fmt.Sprintf("E%d", len(b.log)), typ: typ, item: *it})
+	if b.changed != nil {
+		close(b.changed)
+		b.changed = make(chan struct{})
+	}
+}
+
+// subscribe is the realtime server: it answers new_change once there are
+// events after the stream position, and reconnect after half of
+// retry_timeout (the most a client waits for an answer).
+func (b *fakeBox) subscribe(w http.ResponseWriter, r *http.Request) {
+	b.mu.Lock()
+	b.gets++
+	hold := b.hold
+	timeout := time.After(time.Duration(b.retryTimeout) * time.Second / 2)
+	b.mu.Unlock()
+	reply := func(msg string) {
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(map[string]any{"message": msg})
+	}
+	q := r.URL.Query()
+	if q.Get("channel") != "c1" || q.Get("stream_type") != "all" {
+		b.t.Errorf("realtime server URL lost its query: %s", r.URL)
+	}
+	p, err := strconv.Atoi(q.Get("stream_position"))
+	if err != nil {
+		b.t.Errorf("stream_position = %q", q.Get("stream_position"))
+	}
+	for {
+		b.mu.Lock()
+		next := base + b.epoch*1_000_000 + len(b.log)
+		ch := b.changed
+		b.mu.Unlock()
+		if p < next && !hold {
+			reply("new_change")
+			return
+		}
+		select {
+		case <-ch:
+		case <-timeout:
+			if !hold {
+				reply("reconnect")
+				return
+			}
+		case <-r.Context().Done():
+			return
+		}
+	}
 }
 
 func (b *fakeBox) update(typ, id string, f func(*fakeItem)) {
@@ -121,6 +184,10 @@ func (b *fakeBox) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if b.fail != nil && b.fail(w, r) {
 		return
 	}
+	if r.URL.Path == "/subscribe" {
+		b.subscribe(w, r)
+		return
+	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.asUser = r.Header.Get("as-user")
@@ -131,6 +198,14 @@ func (b *fakeBox) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path != "/2.0/events" {
 		w.WriteHeader(http.StatusNotFound)
 		reply(map[string]any{"type": "error", "status": 404, "code": "not_found"})
+		return
+	}
+	if r.Method == http.MethodOptions {
+		b.options++
+		reply(map[string]any{"chunk_size": 1, "entries": []any{map[string]any{
+			"type": "realtime_server", "url": b.url + "/subscribe?channel=c1&stream_type=all",
+			"ttl": "10", "max_retries": b.maxRetries, "retry_timeout": b.retryTimeout,
+		}}})
 		return
 	}
 	q := r.URL.Query()
@@ -340,5 +415,229 @@ func TestOpenOtherBackend(t *testing.T) {
 	s, err := open(context.Background(), service.Env{})
 	if err != nil || s != nil {
 		t.Fatalf("open without a Box Fs = %v, %v", s, err)
+	}
+}
+
+// counts returns how many OPTIONS /events and realtime GETs b has had.
+func (b *fakeBox) counts() (options, gets int) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.options, b.gets
+}
+
+// Wait ends once there are events after the cursor, at once if there
+// already are, and otherwise after its timeout.
+func TestWait(t *testing.T) {
+	b, s := newFakeBox(t)
+	ctx := context.Background()
+	cursor, err := s.Cursor(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	start := time.Now()
+	if err := s.Wait(ctx, cursor, 300*time.Millisecond); err != nil {
+		t.Fatal(err)
+	}
+	if d := time.Since(start); d < 300*time.Millisecond {
+		t.Errorf("Wait without changes ended after %v", d)
+	}
+
+	go func() {
+		time.Sleep(100 * time.Millisecond)
+		b.add("101", "a.txt", false)
+	}()
+	start = time.Now()
+	if err := s.Wait(ctx, cursor, time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	if d := time.Since(start); d > 10*time.Second {
+		t.Errorf("Wait for a change took %v", d)
+	}
+	_, next, err := s.Changes(ctx, cursor)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// The server's URL was kept for the second wait.
+	if o, g := b.counts(); o != 1 || g != 2 {
+		t.Errorf("%d OPTIONS and %d GETs, want 1 and 2", o, g)
+	}
+
+	// A change made before the wait ends it at once.
+	b.add("101", "b.txt", false)
+	start = time.Now()
+	if err := s.Wait(ctx, next, time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	if d := time.Since(start); d > 10*time.Second {
+		t.Errorf("Wait on a cursor with changes took %v", d)
+	}
+
+	// The wait ends with its context.
+	cctx, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
+	defer cancel()
+	_, last, _ := s.Changes(ctx, next)
+	if err := s.Wait(cctx, last, time.Minute); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("Wait after its context ended: %v", err)
+	}
+}
+
+// A URL is used max_retries times, and a GET held retry_timeout seconds
+// without an answer is sent again.
+func TestWaitURLReuse(t *testing.T) {
+	b, s := newFakeBox(t)
+	ctx := context.Background()
+	b.maxRetries = "2"
+	b.retryTimeout = 1
+	b.hold = true
+	cursor, err := s.Cursor(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Wait(ctx, cursor, 2500*time.Millisecond); err != nil {
+		t.Fatal(err)
+	}
+	if o, g := b.counts(); o != 2 || g != 3 {
+		t.Errorf("%d OPTIONS and %d GETs, want 2 and 3", o, g)
+	}
+}
+
+// A reconnect asks for a new URL; one answered at once fails the wait.
+func TestWaitReconnect(t *testing.T) {
+	b, s := newFakeBox(t)
+	ctx := context.Background()
+	cursor, err := s.Cursor(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	b.retryTimeout = 0 // reconnect at once
+	if err := s.Wait(ctx, cursor, time.Minute); err == nil {
+		t.Fatal("Wait answered reconnect at once succeeded")
+	}
+	if o, g := b.counts(); o != 1 || g != 1 {
+		t.Errorf("%d OPTIONS and %d GETs, want 1 and 1", o, g)
+	}
+
+	// After a GET held long enough, a reconnect is routine: the wait goes
+	// on with a new URL.
+	old := minReconnect
+	minReconnect = 0
+	t.Cleanup(func() { minReconnect = old })
+	b.mu.Lock()
+	b.retryTimeout = 1
+	b.mu.Unlock()
+	go func() {
+		time.Sleep(800 * time.Millisecond)
+		b.add("101", "a.txt", false)
+	}()
+	if err := s.Wait(ctx, cursor, time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	if o, g := b.counts(); o != 3 || g != 3 {
+		t.Errorf("%d OPTIONS and %d GETs, want 3 and 3", o, g)
+	}
+}
+
+// A second wait on a cursor that already ended one with new_change
+// pauses first, so events the feed leaves out can't make the watcher
+// spin.
+func TestWaitRepeatPause(t *testing.T) {
+	b, s := newFakeBox(t)
+	ctx := context.Background()
+	old := repeatPause
+	repeatPause = 300 * time.Millisecond
+	t.Cleanup(func() { repeatPause = old })
+	cursor, err := s.Cursor(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.add("101", "a.txt", false)
+	if err := s.Wait(ctx, cursor, time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	if err := s.Wait(ctx, cursor, time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	if d := time.Since(start); d < repeatPause {
+		t.Errorf("second wait on the same cursor ended after %v", d)
+	}
+}
+
+// A wait stays inside rclone's --timeout, which would otherwise cut the
+// reply off.
+func TestWaitMaxWait(t *testing.T) {
+	_, s := newFakeBox(t)
+	ctx := context.Background()
+	cursor, err := s.Cursor(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.maxWait = 400 * time.Millisecond
+	start := time.Now()
+	if err := s.Wait(ctx, cursor, time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	if d := time.Since(start); d > 5*time.Second {
+		t.Errorf("Wait with a 400ms --timeout lasted %v", d)
+	}
+}
+
+// Errors from OPTIONS /events and from the realtime server fail the wait.
+func TestWaitErrors(t *testing.T) {
+	b, s := newFakeBox(t)
+	ctx := context.Background()
+	cursor, err := s.Cursor(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.fail = func(w http.ResponseWriter, r *http.Request) bool {
+		if r.Method == http.MethodOptions {
+			http.Error(w, `{"type":"error","status":403,"code":"forbidden"}`, http.StatusForbidden)
+			return true
+		}
+		return false
+	}
+	if err := s.Wait(ctx, cursor, time.Minute); err == nil {
+		t.Fatal("Wait with OPTIONS refused succeeded")
+	}
+	b.fail = func(w http.ResponseWriter, r *http.Request) bool {
+		if r.URL.Path == "/subscribe" {
+			w.Write([]byte(`{"message":"what"}`))
+			return true
+		}
+		return false
+	}
+	if err := s.Wait(ctx, cursor, time.Minute); err == nil {
+		t.Fatal("Wait with an unknown message succeeded")
+	}
+	b.fail = nil
+	// The server that answered it isn't used again.
+	b.add("101", "a.txt", false)
+	if err := s.Wait(ctx, cursor, time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	if o, _ := b.counts(); o != 2 {
+		t.Errorf("%d OPTIONS, want 2", o)
+	}
+}
+
+func TestBoxHTTPS(t *testing.T) {
+	for u, want := range map[string]bool{
+		"https://2.realtime.services.box.net/subscribe?channel=c": true,
+		"https://api.box.com/2.0/events":                          true,
+		"http://2.realtime.services.box.net/subscribe?channel=c":  false,
+		"https://notbox.net/subscribe":                            false,
+		"https://box.net.example.com/subscribe":                   false,
+	} {
+		p, err := url.Parse(u)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := boxHTTPS(p); got != want {
+			t.Errorf("boxHTTPS(%s) = %v, want %v", u, got, want)
+		}
 	}
 }
