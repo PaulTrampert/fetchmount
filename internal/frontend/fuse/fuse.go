@@ -60,6 +60,13 @@ const ProfileXattr = "user.fetchmount.profile"
 // File managers pick the first their icon theme has.
 const FolderIconsXattr = "user.fetchmount.folder-icons"
 
+// ViewOnlineXattr says whether the service's web interface can show a
+// node: "1" if the remote has one (remote.Traits.WebView) and the node is
+// on the remote (it has an item ID), else "0". File managers offer View
+// Online with it (issue #20), without asking the daemon while they build
+// a menu.
+const ViewOnlineXattr = "user.fetchmount.view-online"
+
 // Status values reported through StatusXattr (see package status).
 const (
 	StatusCloudOnly = status.CloudOnly
@@ -96,6 +103,9 @@ type Options struct {
 	Profile func(ctx context.Context) (string, error)
 	// FolderIcons, if set, is the value of FolderIconsXattr.
 	FolderIcons string
+	// WebView, if set, says whether the remote has a web interface that
+	// shows items by ID (ViewOnlineXattr).
+	WebView func() bool
 	// Activity, if set, says which files are syncing or failed to sync.
 	Activity *activity.Tracker
 	// NoHydrate, if set, names processes that get EIO instead of
@@ -1087,6 +1097,15 @@ func (n *node) Getxattr(ctx context.Context, attr string, dest []byte) (uint32, 
 		if p {
 			v = "1"
 		}
+	case attr == ViewOnlineXattr && n.fsys.opts.WebView != nil:
+		sn, e := n.get(ctx)
+		if e != 0 {
+			return 0, e
+		}
+		v = "0"
+		if status.OnRemote(sn) && n.fsys.opts.WebView() {
+			v = "1"
+		}
 	case attr == ConnectivityXattr && n.id == store.RootID && n.fsys.opts.Conn != nil:
 		v = n.fsys.opts.Conn.State().String()
 	case attr == ProfileXattr && n.id == store.RootID && n.fsys.opts.Profile != nil:
@@ -1115,6 +1134,9 @@ func xattrValue(v string, dest []byte) (uint32, syscall.Errno) {
 // Listxattr implements fs.NodeListxattrer.
 func (n *node) Listxattr(ctx context.Context, dest []byte) (uint32, syscall.Errno) {
 	v := StatusXattr + "\x00" + PinnedXattr + "\x00"
+	if n.fsys.opts.WebView != nil {
+		v += ViewOnlineXattr + "\x00"
+	}
 	if n.id == store.RootID && n.fsys.opts.Conn != nil {
 		v += ConnectivityXattr + "\x00"
 	}

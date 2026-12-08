@@ -16,6 +16,7 @@ import (
 	"github.com/PaulTrampert/fetchmount/internal/activity"
 	"github.com/PaulTrampert/fetchmount/internal/dbustest"
 	"github.com/PaulTrampert/fetchmount/internal/node"
+	"github.com/PaulTrampert/fetchmount/internal/service"
 	"github.com/PaulTrampert/fetchmount/internal/status"
 	"github.com/PaulTrampert/fetchmount/internal/store"
 )
@@ -69,6 +70,18 @@ func (f *fake) FolderMetadataChanged(ctx context.Context) error {
 	f.metadataChanges++
 	f.mu.Unlock()
 	return nil
+}
+
+func (f *fake) WebURL(ctx context.Context, rel string) (string, error) {
+	switch rel {
+	case "a.txt", "":
+		return "https://example.invalid/view/" + rel, nil
+	case "new.txt":
+		return "", ErrNotOnRemote
+	case "sftp.txt":
+		return "", fmt.Errorf("no web view: %w", service.ErrNotSupported)
+	}
+	return "", store.ErrNotFound
 }
 
 func (f *fake) Activity(ctx context.Context) ([]activity.Event, error) {
@@ -462,5 +475,36 @@ func TestPauseAndActivity(t *testing.T) {
 	}
 	if !slices.Equal(evs, want) {
 		t.Errorf("activity %+v", evs)
+	}
+}
+
+// View Online: the address comes back for a path in the mount, absolute
+// or relative; the errors are told apart by name.
+func TestWebURL(t *testing.T) {
+	_, c, _, cc := setup(t)
+	ctx := context.Background()
+	for p, want := range map[string]string{
+		"/home/u/Cloud/a.txt": "https://example.invalid/view/a.txt",
+		"a.txt":               "https://example.invalid/view/a.txt",
+		"/home/u/Cloud":       "https://example.invalid/view/",
+	} {
+		if u, err := c.WebURL(ctx, p); err != nil || u != want {
+			t.Errorf("WebURL(%q) = %q, %v; want %q", p, u, err, want)
+		}
+	}
+	if _, err := c.WebURL(ctx, "/elsewhere/a.txt"); err == nil {
+		t.Error("a path outside the mount gave no error")
+	}
+	obj := cc.Object(BusName("work-1"), Path)
+	for p, name := range map[string]string{
+		"new.txt":  Iface + ".Error.NotOnRemote",
+		"sftp.txt": Iface + ".Error.NotSupported",
+		"gone.txt": Iface + ".Error.NotFound",
+	} {
+		var de dbus.Error
+		err := obj.Call(Iface+".WebURL", 0, p).Err
+		if !errors.As(err, &de) || de.Name != name {
+			t.Errorf("WebURL(%q): %v; want %s", p, err, name)
+		}
 	}
 }

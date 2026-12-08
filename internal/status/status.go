@@ -59,6 +59,11 @@ func Of(n *store.Node, f Flags) string {
 	}
 }
 
+// OnRemote says whether n is an item on the remote, which the service's
+// web interface can show (View Online): it has an item ID, which a new
+// file gets only once uploaded, and isn't local-only.
+func OnRemote(n *store.Node) bool { return n.RemoteID != "" && !n.LocalOnly }
+
 // Lookup returns n's status and flags, finding them in db and act (which
 // may be nil). Only Pinned is looked up for a directory.
 func Lookup(ctx context.Context, db *store.DB, act *activity.Tracker, n *store.Node) (string, Flags, error) {

@@ -156,6 +156,13 @@ func (c *Client) FolderMetadataChanged(ctx context.Context) error {
 	return c.call(ctx, "FolderMetadataChanged").Err
 }
 
+// WebURL returns the address of path in the service's web interface.
+func (c *Client) WebURL(ctx context.Context, path string) (string, error) {
+	var u string
+	err := c.call(ctx, "WebURL", path).Store(&u)
+	return u, err
+}
+
 // Activity returns the recent events, newest first.
 func (c *Client) Activity(ctx context.Context) ([]ActivityEntry, error) {
 	var out []ActivityEntry

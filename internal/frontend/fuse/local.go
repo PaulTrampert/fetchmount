@@ -160,7 +160,7 @@ func (n *folderIcon) Getxattr(ctx context.Context, attr string, dest []byte) (ui
 	switch attr {
 	case StatusXattr:
 		return xattrValue(StatusLocalOnly, dest)
-	case PinnedXattr:
+	case PinnedXattr, ViewOnlineXattr:
 		return xattrValue("0", dest)
 	}
 	return 0, syscall.ENODATA

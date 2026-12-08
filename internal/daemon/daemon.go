@@ -196,7 +196,8 @@ func Run(ctx context.Context, o Options) error {
 
 	// The desktop side is optional: without a session bus (a server, a
 	// system without D-Bus) the daemon works the same, just silently.
-	desk := newDesktop(ctx, p, log, db, nodes, h, watcher, mon, act, gate, keeper, func() {
+	web, _ := r.(remote.WebViewer)
+	desk := newDesktop(ctx, p, log, db, nodes, h, watcher, mon, act, gate, keeper, web, func() {
 		ob.Wake()
 		keeper.Wake()
 	})
@@ -207,6 +208,7 @@ func Run(ctx context.Context, o Options) error {
 		DB: db, Lister: w, Hydrator: h, Nodes: nodes, Conn: mon, Activity: act, NoHydrate: noHydrate, Log: log,
 		FsName: "fetchmount:" + p.Name, Debug: o.FuseDebug, OnUnavailable: desk.unavailable, Profile: desk.ProfileState,
 		FolderIcons: strings.Join(foldericon.Candidates(remotecfg.Kind(p.Remote)), " "),
+		WebView:     func() bool { return r.Traits().WebView },
 	})
 	if err != nil {
 		return fmt.Errorf("mount %s: %w", p.Local, err)

@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"path"
 	"sync/atomic"
+	"time"
 
 	"github.com/godbus/dbus/v5"
 
@@ -18,6 +19,8 @@ import (
 	"github.com/PaulTrampert/fetchmount/internal/node"
 	"github.com/PaulTrampert/fetchmount/internal/notify"
 	"github.com/PaulTrampert/fetchmount/internal/pause"
+	"github.com/PaulTrampert/fetchmount/internal/remote"
+	"github.com/PaulTrampert/fetchmount/internal/service"
 	"github.com/PaulTrampert/fetchmount/internal/space"
 	"github.com/PaulTrampert/fetchmount/internal/status"
 	"github.com/PaulTrampert/fetchmount/internal/store"
@@ -46,6 +49,9 @@ type desktop struct {
 	// resetIcon writes the root .directory with force (set once mounted,
 	// while the D-Bus API may already be called).
 	resetIcon atomic.Pointer[func() error]
+	// web is the remote, for View Online (set before the D-Bus API is
+	// served).
+	web remote.WebViewer
 	// touchRoot is backing.Dir.Touch on the store under the mount (set
 	// once mounted: before, the parent's entry is the store itself).
 	touchRoot atomic.Pointer[func() error]
@@ -62,9 +68,9 @@ var SessionBus = func() (*dbus.Conn, error) { return dbus.ConnectSessionBus() }
 
 func newDesktop(ctx context.Context, p *config.Profile, log *slog.Logger, db *store.DB, nodes *node.Manager,
 	h *hydrate.Hydrator, watcher *watch.Watcher, mon *conn.Monitor, act *activity.Tracker, gate *pause.Gate,
-	keeper *space.Keeper, resumed func()) *desktop {
+	keeper *space.Keeper, web remote.WebViewer, resumed func()) *desktop {
 	d := &desktop{p: p, log: log, db: db, nodes: nodes, h: h, watcher: watcher, mon: mon, act: act, gate: gate,
-		keeper: keeper, resumed: resumed, kick: make(chan struct{}, 1)}
+		keeper: keeper, web: web, resumed: resumed, kick: make(chan struct{}, 1)}
 	act.OnChange = d.activityChanged
 	act.OnEvent = func(activity.Event) {
 		if d.svc != nil {
@@ -404,6 +410,39 @@ func (d *desktop) Pause(ctx context.Context, paused bool) error {
 		go d.svc.PauseChanged(paused)
 	}
 	return nil
+}
+
+// webURLTimeout bounds asking the service for an address: the user is
+// waiting for the browser to open.
+var webURLTimeout = 30 * time.Second
+
+// errNoWebView is WebURL's error for a remote without a web interface
+// fetchmount knows how to open.
+var errNoWebView = fmt.Errorf("this remote has no web view fetchmount can open (%w)", service.ErrNotSupported)
+
+// WebURL implements dbusapi.Backend (View Online). The address is asked of
+// the service each time, by item ID: listings don't carry it.
+func (d *desktop) WebURL(ctx context.Context, rel string) (string, error) {
+	n, err := d.db.LookupPath(ctx, rel)
+	if err != nil {
+		return "", err
+	}
+	if d.web == nil {
+		return "", errNoWebView
+	}
+	if !status.OnRemote(n) {
+		return "", dbusapi.ErrNotOnRemote
+	}
+	if d.mon.State() == conn.Offline {
+		return "", conn.ErrOffline
+	}
+	ctx, cancel := context.WithTimeout(ctx, webURLTimeout)
+	defer cancel()
+	u, err := d.web.WebURL(ctx, n.RemoteID)
+	if errors.Is(err, service.ErrNotSupported) {
+		return "", errNoWebView
+	}
+	return u, err
 }
 
 // Activity implements dbusapi.Backend.

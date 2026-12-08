@@ -15,6 +15,7 @@
 //	status <path> <status>          a file's status (signals StatusChanged)
 //	pinned <path> <0|1>             whether a path is pinned (GetStatus flags)
 //	kept <path> <reason>            Free leaves path downloaded, saying why
+//	web <path> <url>                WebURL's answer for path (else: not supported)
 //
 // Calls it received are printed as "call <method> <args>".
 package main
@@ -36,6 +37,7 @@ import (
 	"github.com/PaulTrampert/fetchmount/internal/activity"
 	"github.com/PaulTrampert/fetchmount/internal/dbusapi"
 	"github.com/PaulTrampert/fetchmount/internal/node"
+	"github.com/PaulTrampert/fetchmount/internal/service"
 	"github.com/PaulTrampert/fetchmount/internal/status"
 	"github.com/PaulTrampert/fetchmount/internal/store"
 )
@@ -49,6 +51,7 @@ type fake struct {
 	status    map[string]string
 	pinned    map[string]bool
 	kept      []node.Kept
+	web       map[string]string
 	info      map[string]any
 	svc       *dbusapi.Service
 }
@@ -143,6 +146,16 @@ func (f *fake) FolderMetadataChanged(ctx context.Context) error {
 	return nil
 }
 
+func (f *fake) WebURL(ctx context.Context, rel string) (string, error) {
+	f.logCall("WebURL", rel)
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if u, ok := f.web[rel]; ok {
+		return u, nil
+	}
+	return "", fmt.Errorf("no web view (%w)", service.ErrNotSupported)
+}
+
 func (f *fake) Activity(ctx context.Context) ([]activity.Event, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -225,6 +238,11 @@ func (f *fake) command(line string) error {
 			return fmt.Errorf("kept <path> <reason>")
 		}
 		f.kept = append(f.kept, node.Kept{Path: w[1], Reason: w[2]})
+	case "web":
+		if len(w) < 3 {
+			return fmt.Errorf("web <path> <url>")
+		}
+		f.web[w[1]] = w[2]
 	default:
 		return fmt.Errorf("unknown command %q", w[0])
 	}
@@ -239,7 +257,7 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	f := &fake{profile: *profile, root: *root, status: map[string]string{}, pinned: map[string]bool{}, info: map[string]any{
+	f := &fake{profile: *profile, root: *root, status: map[string]string{}, pinned: map[string]bool{}, web: map[string]string{}, info: map[string]any{
 		"name": *profile, "local": *root, "remote": "fake:", "connectivity": "online", "watching": "poll",
 		"files": int64(10), "dirs": int64(2), "cloud_only": int64(8), "downloaded": int64(2),
 		"total_size": int64(1 << 20), "local_size": int64(1 << 10), "pending_ops": int64(0),

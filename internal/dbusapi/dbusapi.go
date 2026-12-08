@@ -24,6 +24,11 @@
 //	FolderMetadataChanged()          the folder's GVfs metadata changed (the
 //	                                 GTK extension set its icon): make file
 //	                                 managers showing it read it again
+//	WebURL(s path) → s               the address of path in the service's
+//	                                 web interface (View Online), asked of
+//	                                 the service; Error.NotSupported if it
+//	                                 has none, Error.NotOnRemote if path
+//	                                 isn't on the remote (yet)
 //	GetVersion() → (ss)              the version and git short hash the
 //	                                 running daemon was built as (package
 //	                                 version), which can differ from the
@@ -54,6 +59,7 @@ import (
 
 	"github.com/PaulTrampert/fetchmount/internal/activity"
 	"github.com/PaulTrampert/fetchmount/internal/node"
+	"github.com/PaulTrampert/fetchmount/internal/service"
 	"github.com/PaulTrampert/fetchmount/internal/status"
 	"github.com/PaulTrampert/fetchmount/internal/store"
 	"github.com/PaulTrampert/fetchmount/internal/version"
@@ -145,7 +151,15 @@ type Backend interface {
 	// (in its parent) read its info again: a change to the mount root
 	// raises no inotify event they would see.
 	FolderMetadataChanged(ctx context.Context) error
+	// WebURL returns the address of a file or folder in the service's web
+	// interface: an error wrapping service.ErrNotSupported if the remote
+	// has none, or ErrNotOnRemote if the node isn't on the remote.
+	WebURL(ctx context.Context, rel string) (string, error)
 }
+
+// ErrNotOnRemote is returned for a node the remote doesn't have yet (a new
+// file waiting to be uploaded), or never will (a local-only file).
+var ErrNotOnRemote = errors.New("it isn't in the cloud yet")
 
 // Service exports the API for one profile.
 type Service struct {
@@ -339,6 +353,10 @@ func dbusErr(err error) *dbus.Error {
 		name = Iface + ".Error.NotFound"
 	case errors.Is(err, context.DeadlineExceeded):
 		name = Iface + ".Error.Timeout"
+	case errors.Is(err, service.ErrNotSupported):
+		name = Iface + ".Error.NotSupported"
+	case errors.Is(err, ErrNotOnRemote):
+		name = Iface + ".Error.NotOnRemote"
 	}
 	return dbus.NewError(name, []any{err.Error()})
 }
@@ -503,6 +521,18 @@ func (a api) GetActivity() ([]ActivityEntry, *dbus.Error) {
 		out = append(out, x)
 	}
 	return out, nil
+}
+
+func (a api) WebURL(p string) (string, *dbus.Error) {
+	rel, err := a.s.rel(p)
+	if err != nil {
+		return "", dbusErr(err)
+	}
+	u, err := a.s.b.WebURL(context.Background(), rel)
+	if err != nil {
+		return "", dbusErr(fmt.Errorf("%s: %w", p, err))
+	}
+	return u, nil
 }
 
 func (a api) GetVersion() (string, string, *dbus.Error) {

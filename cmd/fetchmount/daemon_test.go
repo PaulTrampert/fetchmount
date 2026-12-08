@@ -13,6 +13,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/spf13/cobra"
+
 	"github.com/PaulTrampert/fetchmount/internal/activity"
 	"github.com/PaulTrampert/fetchmount/internal/dbusapi"
 	"github.com/PaulTrampert/fetchmount/internal/dbustest"
@@ -94,6 +96,16 @@ func (f *fakeDaemon) Pause(ctx context.Context, paused bool) error {
 }
 
 func (f *fakeDaemon) FolderMetadataChanged(ctx context.Context) error { return nil }
+
+func (f *fakeDaemon) WebURL(ctx context.Context, rel string) (string, error) {
+	switch rel {
+	case "docs/a.txt":
+		return "https://example.invalid/view/a", nil
+	case "docs/bad.txt":
+		return "file:///etc/passwd", nil
+	}
+	return "", fmt.Errorf("%s: %w", rel, dbusapi.ErrNotOnRemote)
+}
 
 func (f *fakeDaemon) ResetFolderIcon(ctx context.Context) error {
 	f.mu.Lock()
@@ -301,5 +313,29 @@ func TestPinUnpinFree(t *testing.T) {
 	defer d.mu.Unlock()
 	if got := strings.Join(d.pins, ","); got != "docs=true,docs=false,free docs unpin=false,free docs unpin=true" {
 		t.Errorf("calls %s", got)
+	}
+}
+
+func TestOpenOnline(t *testing.T) {
+	run, local := cli(t, &fakeDaemon{})
+	var opened []string
+	old := openURL
+	openURL = func(_ *cobra.Command, u string) error { opened = append(opened, u); return nil }
+	t.Cleanup(func() { openURL = old })
+
+	if out, err := run("open-online", "docs/a.txt", "--print"); err != nil || strings.TrimSpace(out) != "https://example.invalid/view/a" {
+		t.Errorf("--print: %q, %v", out, err)
+	}
+	if _, err := run("open-online", filepath.Join(local, "docs/a.txt")); err != nil || len(opened) != 1 || opened[0] != "https://example.invalid/view/a" {
+		t.Errorf("open: %v, opened %v", err, opened)
+	}
+	if _, err := run("open-online", "docs/new.txt"); err == nil || !strings.Contains(err.Error(), "isn't in the cloud yet") {
+		t.Errorf("a new file: %v", err)
+	}
+	if _, err := run("open-online", "docs/bad.txt"); err == nil {
+		t.Error("a file address was accepted")
+	}
+	if len(opened) != 1 {
+		t.Errorf("opened %v", opened)
 	}
 }

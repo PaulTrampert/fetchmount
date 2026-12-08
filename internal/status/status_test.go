@@ -48,3 +48,19 @@ func TestEveryStatusHasAnEmblem(t *testing.T) {
 		}
 	}
 }
+
+func TestOnRemote(t *testing.T) {
+	for _, c := range []struct {
+		n    store.Node
+		want bool
+	}{
+		{store.Node{RemoteID: "x"}, true},
+		{store.Node{RemoteID: "x", Kind: store.KindDir}, true},
+		{store.Node{}, false}, // not uploaded yet
+		{store.Node{RemoteID: "x", LocalOnly: true}, false},
+	} {
+		if got := OnRemote(&c.n); got != c.want {
+			t.Errorf("OnRemote(%+v) = %v", c.n, got)
+		}
+	}
+}

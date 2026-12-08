@@ -803,6 +803,54 @@ func TestFolderIconsXattr(t *testing.T) {
 	}
 }
 
+// View Online is offered for items on the remote, when the remote has a
+// web interface.
+func TestViewOnlineXattr(t *testing.T) {
+	var web atomic.Bool
+	web.Store(true)
+	e := mountWith(t, true, func(o *Options) { o.WebView = web.Load })
+	ctx := context.Background()
+	for _, p := range []string{"hello.txt", "docs"} {
+		n, err := e.db.LookupPath(ctx, p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := e.db.SetRemoteID(ctx, n.ID, "id-"+p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	get := func(p string) string {
+		buf := make([]byte, 8)
+		n, err := getxattr(p, ViewOnlineXattr, buf)
+		if err != nil {
+			return err.Error()
+		}
+		return string(buf[:n])
+	}
+	if err := os.WriteFile(e.p("new.txt"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for p, want := range map[string]string{
+		e.p("hello.txt"):      "1",
+		e.p("docs"):           "1",
+		e.p("new.txt"):        "0", // new: no item ID (nor will the fake give one)
+		e.p("docs/report.md"): "0", // the fake has no IDs
+	} {
+		if got := get(p); got != want {
+			t.Errorf("%s: view-online = %q, want %q", p, got, want)
+		}
+	}
+	web.Store(false)
+	if got := get(e.p("hello.txt")); got != "0" {
+		t.Errorf("without a web interface: %q", got)
+	}
+	buf := make([]byte, 256)
+	n, err := listxattr(e.p("hello.txt"), buf)
+	if err != nil || !strings.Contains(string(buf[:n]), ViewOnlineXattr+"\x00") {
+		t.Errorf("listxattr = %q, %v", buf[:n], err)
+	}
+}
+
 // Changes made on the remote by someone else show through the mount after
 // a refresh, including new content of a file already read (and cached by
 // the kernel).
