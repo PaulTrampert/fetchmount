@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/PaulTrampert/fetchmount/internal/remote"
 	"github.com/PaulTrampert/fetchmount/internal/remote/remotetest"
 	"github.com/PaulTrampert/fetchmount/internal/store"
 )
@@ -189,6 +190,69 @@ func TestPriorityBump(t *testing.T) {
 	}
 	if n, _ := db.Get(ctx, many.ID); !n.Listed {
 		t.Error("many not listed")
+	}
+}
+
+// A listing someone waits on is marked foreground, so it goes ahead of
+// pinned downloads and uploads for a slot of the remote's limit; the
+// background walk's listings aren't.
+func TestWaitedListingIsForeground(t *testing.T) {
+	db, r := setup(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	// One worker, held on "d1" until the test asks for "many".
+	hold := make(chan struct{})
+	blocked := make(chan struct{})
+	var mu sync.Mutex
+	fg := map[string]bool{}
+	r.Fault = func(ctx context.Context, op, p string) error {
+		if op != remotetest.OpList {
+			return nil
+		}
+		mu.Lock()
+		fg[p] = remote.IsForeground(ctx)
+		mu.Unlock()
+		if p == "d1" {
+			close(blocked)
+			select {
+			case <-hold:
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
+		return nil
+	}
+	w := New(db, r, 1, quiet)
+	w.Start(ctx)
+
+	<-blocked
+	many, err := db.Lookup(ctx, store.RootID, "many")
+	if err != nil {
+		t.Fatal(err)
+	}
+	errc := make(chan error, 1)
+	go func() { errc <- w.WaitListed(ctx, many.ID) }()
+	for {
+		w.mu.Lock()
+		n := len(w.waiters[many.ID])
+		w.mu.Unlock()
+		if n > 0 {
+			break
+		}
+		time.Sleep(time.Millisecond)
+	}
+	close(hold)
+	if err := <-errc; err != nil {
+		t.Fatal(err)
+	}
+	waitDone(t, w)
+	mu.Lock()
+	defer mu.Unlock()
+	for _, p := range []string{"", "d1", "many", "d1/d2", "empty"} {
+		if want := p == "many"; fg[p] != want {
+			t.Errorf("listing %q foreground = %v, want %v (all: %v)", p, fg[p], want, fg)
+		}
 	}
 }
 
