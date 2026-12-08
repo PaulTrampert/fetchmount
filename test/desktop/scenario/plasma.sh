@@ -57,6 +57,20 @@ sleep 3   # give the thumbnailer its chance
 eventually 5 "thumbnailer refused (no_hydrate)" bash -c "journalctl --user -u fetchmountd@work -o cat --since '$start' | grep -q 'no_hydrate.*thumbnail.so'"
 for i in 1 2 3 4 5 6; do status_is $C/Photos/photo-$i.jpg cloud-only || fail "photo-$i.jpg was downloaded by browsing"; done
 pass "browsing downloads nothing"
+# archive.bin's name doesn't settle its type. Before KIO 6.32, KIO's file
+# worker reads the content of such files on a FUSE mount, unless the mount
+# is listed in network_mounts (#127), which reset.sh cleared.
+grep -qxF "NfsPaths=$C/" ~/.config/network_mounts && pass "the mount is listed in network_mounts" || fail "the mount is listed in network_mounts: $(cat ~/.config/network_mounts 2>&1)"
+go() { key 29:1 38:1 38:0 29:0; sleep 0.3; ydotool type "$1" > /dev/null; key 28:1 28:0; }   # Ctrl+L: the location bar
+go $C/Documents
+eventually 10 "Dolphin in Documents" $A has dolphin "list item" archive.bin
+sleep 3
+for f in archive.bin budget.csv notes.txt report.md; do status_is $C/Documents/$f cloud-only || fail "$f was downloaded by browsing"; done
+pass "browsing Documents downloads nothing (KIO $(rpm -q --qf '%{VERSION}' kf6-kio-core 2> /dev/null))"
+escape
+go $C/Photos
+eventually 10 "back in Photos" $A has dolphin "list item" photo-1.jpg
+escape
 
 echo "== live badges"
 cat $C/Photos/photo-1.jpg > /dev/null
@@ -118,8 +132,7 @@ menu_has "Sync Now" && fail "Sync Now hidden while offline" || pass "Sync Now hi
 
 echo "== conflict"
 # Dolphin shows Shared, so it has asked about plan.txt and repaints it.
-key 29:1 38:1 38:0 29:0; sleep 0.3          # Ctrl+L: the location bar
-ydotool type "$C/Shared" > /dev/null; key 28:1 28:0
+go $C/Shared
 eventually 10 "Dolphin in Shared" logged 'overlay ".*/Shared/plan.txt"'
 escape
 cat $C/Shared/plan.txt > /dev/null 2>&1 || true   # offline: fails, fine
