@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 )
 
 // KIO's file worker works out a file's MIME type when it answers a stat.
@@ -236,7 +237,7 @@ func iniUnescapeList(raw string) []string {
 					j++
 				}
 				if v, err := strconv.ParseUint(raw[i:j], 16, 32); err == nil {
-					cur = append(cur, string(rune(v))...)
+					cur = append(cur, string(escapedRune(v))...)
 				}
 				i = j
 			case '0', '1', '2', '3', '4', '5', '6', '7':
@@ -245,7 +246,7 @@ func iniUnescapeList(raw string) []string {
 					j++
 				}
 				v, _ := strconv.ParseUint(raw[i-1:j], 8, 32)
-				cur = append(cur, string(rune(v))...)
+				cur = append(cur, string(escapedRune(v))...)
 				i = j
 			}
 			keep = len(cur)
@@ -365,4 +366,14 @@ func writeReplacing(file string, data []byte) error {
 		return err
 	}
 	return os.Rename(tmp.Name(), file)
+}
+
+// escapedRune is the character a \x or octal escape stands for. A value
+// past Unicode's range (only a malformed file has one) becomes U+FFFD
+// rather than wrapping around when converted to a rune.
+func escapedRune(v uint64) rune {
+	if v > unicode.MaxRune {
+		return unicode.ReplacementChar
+	}
+	return rune(v)
 }

@@ -91,8 +91,9 @@ func TestINIUnescapeList(t *testing.T) {
 		`"/a,b/", "c;d"`:        {"/a,b/", "c;d"},
 		`/a\\b/, /c\"d/, /e\t/`: {`/a\b/`, `/c"d/`, "/e\t/"},
 		`/x\x41/, /o\101/`:      {"/xA/", "/oA/"},
-		`/end\x20 `:             {"/end "}, // escaped spaces stay
-		`/a\ b/`:                {"/ab/"},  // an unknown escape is dropped
+		`/big\xffffffff/`:       {"/big\uFFFD/"}, // past Unicode: no wrap-around
+		`/end\x20 `:             {"/end "},       // escaped spaces stay
+		`/a\ b/`:                {"/ab/"},        // an unknown escape is dropped
 		"@@at":                  {"@at"},
 		"/a/,":                  {"/a/", ""},
 	} {
