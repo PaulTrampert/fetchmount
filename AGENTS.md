@@ -12,6 +12,7 @@ On-demand sync of rclone remotes into a local directory, served through a FUSE m
 ## Commands
 
 ```sh
+scripts/install-deps.sh [TARGET…]   # the distribution's packages for make targets (scripts/deps.txt), and Go
 make build            # bin/fetchmountd, bin/fetchmount (stripped; every rclone backend is linked in)
 make vet              # go vet, with and without -tags fuse
 make test             # unit tests: no FUSE mounts, no network; safe on the host
