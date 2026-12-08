@@ -151,6 +151,7 @@ This choice determines whether R4 and N3 can be met for terminal programs.
 local  = "~/Cloud/WorkShare"
 remote = "work-smb:projects"      # rclone remote name + path
 poll_interval = "5m"              # default 5m; ignored by change-notify backends
+# max_remote_ops = 16             # remote operations at once; default 6 for SFTP remotes, 16 for others (#109)
 
 [profiles.nas-smb]
 local  = "~/Cloud/NAS"

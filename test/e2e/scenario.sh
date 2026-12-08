@@ -336,6 +336,29 @@ writes)
   ls -R "$MNT" > "$WORK/ls-R.online" # the baseline for the offline listing
   ;;
 
+parallel-reads)
+  # Many stubs read at once, as a thumbnailer, an indexer or grep -r does
+  # (#109). The daemon caps its remote operations in flight, so on SFTP it
+  # doesn't open an SSH connection per read, which tripped sshd's
+  # MaxStartups and failed reads. run.sh checks the daemon's logins in
+  # this step. Projects/p01..p08: 400 small files; the later phases use the
+  # other projects' stubs.
+  awk '$1 == "f" && $3 ~ /^Projects\/p0[1-8]\// {print $3}' "$WORK/manifest.tree" > "$WORK/parallel.list"
+  awk 'NR == FNR {want[$0]; next} {h = $1; p = $0; sub(/^[^ ]+  /, "", p); if (p in want) print h "  " p}' \
+    "$WORK/parallel.list" "$WORK/manifest.sha256" | sort -k2 > "$WORK/parallel.want"
+  n=$(wc -l < "$WORK/parallel.list")
+  check "$n files to read, all cloud-only" sh -c "[ $n = 400 ] && cd '$MNT' &&
+    [ -z \"\$(xargs -d '\n' fetchmount status < '$WORK/parallel.list' | grep -v '^cloud-only ')\" ]"
+  t0=$(now)
+  (cd "$MNT" && xargs -d '\n' -P 32 -n 4 sha256sum < "$WORK/parallel.list") 2> "$WORK/parallel.err" |
+    sort -k2 > "$WORK/parallel.got"
+  echo "  read $n stubs 32 at a time in $(elapsed "$t0")s"
+  check "every read succeeded ($(grep -c . "$WORK/parallel.err") errors)" test ! -s "$WORK/parallel.err"
+  head -3 "$WORK/parallel.err"
+  check "every file has the server's content" cmp -s "$WORK/parallel.want" "$WORK/parallel.got"
+  check "the profile state is synced, not error" eventually 10 profile_is synced
+  ;;
+
 offline)
   # §8.9 case 2: the link is down, and the daemon's SFTP connection with it.
   check "client cannot reach the server" sh -c "! timeout 3 bash -c '</dev/tcp/$SERVER_IP/$PORT' 2>/dev/null"
