@@ -411,3 +411,24 @@ func TestStuckListingGivesSlotBack(t *testing.T) {
 		time.Sleep(time.Millisecond)
 	}
 }
+
+// Without a limit on remote operations (max_remote_ops = 0), a listing
+// that ignores its context still ends at its timeout.
+func TestStuckListingUnlimited(t *testing.T) {
+	e := setup(t, Options{ListTimeout: 50 * time.Millisecond})
+	unstick := make(chan struct{})
+	defer close(unstick)
+	e.r.SetFault(func(ctx context.Context, op, p string) error {
+		if op == remotetest.OpList {
+			<-unstick // ignores ctx
+		}
+		return nil
+	})
+	start := time.Now()
+	if _, err := e.w.list(context.Background(), ""); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("stuck listing: %v, want a timeout", err)
+	}
+	if d := time.Since(start); d > time.Second {
+		t.Errorf("stuck listing took %v to give up", d)
+	}
+}

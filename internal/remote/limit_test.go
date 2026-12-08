@@ -401,4 +401,17 @@ func TestAbandonWithoutStuckCall(t *testing.T) {
 	if n, s := l.InFlight(), l.Stuck(); n != 0 || s != 0 {
 		t.Errorf("%d in flight, %d stuck; want 0 and 0", n, s)
 	}
+
+	// Without a limit (max_remote_ops = 0), Hold takes no slot and there
+	// is none to give back.
+	ctx, cancel = context.WithCancel(context.Background())
+	hctx, release, err = remote.Hold(ctx, remotetest.New())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cancel()
+	if remote.Abandon(hctx) {
+		t.Error("Abandon on an unlimited remote")
+	}
+	release()
 }
