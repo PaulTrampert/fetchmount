@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -507,6 +508,37 @@ func TestWait(t *testing.T) {
 		t.Fatalf("blocked calls with nothing new: %v", calls)
 	}
 
+	// A blocked call that comes back at once with nothing new but a newer
+	// diff ID (the cursor was behind, across a gap): Wait blocks again
+	// from that ID rather than giving up.
+	p.mu.Lock()
+	p.blockFor = time.Hour
+	p.blocked = nil
+	behind := p.last
+	p.last += 5
+	p.mu.Unlock()
+	var instant atomic.Bool
+	p.fail = func(w http.ResponseWriter, r *http.Request) bool {
+		if r.URL.Query().Get("block") != "1" || instant.Swap(true) {
+			return false
+		}
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		p.blocked = append(p.blocked, r.URL.Query())
+		fmt.Fprintf(w, `{"result":0,"diffid":%d,"entries":[]}`, p.last)
+		return true
+	}
+	if err := s.Wait(ctx, makeCursor(behind, time.Now()), 200*time.Millisecond); err != nil {
+		t.Fatalf("Wait after an instant reply with a newer diff ID: %v", err)
+	}
+	// p.fail stays: the call Wait gave up on may still be in ServeHTTP,
+	// and the hook does nothing from now on.
+	calls = p.blockedCalls()
+	if len(calls) < 2 || calls[0].Get("diffid") != strconv.FormatInt(behind, 10) ||
+		calls[1].Get("diffid") != strconv.FormatInt(p.last, 10) {
+		t.Fatalf("blocked calls after an instant reply: %v", calls)
+	}
+
 	// Each blocked call ends before rclone's --timeout would cut it off.
 	p.mu.Lock()
 	p.blockFor = time.Hour
@@ -551,6 +583,21 @@ func TestWaitErrors(t *testing.T) {
 	start := time.Now()
 	if err := s.Wait(ctx, c, time.Hour); err == nil || time.Since(start) > 5*time.Second {
 		t.Fatalf("Wait on a /diff that doesn't block: %v after %s", err, time.Since(start))
+	}
+
+	// Nor one that doesn't block but moves the diff ID on every time.
+	var id atomic.Int64
+	id.Store(1000)
+	p.fail = func(w http.ResponseWriter, r *http.Request) bool {
+		fmt.Fprintf(w, `{"result":0,"diffid":%d,"entries":[]}`, id.Add(1))
+		return true
+	}
+	start = time.Now()
+	if err := s.Wait(ctx, c, time.Hour); err == nil || time.Since(start) > 5*time.Second {
+		t.Fatalf("Wait on a /diff that doesn't block, with newer diff IDs: %v after %s", err, time.Since(start))
+	}
+	if n := id.Load() - 1000; n != int64(maxQuick)+1 {
+		t.Fatalf("%d instant replies before giving up, want %d", n, maxQuick+1)
 	}
 
 	// Errors are returned.

@@ -358,6 +358,9 @@ var (
 	// minBlock: a blocked call that comes back sooner than this with
 	// nothing new didn't block, and waiting on would only spin.
 	minBlock = 5 * time.Second
+	// maxQuick: how many blocked calls in a row may come back at once
+	// with nothing new but a newer diff ID before Wait gives up on /diff.
+	maxQuick = 3
 )
 
 // Wait implements service.Waiter with /diff's long polling. It asks for
@@ -376,6 +379,7 @@ func (s *Service) Wait(ctx context.Context, cursor string, timeout time.Duration
 		per = max(min(per, s.maxWait*3/4), minBlock)
 	}
 	deadline := time.Now().Add(timeout)
+	quick := 0 // blocked calls in a row that came back at once
 	for {
 		left := time.Until(deadline)
 		if left <= 0 {
@@ -400,7 +404,17 @@ func (s *Service) Wait(ctx context.Context, cursor string, timeout time.Duration
 		case len(d.Entries) > 0:
 			return nil
 		case time.Since(start) < minBlock && call >= minBlock:
-			return errors.New("pcloud: /diff came back at once with nothing new, so it can't be waited on")
+			// A newer diff ID may only mean the cursor was behind pCloud's
+			// latest one (IDs have gaps), which pCloud might answer at
+			// once: block again from there. The same diff ID, or a run of
+			// such replies, means /diff doesn't block, and waiting on it
+			// would spin.
+			quick++
+			if d.DiffID <= from || quick > maxQuick {
+				return errors.New("pcloud: /diff came back at once with nothing new, so it can't be waited on")
+			}
+		default:
+			quick = 0
 		}
 		// pCloud ended the call with nothing new. Nothing happened up to
 		// the reply's diff ID (IDs may have gaps), so block from there.
