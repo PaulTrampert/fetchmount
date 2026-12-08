@@ -1,11 +1,13 @@
 // Dolphin context menu actions for fetchmount mounts (PLAN.md §10.2).
 //
 // Download Now (Hydrate), Always Keep on This Device (Pin, checkable),
-// Free Up Space (Free) and, on a file in conflict, the conflict's choices
+// Free Up Space (Free), View Online (WebURL, on one item the service's web
+// interface can show) and, on a file in conflict, the conflict's choices
 // (Resolve).
 #include "fetchmount.h"
 
 #include <KAbstractFileItemActionPlugin>
+#include <KIO/OpenUrlJob>
 #include <KFileItem>
 #include <KFileItemListProperties>
 #include <KLocalizedString>
@@ -226,6 +228,35 @@ public:
                         qCDebug(fetchmountLog) << "kept" << kept.size();
                         Q_EMIT error(i18n("Some files were kept on this device: %1", keptText(kept)));
                     }
+                });
+            });
+            out << a;
+        }
+        if (paths.size() == 1 && fetchmount::viewOnline(paths.first())) {
+            auto *a = new QAction(QIcon::fromTheme(QStringLiteral("internet-web-browser")), i18n("View Online"), parentWidget);
+            connect(a, &QAction::triggered, this, [this, profile, path = paths.first()] {
+                qCDebug(fetchmountLog) << "view online" << path;
+                QDBusMessage m = fetchmount::call(profile, QStringLiteral("WebURL"));
+                m << path;
+                const QString what = i18n("Opening the web view failed");
+                send(m, what, [this, what](const QDBusMessage &reply) {
+                    const QString url = reply.arguments().value(0).toString();
+                    if (!fetchmount::webAddress(url)) {
+                        Q_EMIT error(what + QStringLiteral(": ") + url);
+                        return;
+                    }
+                    qCDebug(fetchmountLog) << "open" << url;
+                    // Given as a web page, so KIO starts the browser at
+                    // once instead of downloading the address to find
+                    // out what it is.
+                    auto *job = new KIO::OpenUrlJob(QUrl(url), QStringLiteral("text/html"));
+                    QPointer<FetchmountActions> self(this);
+                    connect(job, &KJob::result, qApp, [self, what](KJob *job) {
+                        if (job->error() && self) {
+                            Q_EMIT self->error(what + QStringLiteral(": ") + job->errorString());
+                        }
+                    });
+                    job->start();
                 });
             });
             out << a;

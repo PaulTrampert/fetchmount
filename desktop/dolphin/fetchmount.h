@@ -9,6 +9,7 @@
 #include <QLoggingCategory>
 #include <QString>
 #include <QStringList>
+#include <QUrl>
 #include <QVector>
 
 #include <sys/xattr.h>
@@ -170,6 +171,23 @@ inline bool pinned(const QString &path)
     char buf[8];
     const ssize_t n = readXattr(path, "user.fetchmount.pinned", buf, sizeof buf);
     return n == 1 && buf[0] == '1';
+}
+
+// viewOnline reports whether the service's web interface can show path
+// (the user.fetchmount.view-online xattr): View Online.
+inline bool viewOnline(const QString &path)
+{
+    char buf[8];
+    const ssize_t n = readXattr(path, "user.fetchmount.view-online", buf, sizeof buf);
+    return n == 1 && buf[0] == '1';
+}
+
+// webAddress reports whether url is an http(s) address: only those are
+// opened, never a local file or another program's URL scheme.
+inline bool webAddress(const QString &url)
+{
+    const QUrl u(url, QUrl::StrictMode);
+    return u.isValid() && (u.scheme() == QLatin1String("https") || u.scheme() == QLatin1String("http")) && !u.host().isEmpty();
 }
 
 // profileState returns the profile's state from its mount root's

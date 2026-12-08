@@ -51,6 +51,15 @@ private Q_SLOTS:
         QCOMPARE(fetchmount::folderEmblem(QStringLiteral("something-new")), QString());
     }
 
+    void webAddresses()
+    {
+        QVERIFY(fetchmount::webAddress(QStringLiteral("https://onedrive.live.com/?id=1")));
+        QVERIFY(fetchmount::webAddress(QStringLiteral("http://example.com/x")));
+        for (const char *bad : {"file:///etc/passwd", "javascript:alert(1)", "https:", "", "/tmp/x"}) {
+            QVERIFY2(!fetchmount::webAddress(QLatin1String(bad)), bad);
+        }
+    }
+
     // An EINTR is retried; any other failure is returned as it is.
     void retryEintr()
     {
@@ -91,6 +100,9 @@ private Q_SLOTS:
         QVERIFY(setxattr(p.constData(), "user.fetchmount.pinned", "1", 1, 0) == 0);
         QCOMPARE(fetchmount::status(f.fileName()), QStringLiteral("local"));
         QVERIFY(fetchmount::pinned(f.fileName()));
+        QVERIFY(!fetchmount::viewOnline(f.fileName()));
+        QVERIFY(setxattr(p.constData(), "user.fetchmount.view-online", "1", 1, 0) == 0);
+        QVERIFY(fetchmount::viewOnline(f.fileName()));
         QCOMPARE(fetchmount::profileState(f.fileName()), QString());
     }
 };

@@ -15,8 +15,11 @@ InfoProvider and MenuProvider and passes everything here.
   changes.
 - Context menu: Download Now, Always Keep on This Device (pin; GTK menu
   items can't show a check mark, so a pinned selection gets "✓ " in front
-  of the label), Free Up Space, and on a file in conflict the conflict's
-  choices. A pinned folder shows the pinned emblem (its status is "dir").
+  of the label), Free Up Space, on a file in conflict the conflict's
+  choices, and View Online on one item the service's web interface can
+  show (the user.fetchmount.view-online xattr; the daemon's WebURL gives
+  the address, which opens in the default browser). A pinned folder shows
+  the pinned emblem (its status is "dir").
 - Folder icon: the mount root gets an icon from the user's theme (a
   branded or cloud folder), through GVfs metadata
   (metadata::custom-icon-name). The daemon lists the names to try in the
@@ -41,6 +44,7 @@ scenarios assert on it).
 
 import os
 import time
+from urllib.parse import urlsplit
 
 from gi.repository import Gio, GLib
 
@@ -48,6 +52,7 @@ IFACE = "org.fetchmount.Daemon"
 OBJECT_PATH = "/org/fetchmount/Daemon"
 STATUS_XATTR = "user.fetchmount.status"
 PINNED_XATTR = "user.fetchmount.pinned"
+VIEW_ONLINE_XATTR = "user.fetchmount.view-online"
 PROFILE_XATTR = "user.fetchmount.profile"
 FOLDER_ICONS_XATTR = "user.fetchmount.folder-icons"
 ICON_KEY = "metadata::custom-icon-name"
@@ -148,6 +153,29 @@ def pinned(path):
         return os.getxattr(path, PINNED_XATTR) == b"1"
     except OSError:
         return False
+
+
+def view_online(path):
+    """Whether the service's web interface can show a path (View Online)."""
+    try:
+        return os.getxattr(path, VIEW_ONLINE_XATTR) == b"1"
+    except OSError:
+        return False
+
+
+def web_address(url):
+    """Whether url is an http(s) address: only those are opened, never a
+    local file or another program's URL scheme."""
+    try:
+        u = urlsplit(url)
+    except ValueError:
+        return False
+    return u.scheme in ("http", "https") and bool(u.netloc)
+
+
+def open_uri(url):
+    """Opens url in the default browser."""
+    Gio.AppInfo.launch_default_for_uri(url, None)
 
 
 def profile_state(root):
@@ -309,6 +337,8 @@ class Core:
         self.mounts = Mounts()
         self.status = status
         self.pinned = pinned
+        self.view_online = view_online
+        self.open_uri = open_uri
         self.profile_state = profile_state
         self.folder_icons = folder_icons
         self.has_icon = theme_has_icon
@@ -459,6 +489,10 @@ class Core:
             it = self._item("free", "Free Up Space", "Remove the downloaded copies; they stay in the cloud")
             it.connect("activate", lambda _it: self.free(profile, paths))
             items.append(it)
+        if len(paths) == 1 and self.view_online(paths[0]):
+            it = self._item("view-online", "View Online", "Open in the cloud service's website")
+            it.connect("activate", lambda _it: self.web(profile, paths[0]))
+            items.append(it)
         if len(paths) == 1 and only == "conflict":
             it = self._conflict_menu(profile, paths[0])
             if it is not None:
@@ -532,6 +566,23 @@ class Core:
     def resolve(self, profile, path, keep):
         log("resolve", path, keep)
         self._call(profile, "Resolve", GLib.Variant("(ss)", (path, keep)), "Resolving the conflict failed")
+
+    def web(self, profile, path):
+        log("view online", path)
+        what = "Opening the web view failed"
+
+        def done(reply):
+            url = reply.unpack()[0]
+            if not web_address(url):
+                self._failed(what, "not a web address: " + url)
+                return
+            log("open", url)
+            try:
+                self.open_uri(url)
+            except GLib.Error as e:
+                self._failed(what, e.message)
+
+        self._call(profile, "WebURL", GLib.Variant("(s)", (path,)), what, done)
 
     def _call(self, profile, method, args, what, then=None):
         if self.bus is None:

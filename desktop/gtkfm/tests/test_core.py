@@ -84,6 +84,13 @@ class Pure(unittest.TestCase):
         self.assertEqual(fetchmount_fm.choices_for("local-deleted")[0], ("remote", "Keep It"))
         self.assertEqual(fetchmount_fm.choices_for("unknown"), [])
 
+    def test_web_address(self):
+        ok = fetchmount_fm.web_address
+        self.assertTrue(ok("https://onedrive.live.com/?id=1"))
+        self.assertTrue(ok("http://example.com/x"))
+        for bad in ("file:///etc/passwd", "javascript:alert(1)", "https:", "", "/tmp/x"):
+            self.assertFalse(ok(bad), bad)
+
 
 # A stand-in for the file manager's GI module and its file objects.
 
@@ -179,6 +186,10 @@ class WithDaemon(unittest.TestCase):
         self.core = fetchmount_fm.Core(FM, "Test")
         self.core.status = lambda p: self.statuses.get(p, "")
         self.core.pinned = lambda p: p in self.pins
+        self.web = set()
+        self.core.view_online = lambda p: p in self.web
+        self.opened = []
+        self.core.open_uri = self.opened.append
         self.profile = "synced"
         self.core.profile_state = lambda p: self.profile if p == ROOT else ""
         self.icons = ["folder-onedrive", "folder-cloud", "folder-remote"]
@@ -345,6 +356,35 @@ class WithDaemon(unittest.TestCase):
         self.assertEqual(self.calls("call Resolve"), ["call Resolve [100 both]"])
         # Two files selected: no conflict menu.
         self.assertEqual(self.core.menu_items([FileInfo(ROOT + "/plan.txt"), FileInfo(ROOT + "/plan (conflict).txt")]), [])
+
+    def test_view_online(self):
+        self.set("a.txt", "local")
+        self.set("new.txt", "pending-upload")
+        self.set("d", "dir")
+        self.web = {ROOT + "/a.txt", ROOT + "/d"}
+        # Only for one item the service can show, after the other actions.
+        items = self.core.menu_items([FileInfo(ROOT + "/a.txt")])
+        self.assertEqual(self.labels(items), ["Always Keep on This Device", "Free Up Space", "View Online"])
+        self.assertEqual(items[-1].props.name, "Test::view-online")
+        self.assertNotIn("View Online", self.labels(self.core.menu_items([FileInfo(ROOT + "/new.txt")])))
+        self.assertNotIn("View Online", self.labels(self.core.menu_items([FileInfo(ROOT + "/a.txt"), FileInfo(ROOT + "/d")])))
+        # The daemon gives the address, and the browser opens it.
+        self.fake.do("web a.txt https://example.invalid/view/a")
+        items[-1].activate()
+        spin(lambda: self.opened)
+        self.assertEqual(self.calls("call WebURL"), ["call WebURL [a.txt]"])
+        self.assertEqual(self.opened, ["https://example.invalid/view/a"])
+        # Never anything but a web page; failures are reported.
+        failed = []
+        self.core._failed = lambda what, why: failed.append((what, why))
+        self.fake.do("web d file:///etc/passwd")
+        self.core.web("work", ROOT + "/d")
+        spin(lambda: failed)
+        self.core.web("work", ROOT + "/new.txt")
+        spin(lambda: len(failed) == 2)
+        self.assertEqual([w for w, _ in failed], ["Opening the web view failed"] * 2)
+        self.assertIn("no web view", failed[1][1])
+        self.assertEqual(self.opened, ["https://example.invalid/view/a"])
 
     def test_failure_is_reported(self):
         failed = []
