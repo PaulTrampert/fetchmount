@@ -50,10 +50,11 @@ test:
 test-fuse:
 	$(GO) test -tags fuse -c -o $(BIN)/fuse.test ./internal/frontend/fuse
 
-# Tools the tests need: a stand-in notification server (e2e VMs) and a
-# stand-in daemon (tray tests).
+# Tools the tests need: a stand-in notification server (e2e VMs), a
+# stand-in daemon (tray tests), and a daemon on a fake remote with a web
+# interface (desktop VMs: View Online).
 e2e-tools:
-	$(GO) build -trimpath -o $(BIN)/ ./test/e2e/fakenotifyd ./test/e2e/davserver ./test/desktop/fakedaemon
+	$(GO) build -trimpath -o $(BIN)/ ./test/e2e/fakenotifyd ./test/e2e/davserver ./test/desktop/fakedaemon ./test/desktop/webviewd
 
 # The tray's tests, headless, on a private session bus (needs PySide6 and
 # dbus-python).

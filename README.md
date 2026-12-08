@@ -18,7 +18,7 @@ fetchmount is a virtual filesystem for remote storage on Linux, in the spirit of
 - **Works offline.** Downloaded files keep working, and changes wait until the remote is back. Only opening a cloud-only file needs the network.
 - **Conflict handling.** If a file changed on both sides, you get a notification and choose which version to keep, or keep both.
 - **Free up space or keep on device.** *Free Up Space* makes downloaded files cloud-only again, and *Always Keep on This Device* downloads them and keeps them.
-- **File manager integration.** Emblems show whether each file is cloud-only, downloaded, syncing or in conflict, and the context menu downloads files, frees up space and resolves conflicts.
+- **File manager integration.** Emblems show whether each file is cloud-only, downloaded, syncing or in conflict, and the context menu downloads files, frees up space and resolves conflicts. On OneDrive and Google Drive, *View Online* opens a file or folder in the service's website.
 - **Tray app.** It shows whether everything is in sync, pauses and resumes syncing, and adds and manages folders without a terminal.
 
 ## Install
@@ -157,7 +157,7 @@ Each synced folder is a **profile**: a folder on a **remote** (a service and an 
 6. Name the folder on this computer, and click *Add Folder*. It must be new or empty.
 
    ![Add a Synced Folder: the name and the local folder](docs/media/usage-add-local-folder.png)
-7. Open the folder in your file manager. Emblems show each file's state, and the context menu has *Download Now*, *Always Keep on This Device*, *Free Up Space* and, for a file in conflict, *Resolve Conflict*.
+7. Open the folder in your file manager. Emblems show each file's state, and the context menu has *Download Now*, *Always Keep on This Device*, *Free Up Space*, for a file in conflict *Resolve Conflict* and, on OneDrive and Google Drive, *View Online*.
 
    ![Dolphin's context menu on a cloud-only file, with Download Now and Always Keep on This Device](docs/media/usage-context-menu.png)
 
