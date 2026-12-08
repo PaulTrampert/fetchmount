@@ -584,8 +584,8 @@ func (w *Worker) report(err error) {
 func (w *Worker) call(ctx context.Context, fn func(ctx context.Context, progress func()) error) error {
 	// The slot of the remote's limit on operations in flight (#109) comes
 	// first: time spent waiting for one isn't the call going quiet. It is
-	// given back when fn returns, even after the call was given up on,
-	// since fn may still be using a connection until then.
+	// given back when fn returns, or as soon as the call is given up on
+	// (#136), so that a call stuck in rclone doesn't keep it.
 	ctx, release, err := remote.Hold(ctx, w.r)
 	if err != nil {
 		return err
@@ -600,6 +600,7 @@ func (w *Worker) call(ctx context.Context, fn func(ctx context.Context, progress
 			return
 		}
 		cancel(ErrStalled)
+		remote.Abandon(ctx)
 	})
 	wd.Reset(w.Timeout) // armed once wd is set, which the func reads
 	defer wd.Stop()
