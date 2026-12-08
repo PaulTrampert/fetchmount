@@ -348,7 +348,9 @@ func (h *Hydrator) download(ctx context.Context, cancel context.CancelCauseFunc,
 	defer release()
 
 	// Watchdog: cancel if no bytes arrive for h.timeout (including the
-	// time to open the object).
+	// time to open the object). The download is then given up on, but
+	// the call it is stuck in may ignore cancellation, so its slot is
+	// given back now rather than when that call returns (#136).
 	var wd *time.Timer
 	wd = time.AfterFunc(time.Hour, func() {
 		if h.Conn != nil && h.Conn.State() == conn.Throttled {
@@ -357,6 +359,7 @@ func (h *Hydrator) download(ctx context.Context, cancel context.CancelCauseFunc,
 			return
 		}
 		cancel(ErrStalled)
+		remote.Abandon(ctx)
 		h.report(ErrStalled)
 	})
 	wd.Reset(h.timeout) // armed once wd is set, which the func reads

@@ -294,6 +294,43 @@ func TestQueuedForSlotIsNotStalled(t *testing.T) {
 	waitSlotsFree(t, lim)
 }
 
+// A stalled download stuck in a call that ignores cancellation gives its
+// slot back (#136): other files can be read while it lingers.
+func TestStalledDownloadGivesSlotBack(t *testing.T) {
+	e := setup(t, 100*time.Millisecond)
+	lim := remote.NewLimited(e.r, 1)
+	e.h.r = lim
+	ctx := context.Background()
+	unstick := make(chan struct{})
+	e.r.SetFault(func(ctx context.Context, op, p string) error {
+		if op == remotetest.OpOpen && p == "a.txt" {
+			<-unstick // ignores ctx
+		}
+		return nil
+	})
+	if err := e.h.Ensure(ctx, e.id(t, "a.txt")); !errors.Is(err, ErrStalled) {
+		t.Fatalf("stuck download: err = %v, want ErrStalled", err)
+	}
+	if n, s := lim.InFlight(), lim.Stuck(); n != 0 || s != 1 {
+		t.Errorf("after the stall: %d in flight, %d stuck; want 0 and 1", n, s)
+	}
+	rctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	if err := e.h.Ensure(rctx, e.id(t, "d/b.bin")); err != nil {
+		close(unstick)
+		t.Fatalf("a read while the stalled one lingers: %v", err)
+	}
+	close(unstick)
+	waitSlotsFree(t, lim)
+	deadline := time.Now().Add(5 * time.Second)
+	for lim.Stuck() != 0 {
+		if time.Now().After(deadline) {
+			t.Fatalf("%d calls still counted as stuck", lim.Stuck())
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
 func waitSlotsFree(t *testing.T, lim *remote.Limited) {
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
