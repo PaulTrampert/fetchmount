@@ -216,8 +216,9 @@ type UsageEntry struct {
 // last uses not yet written to the DB, which count as well.
 //
 // It is one statement, so the answer is a consistent snapshot. Each
-// file's pin and remote path are carried down from id, rather than
-// worked out per file, so it costs about what Usage does for the root.
+// file's pin and remote path are carried down from id rather than
+// looked up per file: for 100k files below id it takes a few hundred
+// milliseconds, a folder of 1000 a few.
 func (d *DB) UsageOf(ctx context.Context, id int64, touched map[int64]time.Time, localOnly bool) (self UsageEntry, children []UsageEntry, err error) {
 	tj, err := json.Marshal(touchedJSON(touched))
 	if err != nil {
@@ -267,10 +268,10 @@ func touchedJSON(touched map[int64]time.Time) map[string]int64 {
 // usageOf is UsageOf's query. up finds id's pin (as pinned does) and
 // anc its remote path; down walks the subtree from id, carrying each
 // node's pin, remote path and top: the direct child of id it is in (0
-// for id itself). f works out what each file counts for, and the two
-// halves of the UNION add it up for id (g = 0) and per child (g = 1).
-// The outbox check is the one Free makes (Tx.Touching), only for files
-// that would otherwise be freeable.
+// for id itself). per adds up what each file counts for by top, and
+// sums gives id's totals (g = 0, from the per rows) and the children's
+// (g = 1). The outbox check is the one Free makes (Tx.Touching), only
+// for files that would otherwise be freeable.
 var usageOf = `
 	WITH RECURSIVE
 	up(id, parent_id, pinned, depth) AS (
@@ -299,29 +300,29 @@ var usageOf = `
 	    CASE d.rpath WHEN '' THEN coalesce(n.remote_name, n.name) ELSE d.rpath || '/' || coalesce(n.remote_name, n.name) END
 	  FROM nodes n JOIN down d ON n.parent_id = d.id
 	),
-	f(top, file, lfile, size, local, pinned, freeable, missing, access) AS MATERIALIZED (
-	  SELECT d.top, d.kind = 'file', d.kind = 'file' AND d.state != 'stub',
-	    CASE WHEN d.kind = 'file' THEN d.size ELSE 0 END,
-	    CASE WHEN d.kind = 'file' AND d.state != 'stub' THEN d.size ELSE 0 END,
-	    CASE WHEN d.kind = 'file' AND d.state != 'stub' AND d.pin THEN d.size ELSE 0 END,
-	    CASE WHEN d.kind = 'file' AND d.state = 'clean' AND d.local_only = 0 AND d.on_remote = 1 AND NOT d.pin THEN
+	per(top, size, local, pinned, freeable, missing, files, local_files, access) AS MATERIALIZED (
+	  SELECT d.top,
+	    sum(CASE WHEN d.kind = 'file' THEN d.size ELSE 0 END),
+	    sum(CASE WHEN d.kind = 'file' AND d.state != 'stub' THEN d.size ELSE 0 END),
+	    sum(CASE WHEN d.kind = 'file' AND d.state != 'stub' AND d.pin THEN d.size ELSE 0 END),
+	    sum(CASE WHEN d.kind = 'file' AND d.state = 'clean' AND d.local_only = 0 AND d.on_remote = 1 AND NOT d.pin THEN
 	      CASE WHEN EXISTS (SELECT 1 FROM outbox WHERE ` + strings.ReplaceAll(touching, ":p", "d.rpath") + `) THEN 0 ELSE d.size END
-	    ELSE 0 END,
-	    CASE WHEN d.kind = 'file' AND d.state = 'stub' AND d.local_only = 0 AND d.pin THEN d.size ELSE 0 END,
-	    CASE WHEN d.kind = 'file' AND d.state != 'stub' THEN max(d.last_access, coalesce(t.at, 0)) ELSE 0 END
+	    ELSE 0 END),
+	    sum(CASE WHEN d.kind = 'file' AND d.state = 'stub' AND d.local_only = 0 AND d.pin THEN d.size ELSE 0 END),
+	    sum(d.kind = 'file'),
+	    sum(d.kind = 'file' AND d.state != 'stub'),
+	    max(CASE WHEN d.kind = 'file' AND d.state != 'stub' THEN max(d.last_access, coalesce(t.at, 0)) ELSE 0 END)
 	  FROM down d LEFT JOIN touched t ON t.id = d.id
+	  GROUP BY d.top
 	),
 	sums(g, id, size, local, pinned, freeable, missing, files, local_files, access) AS (
 	  SELECT 0, :id, coalesce(sum(size), 0), coalesce(sum(local), 0), coalesce(sum(pinned), 0),
-	    coalesce(sum(freeable), 0), coalesce(sum(missing), 0), coalesce(sum(file), 0), coalesce(sum(lfile), 0),
-	    coalesce(max(access), 0)
-	  FROM f
+	    coalesce(sum(freeable), 0), coalesce(sum(missing), 0), coalesce(sum(files), 0),
+	    coalesce(sum(local_files), 0), coalesce(max(access), 0)
+	  FROM per
 	  UNION ALL
-	  SELECT 1, top, coalesce(sum(size), 0), coalesce(sum(local), 0), coalesce(sum(pinned), 0),
-	    coalesce(sum(freeable), 0), coalesce(sum(missing), 0), coalesce(sum(file), 0), coalesce(sum(lfile), 0),
-	    coalesce(max(access), 0)
-	  FROM f WHERE top != 0 GROUP BY top
-	  HAVING NOT :lo OR sum(local) > 0
+	  SELECT 1, top, size, local, pinned, freeable, missing, files, local_files, access
+	  FROM per WHERE top != 0 AND (NOT :lo OR local > 0)
 	)
 	SELECT s.g, s.id, n.name, n.kind = 'dir', s.size, s.local, s.pinned, s.freeable, s.missing,
 	  s.files, s.local_files, s.access

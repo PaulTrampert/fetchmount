@@ -83,6 +83,12 @@ func (f *fake) Free(ctx context.Context, rel string, unpin bool) (node.FreeResul
 	return node.FreeResult{Files: 1, Bytes: 1 << 10, Kept: f.kept}, nil
 }
 
+// Usage has nothing scripted yet: no client of the fake asks for it.
+func (f *fake) Usage(ctx context.Context, rel string, localOnly bool) (store.UsageEntry, []store.UsageEntry, error) {
+	f.logCall("GetUsage", rel, localOnly)
+	return store.UsageEntry{}, nil, store.ErrNotFound
+}
+
 func (f *fake) Hydrate(ctx context.Context, rel string) error {
 	f.logCall("Hydrate", rel)
 	return nil
