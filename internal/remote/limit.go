@@ -54,6 +54,7 @@ var (
 	_ ConditionalRemote = (*Limited)(nil)
 	_ IDReader          = (*Limited)(nil)
 	_ QuotaReporter     = (*Limited)(nil)
+	_ WebViewer         = (*Limited)(nil)
 )
 
 // NewLimited returns r limited to n operations at once (at least 1).
@@ -326,6 +327,17 @@ func (l *Limited) ChangeFeed(ctx context.Context) (service.ChangeFeed, error) {
 		return nil, nil
 	}
 	return f.ChangeFeed(ctx)
+}
+
+// WebURL implements WebViewer, without a slot: it is one small request
+// through the service's own HTTP client, made when the user asks, which
+// shouldn't wait behind downloads.
+func (l *Limited) WebURL(ctx context.Context, id string) (string, error) {
+	w, ok := l.r.(WebViewer)
+	if !ok {
+		return "", service.ErrNotSupported
+	}
+	return w.WebURL(ctx, id)
 }
 
 // QuotaFull implements QuotaReporter.

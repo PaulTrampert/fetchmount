@@ -85,7 +85,7 @@ func open(ctx context.Context, env service.Env) (service.Service, error) {
 		log = slog.New(slog.DiscardHandler)
 	}
 	return &Service{
-		client: client, invalidate: src.Invalidate,
+		client: client, invalidate: src.Invalidate, api: api,
 		drive:   api + "/drives/" + url.PathEscape(opt.DriveID),
 		driveID: opt.DriveID, rootPath: root, rootFolder: opt.RootFolderID,
 		newObject: env.Fs.NewObject, enc: opt.Enc, driveType: opt.DriveType, hashType: env.Fs.Hashes().GetOne(), chunkSize: chunk,
@@ -98,6 +98,7 @@ func open(ctx context.Context, env service.Env) (service.Service, error) {
 type Service struct {
 	client     *http.Client
 	invalidate func() // the token was refused
+	api        string // Graph's API URL, with the version
 	drive      string // the drive's API URL
 	driveID    string
 	rootPath   string // the profile's root below the drive's (or root_folder_id's), in OneDrive's names

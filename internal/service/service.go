@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net/url"
 	"sort"
 	"strings"
 	"sync"
@@ -337,6 +338,34 @@ type Link struct {
 	Ext string
 	// Content is the file's content.
 	Content []byte
+}
+
+// WebViewer is implemented by services with a web interface that shows a
+// file or folder by its item ID (Drive's webViewLink, OneDrive's webUrl):
+// the file managers' View Online (issue #20).
+type WebViewer interface {
+	// WebURL returns the http(s) address of item id (the ID listings
+	// give, store.Node.RemoteID) in the service's web interface. It asks
+	// the service: the address isn't kept with the listing.
+	WebURL(ctx context.Context, id string) (string, error)
+}
+
+// ErrNoWebURL is returned by CheckWebURL for an address that isn't a web
+// page's.
+var ErrNoWebURL = errors.New("service: no web address for this item")
+
+// CheckWebURL returns u if it is an absolute http(s) address, for a
+// WebViewer to pass on: what the desktop opens must be a web page, never
+// a local file or a program's own URL scheme.
+func CheckWebURL(u string) (string, error) {
+	if u == "" {
+		return "", ErrNoWebURL
+	}
+	p, err := url.Parse(u)
+	if err != nil || (p.Scheme != "https" && p.Scheme != "http") || p.Host == "" {
+		return "", fmt.Errorf("%w: %q", ErrNoWebURL, u)
+	}
+	return u, nil
 }
 
 // ErrChanged is returned by ConditionalPutter.PutIf when the remote file

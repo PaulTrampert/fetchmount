@@ -47,6 +47,8 @@ var (
 	_ Remote   = (*Lazy)(nil)
 	_ Notifier = (*Lazy)(nil)
 	_ Feeder   = (*Lazy)(nil)
+
+	_ WebViewer = (*Lazy)(nil)
 )
 
 // NewLazy returns a lazily connecting rclone remote.
@@ -282,6 +284,19 @@ func (l *Lazy) OpenID(ctx context.Context, id string) (io.ReadCloser, error) {
 		return nil, service.ErrNotSupported
 	}
 	return ir.OpenID(ctx, id)
+}
+
+// WebURL implements WebViewer, connecting first.
+func (l *Lazy) WebURL(ctx context.Context, id string) (string, error) {
+	r, err := l.get(ctx)
+	if err != nil {
+		return "", err
+	}
+	w, ok := r.(WebViewer)
+	if !ok {
+		return "", service.ErrNotSupported
+	}
+	return w.WebURL(ctx, id)
 }
 
 // QuotaFull implements QuotaReporter; false until the remote is open.

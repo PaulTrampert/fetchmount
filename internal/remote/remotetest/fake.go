@@ -36,6 +36,7 @@ const (
 	OpMove   = "move" // p is "from -> to"
 	OpDelete = "delete"
 	OpRmdir  = "rmdir"
+	OpWebURL = "weburl" // p is "id:<item ID>"
 )
 
 // Fake is an in-memory remote. Paths use "/" and have no leading slash.
@@ -74,6 +75,9 @@ type Fake struct {
 	// ByID is content only reachable by item ID (OpenID): a duplicate
 	// name, which the fake's paths can't hold.
 	ByID map[string]string
+	// Web makes the fake have a web interface (remote.WebViewer): item id
+	// is at WebBase + id. Traits report it.
+	Web bool
 
 	calls    map[string]int
 	watchers []func(p string, dir bool)
@@ -93,7 +97,25 @@ var (
 	_ remote.ConditionalRemote = (*Fake)(nil)
 	_ remote.QuotaReporter     = (*Fake)(nil)
 	_ remote.IDReader          = (*Fake)(nil)
+	_ remote.WebViewer         = (*Fake)(nil)
 )
+
+// WebBase is where the fake's web interface shows items (Fake.Web).
+const WebBase = "https://fake.invalid/view/"
+
+// WebURL implements remote.WebViewer.
+func (f *Fake) WebURL(ctx context.Context, id string) (string, error) {
+	if !f.Web {
+		return "", service.ErrNotSupported
+	}
+	if err := f.fault(ctx, OpWebURL, "id:"+id); err != nil {
+		return "", err
+	}
+	if _, ok := f.PathOf(id); !ok {
+		return "", fmt.Errorf("%w: id %s", remote.ErrNotFound, id)
+	}
+	return WebBase + id, nil
+}
 
 // OpenID implements remote.IDReader, from ByID, then the files' IDs.
 func (f *Fake) OpenID(ctx context.Context, id string) (io.ReadCloser, error) {
@@ -339,7 +361,11 @@ func (f *Fake) ChangeNotify(ctx context.Context, notify func(p string, dir bool)
 }
 
 // Traits implements remote.Remote.
-func (f *Fake) Traits() remote.Traits { return f.T }
+func (f *Fake) Traits() remote.Traits {
+	t := f.T
+	t.WebView = t.WebView || f.Web
+	return t
+}
 
 // Precision implements remote.Remote.
 func (f *Fake) Precision() time.Duration {

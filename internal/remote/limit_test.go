@@ -415,3 +415,42 @@ func TestAbandonWithoutStuckCall(t *testing.T) {
 	}
 	release()
 }
+
+// View Online is a click away: it doesn't wait for a slot behind downloads.
+func TestLimitedWebURLTakesNoSlot(t *testing.T) {
+	ctx := context.Background()
+	f := remotetest.New()
+	f.Feed, f.Web = true, true
+	f.AddFile("a", "x")
+	g := newGate()
+	l := remote.NewLimited(f, 1)
+	f.SetFault(func(ctx context.Context, op, p string) error {
+		if op == remotetest.OpOpen {
+			return g.hook(ctx, op, p)
+		}
+		return nil
+	})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		if rc, _, err := l.Open(ctx, "a"); err == nil {
+			rc.Close()
+		}
+	}()
+	for l.InFlight() != 1 {
+		time.Sleep(time.Millisecond)
+	}
+	u, err := l.WebURL(ctx, f.ID("a"))
+	if err != nil || u != remotetest.WebBase+f.ID("a") {
+		t.Errorf("WebURL = %q, %v", u, err)
+	}
+	close(g.release)
+	<-done
+	if !l.Traits().WebView {
+		t.Error("the trait isn't passed on")
+	}
+	f.Web = false
+	if _, err := l.WebURL(ctx, f.ID("a")); err == nil {
+		t.Error("WebURL without a web interface")
+	}
+}

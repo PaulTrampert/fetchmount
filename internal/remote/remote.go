@@ -74,6 +74,9 @@ type Traits struct {
 	// UTF-16 code units (0: no limit known). PLAN.md M7b.
 	Names   string `json:"names,omitempty"`
 	MaxPath int    `json:"max_path,omitempty"`
+	// WebView: the service shows items in its web interface by item ID
+	// (service.WebViewer), so the file managers offer View Online.
+	WebView bool `json:"web_view,omitempty"`
 }
 
 // CheckPath says whether the remote takes rel (a path below the profile's
@@ -146,6 +149,14 @@ type QuotaReporter interface {
 	QuotaFull(err error) bool
 }
 
+// WebViewer is implemented by remotes that may show items in the
+// service's web interface (service.WebViewer).
+type WebViewer interface {
+	// WebURL returns the web address of item id; service.ErrNotSupported
+	// if the remote has no web interface.
+	WebURL(ctx context.Context, id string) (string, error)
+}
+
 // Rclone is a Remote backed by an rclone fs.Fs.
 type Rclone struct {
 	f        fs.Fs
@@ -162,7 +173,17 @@ var (
 	_ ConditionalRemote = (*Rclone)(nil)
 	_ QuotaReporter     = (*Rclone)(nil)
 	_ IDReader          = (*Rclone)(nil)
+	_ WebViewer         = (*Rclone)(nil)
 )
+
+// WebURL implements WebViewer.
+func (r *Rclone) WebURL(ctx context.Context, id string) (string, error) {
+	w, ok := r.svc.(service.WebViewer)
+	if !ok {
+		return "", service.ErrNotSupported
+	}
+	return w.WebURL(ctx, id)
+}
 
 // OpenID implements IDReader.
 func (r *Rclone) OpenID(ctx context.Context, id string) (io.ReadCloser, error) {
@@ -271,6 +292,7 @@ func (r *Rclone) Traits() Traits {
 	if pl, ok := r.svc.(service.PathLimiter); ok {
 		t.MaxPath = pl.MaxPath()
 	}
+	_, t.WebView = r.svc.(service.WebViewer)
 	return t
 }
 
