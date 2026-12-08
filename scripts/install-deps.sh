@@ -1,16 +1,19 @@
 #!/bin/bash
 # Installs what the given make targets need, from the distribution's
-# packages (#35): `make deps [TARGETS="build test test-tray test-fm"]`, or
-#   scripts/install-deps.sh [--yes] TARGET…
-#   scripts/install-deps.sh --print TARGET…
-# The packages come from scripts/deps.txt, per distribution family (Fedora,
-# Arch, Debian and Ubuntu, from /etc/os-release). The script shows what it
-# will run and asks before running it, with sudo unless it runs as root.
+# packages (#35):
+#   scripts/install-deps.sh [--yes] [TARGET…]
+#   scripts/install-deps.sh --print [TARGET…]
+#   make deps [TARGETS="install-cli install-tray"]
+# The targets are make's; without any, those for `make build test
+# test-tray test-fm`. The packages come from scripts/deps.txt, per
+# distribution family (Fedora, Arch, Debian and Ubuntu, from
+# /etc/os-release). The script shows what it will install and asks first,
+# then runs the package manager with sudo unless it runs as root.
 #
 # Go must be go.mod's version (its toolchain line if it has one). If the go
 # on PATH is older, the distribution's Go is installed if that is new
-# enough, and otherwise the release from go.dev goes to /usr/local/go,
-# linked from /usr/local/bin, which is how go.dev says to install it.
+# enough, and otherwise the release from go.dev goes to /usr/local/go (where
+# go.dev's instructions put it), linked from /usr/local/bin.
 #
 #   --yes     don't ask (CI and VM provisioning)
 #   --print   print the packages, the Go version needed and what to
@@ -32,7 +35,9 @@ for a in "$@"; do
   *) targets+=("$a") ;;
   esac
 done
-[ ${#targets[@]} -gt 0 ] || die "usage: $0 [--yes|--print] TARGET… (targets: $(sed -n 's/^\[\(.*\)\]$/\1/p' "$deps" | xargs))"
+# Without targets: what a contributor needs, which is what a fresh system
+# lacks to run `make build test test-tray test-fm` (make included).
+[ ${#targets[@]} -gt 0 ] || targets=(build test test-tray test-fm)
 
 # The distribution: its own ID first, then the ones it is like. The family
 # is the first of those deps.txt has lists for.
@@ -130,7 +135,10 @@ if $want_go; then
 fi
 
 sudo=()
-[ "$(id -u)" = 0 ] || sudo=(sudo)
+if [ "$(id -u)" != 0 ]; then
+  command -v sudo > /dev/null || die "needs sudo, or to run as root"
+  sudo=(sudo)
+fi
 
 case $family in
 fedora)
@@ -157,6 +165,7 @@ echo "For: ${targets[*]} ($family)"
 if $go_missing; then
   echo "Go $go_need, for go.mod (the go on PATH is ${have:-missing}): the distribution's $go_pkg if it is new enough, else go.dev's release into /usr/local/go"
 fi
+[ "$family" != arch ] || echo "pacman upgrades the whole system with them: Arch supports no partial upgrades."
 [ ${#sudo[@]} = 0 ] || echo "This runs the package manager with sudo."
 if [ ${#pkgs[@]} = 0 ] && ! $go_missing; then
   echo "Nothing to install."

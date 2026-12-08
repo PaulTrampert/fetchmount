@@ -1,7 +1,7 @@
 # The packages each make target needs, per distribution: the one list that
 # scripts/install-deps.sh (`make deps`), the desktop VMs' provisioning and
 # CI install from (#35). README.md, "From source", says what each one is
-# for.
+# for. A new dependency goes here and in that table.
 #
 # [target]            a make target, or a part of one (install-tray-gnome)
 # requires: TARGET…   other targets whose packages it needs too

@@ -36,9 +36,10 @@ VERSION_LDFLAGS = $(if $(VERSION),-X github.com/PaulTrampert/fetchmount/internal
 STAMP_VERSION = $(or $(VERSION),dev)
 stamp_py = -e 's|^VERSION = .*|VERSION = "$(STAMP_VERSION)"|' -e 's|^COMMIT = .*|COMMIT = "$(COMMIT)"|'
 
-# Installs the distribution's packages the given targets need, and Go
-# (scripts/install-deps.sh, scripts/deps.txt). It asks before running sudo.
-TARGETS ?= build test test-tray test-fm
+# Installs the distribution's packages that TARGETS need, and Go
+# (scripts/install-deps.sh, scripts/deps.txt); by default, what build, test,
+# test-tray and test-fm need. It asks before running sudo.
+TARGETS ?=
 deps:
 	scripts/install-deps.sh $(TARGETS)
 
