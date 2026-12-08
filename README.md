@@ -104,14 +104,12 @@ Fedora 43, x86_64. The packages aren't signed yet.
 
 "Any" means no minimum is known. Tested on Fedora 43.
 
-1. Install the dependencies, for example on Fedora:
+1. Install the dependencies with `scripts/install-deps.sh`, naming the targets you will run. It works on Fedora, Arch, Debian and Ubuntu, shows what it will install and asks before running the package manager with `sudo`. If the Go on your `PATH` is older than `go.mod`'s, it installs the distribution's Go when that is new enough, and otherwise Go's own release into `/usr/local/go`. The packages for each target are listed in [scripts/deps.txt](scripts/deps.txt).
    ```sh
-   # Everything
-   sudo dnf install golang make fuse3 python3-pyside6 python3-dbus
-   # Plasma: the Dolphin plugins
-   sudo dnf install cmake gcc-c++ extra-cmake-modules kf6-kio-devel kf6-kcoreaddons-devel kf6-ki18n-devel qt6-qtbase-devel
-   # GNOME
-   sudo dnf install nautilus-python python3-gobject gnome-shell-extension-appindicator
+   # Plasma
+   scripts/install-deps.sh build install-cli install-tray install-dolphin
+   # GNOME (install-tray-gnome is the AppIndicator extension)
+   scripts/install-deps.sh build install-cli install-tray install-tray-gnome install-nautilus
    ```
 2. Build and install:
    ```sh
@@ -214,6 +212,7 @@ Merging to `main` builds and packages with the next version, as workflow artifac
 ## Building and testing
 
 ```sh
+scripts/install-deps.sh   # what the commands below need, from your distribution's packages; once
 make build      # bin/fetchmountd and bin/fetchmount
 make vet
 make test       # Go unit tests: no FUSE mounts, no network
@@ -222,7 +221,7 @@ make test-fm    # the Nautilus, Nemo and Caja extensions' shared core
 make e2e        # the daemon end to end, in VMs (Vagrant and VirtualBox)
 ```
 
-The FUSE tests and the desktop scenarios run only in VMs: see [test/e2e/README.md](test/e2e/README.md) and `test/desktop/`. [PLAN.md](PLAN.md) describes the architecture and the reasons behind it. [AGENTS.md](AGENTS.md) has the working notes for contributors, including the conventions and how to spot a hung test run. The work is planned in GitHub issues and milestones.
+`scripts/install-deps.sh e2e` installs what the VM tests need on the host, as far as the distribution packages it, and says what to install by hand. The FUSE tests and the desktop scenarios run only in VMs: see [test/e2e/README.md](test/e2e/README.md) and `test/desktop/`. [PLAN.md](PLAN.md) describes the architecture and the reasons behind it. [AGENTS.md](AGENTS.md) has the working notes for contributors, including the conventions and how to spot a hung test run. The work is planned in GitHub issues and milestones.
 
 ## Licence
 

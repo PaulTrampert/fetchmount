@@ -1,0 +1,124 @@
+# The packages each make target needs, per distribution: the one list that
+# scripts/install-deps.sh (`make deps`), the desktop VMs' provisioning and
+# CI install from (#35). README.md, "From source", says what each one is
+# for. A new dependency goes here and in that table.
+#
+# [target]            a make target, or a part of one (install-tray-gnome)
+# requires: TARGET…   other targets whose packages it needs too
+# fedora: PKG…        packages by distribution family: fedora (dnf), arch
+# arch: PKG…          (pacman), debian (apt). A section lists only the
+# debian: PKG…        families it can be built on; an empty list means
+#                     nothing beyond `requires`.
+# ubuntu: PKG…        overrides debian's list on Ubuntu (os-release ID
+#                     first, then ID_LIKE).
+# @go                 Go at go.mod's version: the distribution's package if
+#                     it is new enough, else the release from go.dev in
+#                     /usr/local/go.
+# FAMILY-manual: CMD TEXT
+#                     something no package of the family provides: TEXT is
+#                     printed unless CMD is on PATH.
+
+[build]
+fedora: make git @go
+arch: make git @go
+debian: make git ca-certificates @go
+
+[vet]
+requires: build
+fedora:
+arch:
+debian:
+
+[test]
+requires: build
+fedora:
+arch:
+debian:
+
+# The stamp check reads JSON with Python.
+[test-install]
+requires: build
+fedora: diffutils python3
+arch: diffutils python
+debian: diffutils python3
+
+[test-tray]
+requires: build install-tray
+fedora: dbus-daemon
+arch: dbus
+debian: dbus-daemon
+
+[test-fm]
+requires: build
+fedora: python3 python3-gobject dbus-daemon
+arch: python python-gobject dbus
+debian: python3 python3-gi dbus-daemon
+
+# The VM tests' host side (test/e2e, test/desktop). The distributions'
+# Vagrant packages (2.3) predate VirtualBox 7.1 support, and Fedora and
+# Debian don't package VirtualBox.
+[e2e]
+requires: build
+fedora: rsync
+fedora-manual: vagrant Vagrant, from https://developer.hashicorp.com/vagrant/install (the VM tests run with Vagrant 2.4.9)
+fedora-manual: VBoxManage VirtualBox, from https://www.virtualbox.org/wiki/Linux_Downloads or RPM Fusion (the VM tests run with VirtualBox 7.2)
+arch: rsync virtualbox
+arch-manual: vagrant Vagrant, from the AUR: https://aur.archlinux.org/packages/vagrant
+debian: rsync
+debian-manual: vagrant Vagrant, from https://developer.hashicorp.com/vagrant/install (the VM tests run with Vagrant 2.4.9)
+debian-manual: VBoxManage VirtualBox, from https://www.virtualbox.org/wiki/Linux_Downloads (the VM tests run with VirtualBox 7.2)
+ubuntu: rsync virtualbox
+
+[install-cli]
+fedora: make fuse3 systemd
+arch: make fuse3 systemd
+debian: make fuse3 systemd
+
+# Qt's SVG plugins draw the icons and the About window's hero. Fedora's
+# PySide6 brings them; Arch's and Debian's don't.
+[install-tray]
+fedora: make python3 python3-pyside6 python3-dbus qt6-qtsvg
+arch: make python pyside6 python-dbus qt6-svg
+debian: make python3 python3-pyside6.qtcore python3-pyside6.qtgui python3-pyside6.qtwidgets python3-dbus qt6-svg-plugins
+
+# GNOME shows no tray icons without the AppIndicator extension. Ubuntu
+# ships its own build of it, enabled.
+[install-tray-gnome]
+fedora: gnome-shell-extension-appindicator
+arch: gnome-shell-extension-appindicator
+debian: gnome-shell-extension-appindicator
+ubuntu: gnome-shell-ubuntu-extensions
+
+[install-nautilus]
+fedora: make python3 python3-gobject nautilus-python
+arch: make python python-gobject nautilus-python
+debian: make python3 python3-gi python3-nautilus
+
+[install-nemo]
+fedora: make python3 python3-gobject nemo-python
+arch: make python python-gobject nemo-python
+debian: make python3 python3-gi nemo-python
+
+[install-caja]
+fedora: make python3 python3-gobject python3-caja
+arch: make python python-gobject python-caja
+debian: make python3 python3-gi python3-caja
+
+[install-dolphin]
+fedora: make cmake gcc-c++ extra-cmake-modules qt6-qtbase-devel kf6-kio-devel kf6-kbookmarks-devel kf6-kcoreaddons-devel kf6-ki18n-devel
+arch: make cmake gcc extra-cmake-modules qt6-base kio kbookmarks kcoreaddons ki18n
+debian: make cmake g++ extra-cmake-modules qt6-base-dev libkf6kio-dev libkf6bookmarks-dev libkf6coreaddons-dev libkf6i18n-dev
+
+# Packaging, each on its own distribution. makepkg checks the PKGBUILD's
+# makedepends against pacman's database, so Arch's Go must be the package.
+[rpm]
+requires: build install-dolphin
+fedora: tar gzip rpm-build systemd-rpm-macros
+
+[deb]
+requires: build install-dolphin
+debian: dpkg-dev
+
+[arch-repo]
+requires: install-dolphin
+arch: base-devel git go
