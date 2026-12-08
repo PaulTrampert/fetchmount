@@ -1,6 +1,7 @@
 package remote
 
 import (
+	"container/list"
 	"context"
 	"io"
 	"sync"
@@ -34,17 +35,37 @@ import (
 // daemon open new connections without end. A stuck call keeps its
 // connection until it returns, so up to 2n connections may be open.
 //
+// A free slot goes to a call someone is waiting on (a context from
+// Foreground, such as a read through the mount that needs a download)
+// before any background call (listings, polls, uploads, downloads of
+// pinned files), even one that has waited longer (issue #137). Calls of
+// the same kind take slots in the order they asked. Background calls
+// run whenever no foreground call is waiting: they could starve only
+// under a steady stream of foreground calls, and reads come in bursts.
+//
 // Change notifications and change feeds aren't limited: they run for as
 // long as the daemon does, and would keep a slot forever. Nor is the
 // connectivity probe, which the daemon makes on the remote underneath, so
 // that it can't queue behind long downloads and make the remote look
 // offline.
 type Limited struct {
-	r     Remote
-	slots chan struct{}
+	r Remote
+	n int // the limit
 
 	mu    sync.Mutex
+	taken int // slots taken; while any call waits, all n are
 	stuck int // abandoned calls that haven't returned
+	// Calls waiting for a slot, oldest first (*waiter). Calls wait only
+	// while every slot is taken: a slot given back goes straight to the
+	// next waiter, foreground first.
+	fg, bg list.List
+}
+
+// waiter is a call waiting for a slot.
+type waiter struct {
+	ready chan struct{} // closed once the call is handed a slot
+	q     *list.List    // the queue it waits in
+	e     *list.Element
 }
 
 var (
@@ -61,14 +82,93 @@ func NewLimited(r Remote, n int) *Limited {
 	if n < 1 {
 		n = 1
 	}
-	return &Limited{r: r, slots: make(chan struct{}, n)}
+	return &Limited{r: r, n: n}
 }
 
 // Limit is the number of operations that may run at once.
-func (l *Limited) Limit() int { return cap(l.slots) }
+func (l *Limited) Limit() int { return l.n }
 
 // InFlight is the number of slots taken now.
-func (l *Limited) InFlight() int { return len(l.slots) }
+func (l *Limited) InFlight() int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.taken
+}
+
+// Waiting is the number of calls waiting for a slot now.
+func (l *Limited) Waiting() int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.fg.Len() + l.bg.Len()
+}
+
+type foregroundKey struct{}
+
+// Foreground marks the remote calls made with the returned context as
+// ones someone is waiting on, such as the download a read through the
+// mount needs: a Limited remote hands them a free slot before any call
+// made without the mark (see Limited). A call that already holds a slot
+// (Hold) uses it whatever its mark.
+func Foreground(ctx context.Context) context.Context {
+	return context.WithValue(ctx, foregroundKey{}, true)
+}
+
+// IsForeground reports whether ctx is marked by Foreground.
+func IsForeground(ctx context.Context) bool {
+	fg, _ := ctx.Value(foregroundKey{}).(bool)
+	return fg
+}
+
+// acquire takes a slot, waiting for one if all are taken, until ctx ends.
+func (l *Limited) acquire(ctx context.Context) error {
+	// A context already done gets no slot, even if one is free.
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	l.mu.Lock()
+	if l.taken < l.n {
+		// Nobody waits while a slot is free, so this jumps no queue.
+		l.taken++
+		l.mu.Unlock()
+		return nil
+	}
+	w := &waiter{ready: make(chan struct{}), q: &l.bg}
+	if IsForeground(ctx) {
+		w.q = &l.fg
+	}
+	w.e = w.q.PushBack(w)
+	l.mu.Unlock()
+
+	select {
+	case <-w.ready:
+		return nil
+	case <-ctx.Done():
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	select {
+	case <-w.ready:
+		// Handed a slot just as ctx ended: pass it on.
+		l.freeLocked()
+	default:
+		w.q.Remove(w.e)
+	}
+	return ctx.Err()
+}
+
+// freeLocked gives a slot back: to the oldest foreground waiter if there
+// is one, else to the oldest background waiter, else to the pool. l.mu
+// must be held.
+func (l *Limited) freeLocked() {
+	for _, q := range []*list.List{&l.fg, &l.bg} {
+		if e := q.Front(); e != nil {
+			q.Remove(e)
+			close(e.Value.(*waiter).ready)
+			return
+		}
+	}
+	l.taken--
+}
 
 // Stuck is the number of abandoned calls that haven't returned yet.
 func (l *Limited) Stuck() int {
@@ -110,7 +210,7 @@ func (h *heldSlot) release() {
 	defer l.mu.Unlock()
 	switch h.state {
 	case slotHeld:
-		<-l.slots
+		l.freeLocked()
 	case slotAbandoned:
 		l.stuck--
 	}
@@ -123,12 +223,12 @@ func (h *heldSlot) abandon() bool {
 	l := h.l
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if h.state != slotHeld || l.stuck >= cap(l.slots) {
+	if h.state != slotHeld || l.stuck >= l.n {
 		return false
 	}
 	h.state = slotAbandoned
 	l.stuck++
-	<-l.slots
+	l.freeLocked()
 	return true
 }
 
@@ -139,7 +239,8 @@ type heldKey struct{}
 // gives it back. Callers that time their calls take the slot first, so
 // that time spent waiting for one doesn't count as the remote being slow.
 // If r isn't limited, or ctx already holds a slot of r's, Hold takes
-// nothing. A context whose slot was given back takes a slot again.
+// nothing. A context whose slot was given back takes a slot again. A
+// context from Foreground gets a slot ahead of those without the mark.
 func Hold(ctx context.Context, r Remote) (context.Context, func(), error) {
 	l, ok := r.(*Limited)
 	if !ok {
@@ -152,14 +253,8 @@ func (l *Limited) hold(ctx context.Context) (context.Context, func(), error) {
 	if h, ok := ctx.Value(heldKey{}).(*heldSlot); ok && h.l == l && h.held() {
 		return ctx, func() {}, nil
 	}
-	// A context already done gets no slot, even if one is free.
-	if err := ctx.Err(); err != nil {
+	if err := l.acquire(ctx); err != nil {
 		return ctx, nil, err
-	}
-	select {
-	case l.slots <- struct{}{}:
-	case <-ctx.Done():
-		return ctx, nil, ctx.Err()
 	}
 	h := &heldSlot{l: l}
 	return context.WithValue(ctx, heldKey{}, h), h.release, nil
