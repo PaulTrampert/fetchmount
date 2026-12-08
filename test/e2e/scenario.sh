@@ -341,9 +341,9 @@ parallel-reads)
   # (#109). The daemon caps its remote operations in flight, so on SFTP it
   # doesn't open an SSH connection per read, which tripped sshd's
   # MaxStartups and failed reads. run.sh checks the daemon's logins in
-  # this step. Projects/p01..p08: 400 small files; the later phases use the
-  # other projects' stubs.
-  awk '$1 == "f" && $3 ~ /^Projects\/p0[1-8]\// {print $3}' "$WORK/manifest.tree" > "$WORK/parallel.list"
+  # this step. Projects/p10..p17: 400 small files; the other phases name
+  # files in p01, p07 and p20, and some need them still cloud-only.
+  awk '$1 == "f" && $3 ~ /^Projects\/p1[0-7]\// {print $3}' "$WORK/manifest.tree" > "$WORK/parallel.list"
   awk 'NR == FNR {want[$0]; next} {h = $1; p = $0; sub(/^[^ ]+  /, "", p); if (p in want) print h "  " p}' \
     "$WORK/parallel.list" "$WORK/manifest.sha256" | sort -k2 > "$WORK/parallel.want"
   n=$(wc -l < "$WORK/parallel.list")
