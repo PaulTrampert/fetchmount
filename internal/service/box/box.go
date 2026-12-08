@@ -1,6 +1,7 @@
 // Package box is the service extension for Box (package service, PLAN.md
 // M7b): the change feed is Box's user event stream (GET /events), read by
-// item ID.
+// item ID, and Box's long polling (OPTIONS /events) waits for changes
+// (service.Waiter).
 package box
 
 import (
@@ -18,7 +19,9 @@ import (
 
 	"github.com/rclone/rclone/backend/box"
 	"github.com/rclone/rclone/backend/box/api"
+	"github.com/rclone/rclone/fs"
 	"github.com/rclone/rclone/fs/config/configstruct"
+	"github.com/rclone/rclone/fs/fshttp"
 
 	"github.com/PaulTrampert/fetchmount/internal/service"
 	"github.com/PaulTrampert/fetchmount/internal/service/rcauth"
@@ -74,7 +77,9 @@ func open(ctx context.Context, env service.Env) (service.Service, error) {
 	}
 	return &Service{
 		client: client, invalidate: src.Invalidate, api: apiURL, finder: f,
-		root: env.Fs.Root(), rootFolder: root, asUser: opt.Impersonate,
+		pollClient: fshttp.NewClient(ctx),
+		maxWait:    time.Duration(fs.GetConfig(ctx).Timeout),
+		root:       env.Fs.Root(), rootFolder: root, asUser: opt.Impersonate,
 	}, nil
 }
 
@@ -84,17 +89,22 @@ type Service struct {
 	invalidate func() // the token was refused
 	api        string
 	finder     leafFinder
-	root       string // the profile's root below rootFolder, in rclone's names
-	rootFolder string // rclone's root_folder_id ("0" is All Files)
-	asUser     string // rclone's impersonate: the user a service account acts as
+	root       string        // the profile's root below rootFolder, in rclone's names
+	rootFolder string        // rclone's root_folder_id ("0" is All Files)
+	asUser     string        // rclone's impersonate: the user a service account acts as
+	pollClient *http.Client  // without a token, for a long-poll URL that isn't Box's over HTTPS
+	maxWait    time.Duration // rclone's --timeout, which bounds a reply's wait (0: none)
 
 	mu     sync.Mutex
 	rootID string
+	server *realtime // the long-poll server in use, if any
+	woke   string    // the cursor the last wait ended on with new_change
 }
 
 var (
 	_ service.Service    = (*Service)(nil)
 	_ service.ChangeFeed = (*Service)(nil)
+	_ service.Waiter     = (*Service)(nil)
 )
 
 // Name implements service.Service.
@@ -117,12 +127,18 @@ func (e *statusError) HTTPStatus() int { return e.status }
 
 // get fetches path (below the API's URL) with query q into out.
 func (s *Service) get(ctx context.Context, path string, q url.Values, out any) error {
+	return s.request(ctx, http.MethodGet, path, q, out)
+}
+
+// request sends a request with method to path (below the API's URL) with
+// query q, and reads the reply into out.
+func (s *Service) request(ctx context.Context, method, path string, q url.Values, out any) error {
 	u := s.api + path
 	if len(q) > 0 {
 		u += "?" + q.Encode()
 	}
 	for attempt := 0; ; attempt++ {
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+		req, err := http.NewRequestWithContext(ctx, method, u, nil)
 		if err != nil {
 			return err
 		}
@@ -314,4 +330,204 @@ func change(ev api.Event) service.Change {
 		c.ParentID = src.Parent.ID
 	}
 	return c
+}
+
+// Long polling (service.Waiter): OPTIONS /events gives the URL of a
+// realtime server, and a GET on it with a stream position answers
+// new_change once there may be events after that position, or reconnect
+// when the server wants a new URL. A URL can be used max_retries times,
+// for ttl minutes, and a GET is held for retry_timeout seconds at most.
+//
+// The realtime server watches every kind of event (its URL says
+// stream_type=all), so downloads and previews end a wait too, though the
+// feed (stream_type=changes) then has nothing new. Reading it moves the
+// cursor past them; if it ever didn't, Wait would answer at once on the
+// same cursor again and again, so a second wait on a cursor that has
+// already ended one with new_change first pauses for repeatPause.
+
+// pollMargin is kept between a wait and rclone's --timeout, after which
+// rclone's HTTP transport gives up waiting for a reply.
+const pollMargin = 10 * time.Second
+
+var (
+	// repeatPause is how long a wait on a cursor that already ended a
+	// wait with new_change pauses before polling.
+	repeatPause = 30 * time.Second
+	// minReconnect is how long a GET must have been held for a reconnect
+	// to be taken as the server's routine timeout. One answered sooner
+	// fails the wait, so a server that asks for it at once can't make the
+	// watcher spin.
+	minReconnect = time.Second
+)
+
+// realtime is a realtime server, as OPTIONS /events gives it.
+type realtime struct {
+	url     string
+	expires time.Time     // ttl after it was given
+	uses    int           // GETs left before a new URL is needed (max_retries)
+	timeout time.Duration // retry_timeout: the longest a GET waits for its reply
+}
+
+// realtimeServers is the reply of OPTIONS /events. Box sends ttl and
+// max_retries as strings and retry_timeout as a number; json.Number takes
+// either.
+type realtimeServers struct {
+	Entries []struct {
+		Type         string      `json:"type"`
+		URL          string      `json:"url"`
+		TTL          json.Number `json:"ttl"`
+		MaxRetries   json.Number `json:"max_retries"`
+		RetryTimeout json.Number `json:"retry_timeout"`
+	} `json:"entries"`
+}
+
+// realtimeServer returns the realtime server to use for the next GET,
+// counting that GET against its uses.
+func (s *Service) realtimeServer(ctx context.Context) (*realtime, error) {
+	s.mu.Lock()
+	if rt := s.server; rt != nil && rt.uses > 0 && time.Now().Before(rt.expires) {
+		rt.uses--
+		s.mu.Unlock()
+		return rt, nil
+	}
+	s.server = nil
+	s.mu.Unlock()
+
+	var r realtimeServers
+	if err := s.request(ctx, http.MethodOptions, "/events", nil, &r); err != nil {
+		return nil, err
+	}
+	for _, e := range r.Entries {
+		if e.Type != "realtime_server" || e.URL == "" {
+			continue
+		}
+		ttl, _ := e.TTL.Int64()
+		uses, _ := e.MaxRetries.Int64()
+		wait, _ := e.RetryTimeout.Int64()
+		rt := &realtime{
+			url:     e.URL,
+			expires: time.Now().Add(time.Duration(ttl) * time.Minute),
+			uses:    int(max(uses, 1)) - 1,
+			timeout: time.Duration(wait) * time.Second,
+		}
+		s.mu.Lock()
+		s.server = rt
+		s.mu.Unlock()
+		return rt, nil
+	}
+	return nil, errors.New("box: no realtime server for long polling")
+}
+
+// dropServer stops rt being used again.
+func (s *Service) dropServer(rt *realtime) {
+	s.mu.Lock()
+	if s.server == rt {
+		s.server = nil
+	}
+	s.mu.Unlock()
+}
+
+// boxHTTPS reports whether u is one of Box's own hosts over HTTPS, which
+// may be sent the token. Box's SDKs send it to the realtime server; its
+// URL has been plain HTTP in Box's examples, and the token never goes
+// over that.
+func boxHTTPS(u *url.URL) bool {
+	h := strings.ToLower(u.Hostname())
+	return u.Scheme == "https" && (h == "box.com" || strings.HasSuffix(h, ".box.com") ||
+		h == "box.net" || strings.HasSuffix(h, ".box.net"))
+}
+
+// poll sends one GET to rt for events after cursor, held for d at most,
+// and returns Box's message: "" if d passed first.
+func (s *Service) poll(ctx context.Context, rt *realtime, cursor string, d time.Duration) (string, error) {
+	u, err := url.Parse(rt.url)
+	if err != nil {
+		return "", fmt.Errorf("box: realtime server URL: %w", err)
+	}
+	q := u.Query()
+	q.Set("stream_position", cursor)
+	u.RawQuery = q.Encode()
+	pctx, cancel := context.WithTimeout(ctx, d)
+	defer cancel()
+	req, err := http.NewRequestWithContext(pctx, http.MethodGet, u.String(), nil)
+	if err != nil {
+		return "", err
+	}
+	client := s.pollClient
+	if boxHTTPS(u) {
+		client = s.client
+	}
+	var r struct {
+		Message string `json:"message"`
+	}
+	resp, err := client.Do(req)
+	if err == nil {
+		err = decode(resp, &r)
+	}
+	switch {
+	case ctx.Err() != nil:
+		return "", ctx.Err()
+	case err != nil && pctx.Err() != nil:
+		return "", nil // held for d without a reply
+	case err != nil:
+		return "", err
+	}
+	return r.Message, nil
+}
+
+// Wait implements service.Waiter with Box's long polling.
+func (s *Service) Wait(ctx context.Context, cursor string, timeout time.Duration) error {
+	if s.maxWait > 0 && timeout > s.maxWait-pollMargin {
+		timeout = max(s.maxWait-pollMargin, s.maxWait/2)
+	}
+	deadline := time.Now().Add(timeout)
+	s.mu.Lock()
+	repeat := cursor == s.woke
+	s.mu.Unlock()
+	if repeat {
+		t := time.NewTimer(min(repeatPause, timeout))
+		defer t.Stop()
+		select {
+		case <-t.C:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	for {
+		d := time.Until(deadline)
+		if d <= 0 {
+			return nil
+		}
+		rt, err := s.realtimeServer(ctx)
+		if err != nil {
+			return err
+		}
+		if rt.timeout > 0 && rt.timeout < d {
+			d = rt.timeout
+		}
+		start := time.Now()
+		msg, err := s.poll(ctx, rt, cursor, d)
+		if err != nil {
+			s.dropServer(rt)
+			return err
+		}
+		switch msg {
+		case "new_change":
+			s.mu.Lock()
+			s.woke = cursor
+			s.mu.Unlock()
+			return nil
+		case "":
+			// retry_timeout passed without a reply, which Box's guide
+			// says to retry; or the wait's own time is up.
+		case "reconnect":
+			s.dropServer(rt)
+			if time.Since(start) < minReconnect {
+				return errors.New("box: the realtime server asked to reconnect at once")
+			}
+		default:
+			s.dropServer(rt)
+			return fmt.Errorf("box: unexpected reply from the realtime server: %q", msg)
+		}
+	}
 }
