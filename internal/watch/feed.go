@@ -333,9 +333,7 @@ func (w *Watcher) stillThere(ctx context.Context, dir int64, id string) (bool, e
 	if err != nil {
 		return false, err
 	}
-	lctx, cancel := context.WithTimeout(ctx, w.o.ListTimeout)
-	defer cancel()
-	entries, err := w.o.R.List(lctx, p)
+	entries, err := w.list(ctx, p)
 	if errors.Is(err, remote.ErrNotFound) {
 		return false, nil
 	}

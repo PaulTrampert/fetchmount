@@ -17,6 +17,7 @@ import (
 	"github.com/PaulTrampert/fetchmount/internal/conn"
 	"github.com/PaulTrampert/fetchmount/internal/node"
 	"github.com/PaulTrampert/fetchmount/internal/pause"
+	"github.com/PaulTrampert/fetchmount/internal/remote"
 	"github.com/PaulTrampert/fetchmount/internal/remote/remotetest"
 	"github.com/PaulTrampert/fetchmount/internal/service"
 	"github.com/PaulTrampert/fetchmount/internal/store"
@@ -374,6 +375,41 @@ func TestQuietWhileThrottledIsNotStalled(t *testing.T) {
 	if !e.r.HasDir("d") || calls.Load() != 1 {
 		t.Errorf("dir %v after %d calls: the quiet call was abandoned", e.r.HasDir("d"), calls.Load())
 	}
+}
+
+// Time spent waiting for a slot of the remote's limit on operations in
+// flight isn't the call going quiet (#109).
+func TestQueuedForSlotIsNotStalled(t *testing.T) {
+	e := setup(t)
+	lim := remote.NewLimited(e.r, 1)
+	e.w.r = lim
+	_, release, err := remote.Hold(context.Background(), lim)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var calls atomic.Int32
+	e.r.SetFault(func(ctx context.Context, op, p string) error {
+		if op == remotetest.OpMkdir {
+			calls.Add(1)
+		}
+		return nil
+	})
+	e.run(t)
+	e.enqueue(t, store.Op{Kind: store.OpMkdir, Path: "d"})
+	time.Sleep(700 * time.Millisecond) // over 3 watchdog timeouts
+	if n := calls.Load(); n != 0 {
+		t.Fatalf("%d calls reached the remote without a slot", n)
+	}
+	ops, _ := e.db.Outbox(context.Background())
+	if len(ops) != 1 || ops[0].Attempts != 0 || ops[0].LastError != "" {
+		t.Fatalf("while queued for a slot: %+v, want one op with no failed attempt", ops)
+	}
+	release()
+	e.drained(t)
+	if !e.r.HasDir("d") || calls.Load() != 1 {
+		t.Errorf("dir %v after %d calls: the queued call was abandoned", e.r.HasDir("d"), calls.Load())
+	}
+	until(t, "the slot given back", func() bool { return lim.InFlight() == 0 })
 }
 
 // A full account: the upload waits for space (not counted as a failure), is the file's error meanwhile, and goes once there's space

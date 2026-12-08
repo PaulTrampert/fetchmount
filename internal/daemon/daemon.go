@@ -139,7 +139,14 @@ func Run(ctx context.Context, o Options) error {
 		r = lazy
 	}
 	nodes.Traits = r.Traits
+	// The probe uses the remote as it is: limited, it could queue behind
+	// long downloads and make the remote look offline.
 	mon := newMonitor(r, p, log)
+	// Everything else shares one limit on operations in flight (#109).
+	backend, _ := remotecfg.Kind(p.Remote)
+	lim := remote.NewLimited(r, p.RemoteOps(backend))
+	log.Debug("remote operations limited", "max", lim.Limit(), "backend", backend)
+	r = lim
 	act := activity.New()
 	paused, err := db.GetMeta(ctx, MetaPaused)
 	if err != nil {

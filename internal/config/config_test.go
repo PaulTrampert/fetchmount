@@ -64,6 +64,10 @@ remote = "/plain/path"`,
 		"bad name": `[profiles."a b"]
 local = "/a"
 remote = "x:"`,
+		"negative max_remote_ops": `[profiles.a]
+local = "/a"
+remote = "x:"
+max_remote_ops = -1`,
 		"bad duration": `[profiles.a]
 local = "/a"
 remote = "x:"
@@ -138,6 +142,38 @@ func TestAddProfileKeepsExistingContent(t *testing.T) {
 	after, _ := os.ReadFile(path)
 	if string(after) != string(data) {
 		t.Error("file changed by a refused AddProfile")
+	}
+}
+
+func TestRemoteOps(t *testing.T) {
+	c, err := Parse([]byte(`
+[profiles.dflt]
+local = "/a"
+remote = "srv:data"
+
+[profiles.set]
+local = "/b"
+remote = "srv:other"
+max_remote_ops = 3
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := c.Profiles["dflt"]
+	if got := d.RemoteOps("sftp"); got != DefaultRemoteOpsSFTP {
+		t.Errorf("sftp default = %d, want %d", got, DefaultRemoteOpsSFTP)
+	}
+	if got := d.RemoteOps("webdav"); got != DefaultRemoteOps {
+		t.Errorf("webdav default = %d, want %d", got, DefaultRemoteOps)
+	}
+	if got := d.RemoteOps(""); got != DefaultRemoteOps {
+		t.Errorf("unknown backend's default = %d, want %d", got, DefaultRemoteOps)
+	}
+	s := c.Profiles["set"]
+	for _, b := range []string{"sftp", "drive"} {
+		if got := s.RemoteOps(b); got != 3 {
+			t.Errorf("%s with max_remote_ops = 3: %d", b, got)
+		}
 	}
 }
 
