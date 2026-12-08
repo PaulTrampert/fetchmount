@@ -243,6 +243,68 @@ func TestStallTimesOut(t *testing.T) {
 	}
 }
 
+// Time spent waiting for a slot of the remote's limit on operations in
+// flight isn't a stall (#109), and the download holds its slot until it
+// ends.
+func TestQueuedForSlotIsNotStalled(t *testing.T) {
+	e := setup(t, 200*time.Millisecond)
+	lim := remote.NewLimited(e.r, 1)
+	e.h.r = lim
+	ctx := context.Background()
+	_, release, err := remote.Hold(ctx, lim)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var opened atomic.Bool
+	e.r.SetFault(func(ctx context.Context, op, p string) error {
+		if op == remotetest.OpOpen {
+			opened.Store(true)
+		}
+		return nil
+	})
+	done := make(chan error, 1)
+	go func() { done <- e.h.Ensure(ctx, e.id(t, "a.txt")) }()
+	select {
+	case err := <-done:
+		t.Fatalf("download ended (%v) while queued for a slot", err)
+	case <-time.After(600 * time.Millisecond): // 3 timeouts
+	}
+	if opened.Load() {
+		t.Fatal("the download reached the remote without a slot")
+	}
+	release()
+	if err := <-done; err != nil {
+		t.Fatalf("after waiting for a slot: %v", err)
+	}
+	if b, _ := e.content(e.id(t, "a.txt")); b != "hello world" {
+		t.Errorf("content = %q", b)
+	}
+	if n := lim.InFlight(); n != 0 {
+		t.Errorf("%d slots still taken after the download", n)
+	}
+
+	// The watchdog still applies once the download has its slot.
+	e.r.SetFault(func(ctx context.Context, op, p string) error {
+		<-ctx.Done()
+		return ctx.Err()
+	})
+	if err := e.h.Ensure(ctx, e.id(t, "d/b.bin")); !errors.Is(err, ErrStalled) {
+		t.Errorf("hung open with a slot: err = %v, want ErrStalled", err)
+	}
+	waitSlotsFree(t, lim)
+}
+
+func waitSlotsFree(t *testing.T, lim *remote.Limited) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for lim.InFlight() != 0 {
+		if time.Now().After(deadline) {
+			t.Fatalf("%d slots still taken", lim.InFlight())
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
 func TestCallerCancelAbortsAndRetryWorks(t *testing.T) {
 	e := setup(t, 10*time.Second)
 	id := e.id(t, "a.txt")

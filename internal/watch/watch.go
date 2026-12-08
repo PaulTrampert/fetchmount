@@ -499,9 +499,7 @@ func (w *Watcher) retrySkipped(ctx context.Context, n int, skipped []int64, desc
 	if len(still) == 0 {
 		return n, nil, nil
 	}
-	lctx, cancel := context.WithTimeout(ctx, w.o.ListTimeout)
-	_, err := w.o.R.List(lctx, "")
-	cancel()
+	_, err := w.list(ctx, "")
 	if w.o.Conn != nil && ctx.Err() == nil {
 		w.o.Conn.Report(err)
 	}
@@ -644,9 +642,7 @@ func (w *Watcher) listDir(ctx context.Context, id int64, descend func(*store.Nod
 	var entries []store.Entry
 	for attempt := 1; ; attempt++ {
 		gen := w.o.Nodes.Gen()
-		lctx, cancel := context.WithTimeout(ctx, w.o.ListTimeout)
-		entries, err = w.o.R.List(lctx, p)
-		cancel()
+		entries, err = w.list(ctx, p)
 		if errors.Is(err, remote.ErrNotFound) {
 			return nil, nil
 		}
@@ -693,4 +689,18 @@ func (w *Watcher) listDir(ctx context.Context, id int64, descend func(*store.Nod
 		}
 	}
 	return kids, nil
+}
+
+// list lists remote directory p within ListTimeout. The timeout starts
+// once the listing has a slot of the remote's limit on operations in
+// flight (#109): waiting behind downloads isn't the remote being slow.
+func (w *Watcher) list(ctx context.Context, p string) ([]store.Entry, error) {
+	ctx, release, err := remote.Hold(ctx, w.o.R)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	lctx, cancel := context.WithTimeout(ctx, w.o.ListTimeout)
+	defer cancel()
+	return w.o.R.List(lctx, p)
 }

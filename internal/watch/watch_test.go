@@ -15,6 +15,7 @@ import (
 	"github.com/PaulTrampert/fetchmount/internal/conn"
 	"github.com/PaulTrampert/fetchmount/internal/node"
 	"github.com/PaulTrampert/fetchmount/internal/pause"
+	"github.com/PaulTrampert/fetchmount/internal/remote"
 	"github.com/PaulTrampert/fetchmount/internal/remote/remotetest"
 	"github.com/PaulTrampert/fetchmount/internal/store"
 )
@@ -332,5 +333,37 @@ func TestPaused(t *testing.T) {
 	eventually(t, "a listing on resume", func() bool { return e.has("d/b.txt") })
 	if err := e.w.Refresh(ctx); err != nil {
 		t.Errorf("Refresh after resume: %v", err)
+	}
+}
+
+// A listing's timeout starts once it has a slot of the remote's limit on
+// operations in flight (#109): one queued behind downloads doesn't fail.
+func TestListTimeoutStartsWithSlot(t *testing.T) {
+	e := setup(t, Options{ListTimeout: 50 * time.Millisecond})
+	lim := remote.NewLimited(e.r, 1)
+	e.w.o.R = lim
+	_, release, err := remote.Hold(context.Background(), lim)
+	if err != nil {
+		t.Fatal(err)
+	}
+	time.AfterFunc(200*time.Millisecond, release) // 4 timeouts
+	es, err := e.w.list(context.Background(), "")
+	if err != nil {
+		t.Fatalf("listing queued for a slot: %v", err)
+	}
+	if len(es) != 2 {
+		t.Errorf("listed %d entries, want 2", len(es))
+	}
+	if n := lim.InFlight(); n != 0 {
+		t.Errorf("%d slots still taken", n)
+	}
+
+	// The timeout still applies to the listing itself.
+	e.r.SetFault(func(ctx context.Context, op, p string) error {
+		<-ctx.Done()
+		return ctx.Err()
+	})
+	if _, err := e.w.list(context.Background(), ""); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("hung listing: %v, want a timeout", err)
 	}
 }

@@ -336,6 +336,17 @@ func (h *Hydrator) download(ctx context.Context, cancel context.CancelCauseFunc,
 		}
 	}()
 
+	// Wait for a slot of the remote's limit on operations in flight (#109)
+	// before the watchdog and the slow timer start: a download queued
+	// behind others isn't stalled, and says nothing about the connection.
+	// The slot is held until the download ends; the calls below take no
+	// other.
+	ctx, release, err := remote.Hold(ctx, h.r)
+	if err != nil {
+		return err
+	}
+	defer release()
+
 	// Watchdog: cancel if no bytes arrive for h.timeout (including the
 	// time to open the object).
 	var wd *time.Timer
@@ -407,7 +418,10 @@ func (h *Hydrator) download(ctx context.Context, cancel context.CancelCauseFunc,
 		return err
 	}
 	// The remote answered in full; whatever goes wrong now is not about
-	// connectivity.
+	// connectivity. Nor is it a stall: hashing and committing are local
+	// work, and a slow disk mustn't make waiters give up on a download
+	// that has arrived.
+	wd.Stop()
 	h.report(nil)
 	if entry.Size >= 0 && size != entry.Size {
 		return fmt.Errorf("%w: got %d bytes, remote says %d", ErrMismatch, size, entry.Size)

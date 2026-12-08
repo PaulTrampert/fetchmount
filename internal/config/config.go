@@ -29,6 +29,14 @@ const (
 	DefaultProbeTimeout   = 10 * time.Second
 	DefaultUploadDelay    = 3 * time.Second
 	DefaultWalkWorkers    = 8
+	// DefaultRemoteOpsLimited is how many operations may run at once on
+	// an SFTP or FTP remote unless the profile says otherwise (issue #109).
+	// Both open a connection per operation in flight, and their servers
+	// cap connections: sshd's default MaxStartups starts dropping
+	// unauthenticated ones at 10. 6 leaves room for the connections rclone
+	// opens inside one operation, and for the connectivity probe, which
+	// isn't limited. Other backends aren't limited by default.
+	DefaultRemoteOpsLimited = 6
 	// DefaultKeepRecent: files opened more recently are never freed to
 	// make room (PLAN.md §8.8).
 	DefaultKeepRecent = 10 * time.Minute
@@ -151,6 +159,11 @@ type Profile struct {
 	Ignore []string `toml:"ignore"`
 	// WalkWorkers is the number of concurrent directory listings in the first walk.
 	WalkWorkers int `toml:"walk_workers"`
+	// MaxRemoteOps is how many operations (listings, downloads, uploads,
+	// …) may run on the remote at once; the walk's workers count against
+	// it. 0 means no limit, and unset (nil) the backend's default
+	// (RemoteOps).
+	MaxRemoteOps *int `toml:"max_remote_ops"`
 	// NoHydrate lists extra patterns for programs that may not download
 	// cloud-only files, on top of the built-in indexers and thumbnailers
 	// (package nohydrate describes the syntax).
@@ -161,6 +174,20 @@ type Profile struct {
 	// Services holds the settings that service extensions read
 	// (service.Keys, e.g. gdocs_mode), as text.
 	Services map[string]string `toml:"-"`
+}
+
+// RemoteOps is how many operations may run on the remote at once, 0 for
+// no limit: the profile's max_remote_ops, or the default for backend (an
+// rclone backend type, such as "sftp"), which config can't look up itself.
+func (p *Profile) RemoteOps(backend string) int {
+	if p.MaxRemoteOps != nil {
+		return *p.MaxRemoteOps
+	}
+	switch backend {
+	case "sftp", "ftp":
+		return DefaultRemoteOpsLimited
+	}
+	return 0
 }
 
 // Setting returns the service setting key (see Services).
@@ -309,6 +336,9 @@ func (p *Profile) normalize() error {
 	}
 	if p.WalkWorkers <= 0 {
 		p.WalkWorkers = DefaultWalkWorkers
+	}
+	if p.MaxRemoteOps != nil && *p.MaxRemoteOps < 0 {
+		return fmt.Errorf("config: profile %q: max_remote_ops can't be negative (0: no limit)", p.Name)
 	}
 	if p.Cache.KeepRecent.Duration == 0 {
 		p.Cache.KeepRecent.Duration = DefaultKeepRecent

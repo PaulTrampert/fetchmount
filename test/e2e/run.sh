@@ -76,6 +76,7 @@ phase fuse-tests
 phase setup
 phase online
 phase writes
+phase parallel-reads    # #109: many reads at once stay under sshd's MaxStartups
 link off                # §8.9 case 2: the established connection dies
 phase offline
 phase offline-restart   # §8.9 case 1: fresh connections go nowhere
@@ -133,6 +134,22 @@ awk -v d="$DAEMON_FP" -v t="$TEST_FP" '
   }
   END { flush(); printf "%-20s %7d %7d %7d\n", "total", total["d"], total["t"], total["p"] }
 ' "$OUT/sshd.log" > "$OUT/ssh-logins.txt"
+
+# #109: the parallel reads made few enough SSH connections at once that sshd
+# dropped none of them (MaxStartups, 10 unauthenticated connections by
+# default), and the daemon logged in fewer times than that in the step.
+if [ "$PROTO" = sftp ]; then
+  step_log() { awk -v s="$1" '$3 ~ /^e2e-step/ { on = ($0 ~ ("e2e-step(\\[[0-9]+\\])?: " s "$")); next } on' "$OUT/sshd.log"; }
+  logins=$(step_log parallel-reads | grep -c " Accepted publickey for remote .* $DAEMON_FP\$")
+  drops=$(step_log parallel-reads | grep -ci 'maxstartups')
+  log "parallel reads: the daemon logged in $logins times, sshd dropped $drops connections"
+  if step_log parallel-reads | grep -q . && [ "$logins" -lt 10 ] && [ "$drops" = 0 ]; then
+    echo "PASS  parallel reads: daemon logins under MaxStartups, none dropped" | tee -a "$OUT/e2e.log"
+  else
+    echo "FAIL  parallel reads: daemon logins under MaxStartups, none dropped" | tee -a "$OUT/e2e.log"
+    failed+=("parallel-reads-logins")
+  fi
+fi
 
 echo
 grep -c '^PASS' "$OUT/e2e.log" | xargs printf "%s checks passed ($PROTO)\\n"

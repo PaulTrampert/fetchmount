@@ -582,6 +582,14 @@ func (w *Worker) report(err error) {
 // can hang for minutes on a dead connection); fn's eventual result is then
 // discarded.
 func (w *Worker) call(ctx context.Context, fn func(ctx context.Context, progress func()) error) error {
+	// The slot of the remote's limit on operations in flight (#109) comes
+	// first: time spent waiting for one isn't the call going quiet. It is
+	// given back when fn returns, even after the call was given up on,
+	// since fn may still be using a connection until then.
+	ctx, release, err := remote.Hold(ctx, w.r)
+	if err != nil {
+		return err
+	}
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 	var wd *time.Timer
@@ -605,6 +613,7 @@ func (w *Worker) call(ctx context.Context, fn func(ctx context.Context, progress
 	defer slow.Stop()
 	done := make(chan error, 1)
 	go func() {
+		defer release()
 		done <- fn(ctx, func() {
 			wd.Reset(w.Timeout)
 			slow.Reset(slowAfter)
