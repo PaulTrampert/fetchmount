@@ -367,3 +367,47 @@ func TestListTimeoutStartsWithSlot(t *testing.T) {
 		t.Errorf("hung listing: %v, want a timeout", err)
 	}
 }
+
+// A listing that ignores its timeout is given up on at the timeout, and
+// gives its slot back then (#136): the next listing runs meanwhile.
+func TestStuckListingGivesSlotBack(t *testing.T) {
+	e := setup(t, Options{ListTimeout: 50 * time.Millisecond})
+	lim := remote.NewLimited(e.r, 1)
+	e.w.o.R = lim
+	unstick := make(chan struct{})
+	var calls atomic.Int32
+	e.r.SetFault(func(ctx context.Context, op, p string) error {
+		if op == remotetest.OpList && calls.Add(1) == 1 {
+			<-unstick // ignores ctx
+		}
+		return nil
+	})
+	start := time.Now()
+	if _, err := e.w.list(context.Background(), ""); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("stuck listing: %v, want a timeout", err)
+	}
+	if d := time.Since(start); d > time.Second {
+		t.Errorf("stuck listing took %v to give up", d)
+	}
+	if n, s := lim.InFlight(), lim.Stuck(); n != 0 || s != 1 {
+		t.Errorf("after the timeout: %d in flight, %d stuck; want 0 and 1", n, s)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	es, err := e.w.list(ctx, "")
+	if err != nil {
+		close(unstick)
+		t.Fatalf("a listing while the stuck one lingers: %v", err)
+	}
+	if len(es) != 2 {
+		t.Errorf("listed %d entries, want 2", len(es))
+	}
+	close(unstick)
+	deadline := time.Now().Add(5 * time.Second)
+	for lim.Stuck() != 0 || lim.InFlight() != 0 {
+		if time.Now().After(deadline) {
+			t.Fatalf("%d in flight, %d stuck after the stuck listing returned", lim.InFlight(), lim.Stuck())
+		}
+		time.Sleep(time.Millisecond)
+	}
+}

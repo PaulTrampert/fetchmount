@@ -694,13 +694,41 @@ func (w *Watcher) listDir(ctx context.Context, id int64, descend func(*store.Nod
 // list lists remote directory p within ListTimeout. The timeout starts
 // once the listing has a slot of the remote's limit on operations in
 // flight (#109): waiting behind downloads isn't the remote being slow.
+//
+// When the timeout or ctx ends, list returns at once, even if the listing
+// ignores its context (rclone's sftp can hang on a dead connection); its
+// eventual result is discarded. A listing given up on for its timeout
+// gives its slot back then rather than when it returns (#136), so that
+// listings stuck in rclone don't hold every slot.
 func (w *Watcher) list(ctx context.Context, p string) ([]store.Entry, error) {
 	ctx, release, err := remote.Hold(ctx, w.o.R)
 	if err != nil {
 		return nil, err
 	}
-	defer release()
 	lctx, cancel := context.WithTimeout(ctx, w.o.ListTimeout)
 	defer cancel()
-	return w.o.R.List(lctx, p)
+	type result struct {
+		entries []store.Entry
+		err     error
+	}
+	done := make(chan result, 1)
+	go func() {
+		defer release()
+		es, err := w.o.R.List(lctx, p)
+		done <- result{es, err}
+	}()
+	select {
+	case r := <-done:
+		return r.entries, r.err
+	case <-lctx.Done():
+		select {
+		case r := <-done: // it returned meanwhile
+			return r.entries, r.err
+		default:
+		}
+		if ctx.Err() == nil {
+			remote.Abandon(lctx) // timed out
+		}
+		return nil, lctx.Err()
+	}
 }
