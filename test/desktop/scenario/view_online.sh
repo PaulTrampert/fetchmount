@@ -31,7 +31,7 @@ view_is() { [ "$(getfattr --only-values -n user.fetchmount.view-online "$1" 2> /
 key() { ydotool key "$@" > /dev/null; }
 escape() { key 1:1 1:0; }
 # Up n times, then Enter: in a context menu, Up wraps to the last entry,
-# Properties; our actions sit just above it, in order.
+# Properties; our actions sit just above it, in order (2: our last).
 choose_up() { for _ in $(seq "$1"); do key 103:1 103:0; sleep 0.2; done; key 28:1 28:0; }
 # webviewd's daemon, without a profile in the config: called on the bus.
 daemon() { busctl --user call org.fetchmount.Daemon.web /org/fetchmount/Daemon org.fetchmount.Daemon "$@"; }
@@ -69,7 +69,8 @@ cleanup() {
 
 echo "== setup"
 escape
-pkill -x webviewd; sleep 1; fusermount3 -u -z $W 2> /dev/null; mkdir -p $W
+# The folder under the mount holds the last run's files: a fresh start.
+pkill -x webviewd; sleep 1; fusermount3 -u -z $W 2> /dev/null; rm -rf $W; mkdir -p $W
 [ -e ~/.config/mimeapps.list.view-online ] || cp ~/.config/mimeapps.list ~/.config/mimeapps.list.view-online 2> /dev/null || touch ~/.config/mimeapps.list.view-online
 mkdir -p ~/.local/share/applications
 cat > ~/.local/share/applications/fetchmount-test-browser.desktop <<DESKTOP
@@ -93,7 +94,7 @@ eventually 15 "the file manager shows the folder" shown Notes.txt
 echo "== the menus"
 menu Notes.txt > /tmp/menu.txt 2>&1
 grep -q '"View Online"' /tmp/menu.txt && pass "View Online offered on a file in the cloud" || fail "menu of Notes.txt: $(cat /tmp/menu.txt)"
-choose_up 1   # View Online
+choose_up 2   # View Online, our last
 id=$(daemon WebURL s $W/Notes.txt | sed -E 's/^s "(.*)"$/\1/')
 case $id in https://fake.invalid/view/*) pass "WebURL gives the item's address" ;; *) fail "WebURL gave $id" ;; esac
 eventually 10 "the browser opens it" browser_opened "$id"
@@ -104,13 +105,18 @@ escape
 # A new file has no item ID until uploaded: syncing is paused meanwhile.
 daemon Pause b true > /dev/null
 echo new > $W/new.txt
+# Dolphin doesn't watch a folder in network_mounts (#127) for changes made
+# by other programs: F5 lists it again.
+key 63:1 63:0
 eventually 10 "the new file is shown" shown new.txt
 menu new.txt > /tmp/menu.txt 2>&1
 grep -q '"View Online"' /tmp/menu.txt && fail "View Online offered on a file not uploaded yet: $(cat /tmp/menu.txt)" || pass "no View Online on a file not uploaded yet"
 escape
 daemon Pause b false > /dev/null
-# Uploaded, and listed again (the fake remote notifies its changes): it has an ID.
-eventually 20 "once uploaded and listed, it has View Online" view_is $W/new.txt 1
+# Uploaded, then listed again (the change feed's next check, or Sync Now):
+# the listing brings its ID.
+listed_with_id() { daemon Refresh > /dev/null && view_is $W/new.txt 1; }
+eventually 20 "once uploaded and listed, it has View Online" listed_with_id
 
 
 if [ -z "${KEEP:-}" ]; then
