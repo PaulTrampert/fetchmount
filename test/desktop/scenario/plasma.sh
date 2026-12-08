@@ -57,6 +57,20 @@ sleep 3   # give the thumbnailer its chance
 eventually 5 "thumbnailer refused (no_hydrate)" bash -c "journalctl --user -u fetchmountd@work -o cat --since '$start' | grep -q 'no_hydrate.*thumbnail.so'"
 for i in 1 2 3 4 5 6; do status_is $C/Photos/photo-$i.jpg cloud-only || fail "photo-$i.jpg was downloaded by browsing"; done
 pass "browsing downloads nothing"
+# archive.bin's name doesn't settle its type. Before KIO 6.32, KIO's file
+# worker reads the content of such files on a FUSE mount, unless the mount
+# is listed in network_mounts (#127), which reset.sh cleared.
+grep -qxF "NfsPaths=$C/" ~/.config/network_mounts && pass "the mount is listed in network_mounts" || fail "the mount is listed in network_mounts: $(cat ~/.config/network_mounts 2>&1)"
+go() { key 29:1 38:1 38:0 29:0; sleep 0.3; ydotool type "$1" > /dev/null; key 28:1 28:0; }   # Ctrl+L: the location bar
+go $C/Documents
+eventually 10 "Dolphin in Documents" $A has dolphin "list item" archive.bin
+sleep 3
+for f in archive.bin budget.csv notes.txt report.md; do status_is $C/Documents/$f cloud-only || fail "$f was downloaded by browsing"; done
+pass "browsing Documents downloads nothing (KIO $(rpm -q --qf '%{VERSION}' kf6-kio-core 2> /dev/null))"
+escape
+go $C/Photos
+eventually 10 "back in Photos" $A has dolphin "list item" photo-1.jpg
+escape
 
 echo "== live badges"
 cat $C/Photos/photo-1.jpg > /dev/null
@@ -118,8 +132,7 @@ menu_has "Sync Now" && fail "Sync Now hidden while offline" || pass "Sync Now hi
 
 echo "== conflict"
 # Dolphin shows Shared, so it has asked about plan.txt and repaints it.
-key 29:1 38:1 38:0 29:0; sleep 0.3          # Ctrl+L: the location bar
-ydotool type "$C/Shared" > /dev/null; key 28:1 28:0
+go $C/Shared
 eventually 10 "Dolphin in Shared" logged 'overlay ".*/Shared/plan.txt"'
 escape
 cat $C/Shared/plan.txt > /dev/null 2>&1 || true   # offline: fails, fine
@@ -177,22 +190,25 @@ root_icon_is() {
 dir_icon_is() { grep -qx "Icon=$1" $C/.directory; }
 remote_has_no_directory() { sudo test ! -e /home/remote/data/.directory; }
 set_theme() { kwriteconfig6 --file kdeglobals --group Icons --key Theme "$1"; }
+# The mount is listed in network_mounts (#127), so KIO treats it as remote
+# storage and doesn't read its .directory: Dolphin shows the plain folder
+# icon, mounted or not, as KIO 6.32 and later do for any FUSE mount while
+# mounted (#82). The checks below look at .directory itself.
+eventually 10 "Dolphin shows the plain folder icon (network_mounts, #82)" root_icon_is inode-directory
 # The profile is SFTP (no branded name): Breeze has folder-cloud.
-eventually 10 "Dolphin shows the folder with Breeze's folder-cloud" root_icon_is folder-cloud
+eventually 10 "the folder's icon is Breeze's folder-cloud" dir_icon_is folder-cloud
 { echo "mine" >> $C/.directory; } 2> /dev/null && fail "the root's .directory is read-only" || pass "the root's .directory is read-only"
 fetchmount refresh > /dev/null
 remote_has_no_directory && pass "the root's .directory isn't uploaded" || fail "the root's .directory isn't uploaded"
 set_theme Adwaita   # only folder-remote
 eventually 10 "a theme change rewrites it (Adwaita: folder-remote)" dir_icon_is folder-remote
-eventually 10 "and Dolphin shows the new icon" root_icon_is folder-remote
 set_theme breeze
-eventually 10 "back to Breeze: folder-cloud" root_icon_is folder-cloud
-# The file is real, underneath the mount: Dolphin shows the icon while
-# the daemon is stopped too.
+eventually 10 "back to Breeze: folder-cloud" dir_icon_is folder-cloud
+# The file is real, underneath the mount: it stays while the daemon is
+# stopped (Dolphin still shows the plain icon: network_mounts is by path).
 systemctl --user stop fetchmountd@work
 eventually 10 "the daemon stopped" bash -c "! mountpoint -q $C"
-$S/apps.sh "$HOME" > /dev/null
-eventually 20 "daemon stopped: Dolphin still shows folder-cloud" root_icon_is folder-cloud
+dir_icon_is folder-cloud && pass "daemon stopped: the file is still there" || fail "daemon stopped: the file is still there: $(grep Icon= $C/.directory)"
 # An icon the user set (while stopped: the file is read-only in the mount)
 # is kept.
 printf '[Desktop Entry]\nIcon=folder-red\n' > $C/.directory
@@ -202,8 +218,6 @@ set_theme Adwaita
 sleep 3
 dir_icon_is folder-red && pass "an icon the user set is kept" || fail "an icon the user set is kept: $(grep Icon= $C/.directory)"
 set_theme breeze
-$S/apps.sh "$HOME" > /dev/null
-eventually 10 "Dolphin shows the user's icon" root_icon_is folder-red
 # Back to ours, for the next run.
 systemctl --user stop fetchmountd@work
 rm -f $C/.directory
@@ -223,11 +237,9 @@ dir_icon_is folder-cloud && pass "it writes ours over the user's" || fail "it wr
 user_icon
 systemctl --user start fetchmountd@work
 eventually 10 "the daemon started" bash -c "mountpoint -q $C"
-$S/apps.sh "$HOME" > /dev/null
-eventually 10 "Dolphin shows the user's icon" root_icon_is folder-red
+dir_icon_is folder-red && pass "the user's icon is there" || fail "the user's icon is there: $(grep Icon= $C/.directory)"
 fetchmount folder-icon reset work > /dev/null && pass "reset with the daemon running" || fail "reset with the daemon running"
 eventually 5 "it writes ours through the daemon" dir_icon_is folder-cloud
-eventually 10 "Dolphin shows it at once" root_icon_is folder-cloud
 # From the app window: the row's menu, chosen with the keys as window.sh
 # does (Qt doesn't put the open menu on the accessibility bus). From the
 # bottom, wrapping: Remove…, Edit Connection…, Reset Folder Icon.
@@ -246,8 +258,6 @@ reset_from_window() {
   return 1
 }
 eventually 20 "Reset Folder Icon in the app window writes ours" reset_from_window
-$S/apps.sh "$HOME" > /dev/null
-eventually 10 "Dolphin shows it" root_icon_is folder-cloud
 
 echo "== the folder in KDE's Places (#87)"
 place_is() { [ "$(python3 $S/places.py show "$1")" = "$2" ]; }

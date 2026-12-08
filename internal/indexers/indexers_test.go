@@ -10,6 +10,8 @@ import (
 
 func fake(t *testing.T, installed bool, listed string) *[]string {
 	t.Helper()
+	// Exclude also writes network_mounts.
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	var calls []string
 	oldCmd, oldLook := Command, LookPath
 	t.Cleanup(func() { Command, LookPath = oldCmd, oldLook })

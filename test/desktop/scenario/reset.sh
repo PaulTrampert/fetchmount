@@ -7,6 +7,8 @@ systemctl --user daemon-reload
 systemctl --user stop fetchmountd@work
 fusermount3 -u -z ~/Cloud 2>/dev/null || true
 rm -rf ~/.local/state/fetchmount/work ~/Cloud ~/.cache/thumbnails   # thumbnails: of earlier runs' downloads
+# The daemon lists the mount there at start (#127); plasma.sh checks it does.
+rm -f ~/.config/network_mounts
 sudo /vagrant/scenario/online.sh
 sudo /vagrant/provision/fixture.sh
 fetchmount init work --local ~/Cloud --remote srv:data --no-check --no-start > /dev/null 2>&1 || true
