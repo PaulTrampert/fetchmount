@@ -87,6 +87,19 @@ func (m *Manager) FlushAccessTimes(ctx context.Context) error {
 	return err
 }
 
+// UsageOf reports the space node id takes on this device, and each of
+// its direct children (store.DB.UsageOf). Last uses not yet written to
+// the DB count, so the times are the ones the size limit goes by.
+func (m *Manager) UsageOf(ctx context.Context, id int64, localOnly bool) (store.UsageEntry, []store.UsageEntry, error) {
+	m.amu.Lock()
+	touched := make(map[int64]time.Time, len(m.touched))
+	for k, t := range m.touched {
+		touched[k] = t
+	}
+	m.amu.Unlock()
+	return m.db.UsageOf(ctx, id, touched, localOnly)
+}
+
 // spaceChanged tells OnSpace that content may have arrived or pinned
 // stubs appeared.
 func (m *Manager) spaceChanged() {

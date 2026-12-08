@@ -78,6 +78,15 @@ func (c *Client) Free(ctx context.Context, paths []string, unpin bool) (uint64, 
 	return bytes, kept, err
 }
 
+// Usage returns the space path takes on this device, and each of its
+// direct children (only those with something local, if localOnly).
+func (c *Client) Usage(ctx context.Context, path string, localOnly bool) (UsageEntry, []UsageEntry, error) {
+	var self UsageEntry
+	var children []UsageEntry
+	err := c.call(ctx, "GetUsage", path, localOnly).Store(&self, &children)
+	return self, children, err
+}
+
 // Conflicts lists the unresolved conflicts.
 func (c *Client) Conflicts(ctx context.Context) ([]ConflictEntry, error) {
 	var out []ConflictEntry
