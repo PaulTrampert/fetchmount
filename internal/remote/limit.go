@@ -4,7 +4,6 @@ import (
 	"context"
 	"io"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/rclone/rclone/fs/hash"
@@ -25,6 +24,16 @@ import (
 // from Hold uses the slot Hold took rather than taking another, so code
 // that holds a slot and calls the remote again can't deadlock on the limit.
 //
+// A call the daemon gives up on (a stalled download, a timed-out listing)
+// may still be stuck in rclone, which doesn't always honour cancellation
+// (rclone's sftp stat doesn't). Abandon gives such a call's slot back at
+// once, so that a few stuck calls can't hold every slot and queue every
+// read behind them until the connection dies (issue #136). At most n
+// abandoned calls that haven't returned are counted at a time: past that,
+// a remote that is truly hung keeps its slots, rather than making the
+// daemon open new connections without end. A stuck call keeps its
+// connection until it returns, so up to 2n connections may be open.
+//
 // Change notifications and change feeds aren't limited: they run for as
 // long as the daemon does, and would keep a slot forever. Nor is the
 // connectivity probe, which the daemon makes on the remote underneath, so
@@ -33,6 +42,9 @@ import (
 type Limited struct {
 	r     Remote
 	slots chan struct{}
+
+	mu    sync.Mutex
+	stuck int // abandoned calls that haven't returned
 }
 
 var (
@@ -58,13 +70,66 @@ func (l *Limited) Limit() int { return cap(l.slots) }
 // InFlight is the number of slots taken now.
 func (l *Limited) InFlight() int { return len(l.slots) }
 
+// Stuck is the number of abandoned calls that haven't returned yet.
+func (l *Limited) Stuck() int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.stuck
+}
+
 // Unwrap returns the remote underneath.
 func (l *Limited) Unwrap() Remote { return l.r }
 
 // heldSlot is the slot a context from Hold carries.
 type heldSlot struct {
-	l        *Limited
-	released atomic.Bool
+	l     *Limited
+	state slotState // guarded by l.mu
+}
+
+type slotState int
+
+const (
+	slotHeld      slotState = iota
+	slotAbandoned           // given back early; the call hasn't returned
+	slotDone                // the call returned
+)
+
+// held reports whether h's slot is still taken by its call.
+func (h *heldSlot) held() bool {
+	h.l.mu.Lock()
+	defer h.l.mu.Unlock()
+	return h.state == slotHeld
+}
+
+// release ends h's call: it gives the slot back, or if the slot was
+// abandoned, it only stops counting the call as stuck. A second release
+// does nothing.
+func (h *heldSlot) release() {
+	l := h.l
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	switch h.state {
+	case slotHeld:
+		<-l.slots
+	case slotAbandoned:
+		l.stuck--
+	}
+	h.state = slotDone
+}
+
+// abandon gives h's slot back before its call returns, if fewer than the
+// limit of abandoned calls are still stuck.
+func (h *heldSlot) abandon() bool {
+	l := h.l
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if h.state != slotHeld || l.stuck >= cap(l.slots) {
+		return false
+	}
+	h.state = slotAbandoned
+	l.stuck++
+	<-l.slots
+	return true
 }
 
 type heldKey struct{}
@@ -84,7 +149,7 @@ func Hold(ctx context.Context, r Remote) (context.Context, func(), error) {
 }
 
 func (l *Limited) hold(ctx context.Context) (context.Context, func(), error) {
-	if h, ok := ctx.Value(heldKey{}).(*heldSlot); ok && h.l == l && !h.released.Load() {
+	if h, ok := ctx.Value(heldKey{}).(*heldSlot); ok && h.l == l && h.held() {
 		return ctx, func() {}, nil
 	}
 	// A context already done gets no slot, even if one is free.
@@ -97,12 +162,23 @@ func (l *Limited) hold(ctx context.Context) (context.Context, func(), error) {
 		return ctx, nil, ctx.Err()
 	}
 	h := &heldSlot{l: l}
-	release := func() {
-		if h.released.CompareAndSwap(false, true) {
-			<-l.slots
-		}
+	return context.WithValue(ctx, heldKey{}, h), h.release, nil
+}
+
+// Abandon gives back the slot that ctx (from Hold) carries, for a call
+// the daemon has given up on but that may still be stuck in rclone. ctx
+// must be done, so the stuck call can't take further slots with it. When
+// the call returns, the release function Hold returned gives nothing back
+// a second time. Abandon reports whether the slot was given back: not if
+// ctx holds no slot, if ctx isn't done, if the call has already returned,
+// or if as many abandoned calls as the limit are still stuck, in which
+// case the slot is kept until the call returns.
+func Abandon(ctx context.Context) bool {
+	h, ok := ctx.Value(heldKey{}).(*heldSlot)
+	if !ok || ctx.Err() == nil {
+		return false
 	}
-	return context.WithValue(ctx, heldKey{}, h), release, nil
+	return h.abandon()
 }
 
 // releaseOnClose gives a download's slot back when its reader is closed.

@@ -266,3 +266,139 @@ func TestLimitedChangeNotifyTakesNoSlot(t *testing.T) {
 		t.Fatalf("the change feed holds %d slots", n)
 	}
 }
+
+// stuckCall starts a listing with a slot held for it that ignores
+// cancellation until unstick is closed, and gives up on it (#136): its
+// context is cancelled and its slot abandoned. It returns whether the
+// slot was given back, and a channel closed once the call has returned
+// and released its slot.
+func stuckCall(t *testing.T, l *remote.Limited, entered <-chan struct{}) (abandoned bool, returned <-chan struct{}) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	ctx, release, err := remote.Hold(ctx, l)
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		defer release()
+		l.List(ctx, "d")
+	}()
+	<-entered
+	if remote.Abandon(ctx) {
+		t.Fatal("Abandon gave back the slot of a call whose context isn't done")
+	}
+	cancel()
+	return remote.Abandon(ctx), done
+}
+
+// ignoringCtx blocks every call until unstick is closed, ignoring the
+// call's context, as rclone's sftp stat does.
+func ignoringCtx(entered chan struct{}, unstick chan struct{}) func(context.Context, string, string) error {
+	return func(ctx context.Context, op, p string) error {
+		entered <- struct{}{}
+		<-unstick
+		return nil
+	}
+}
+
+// A call given up on gives its slot back, a new call runs meanwhile, and
+// the stuck call's late return gives nothing back a second time.
+func TestAbandonFreesSlot(t *testing.T) {
+	f := remotetest.New()
+	f.AddDir("d")
+	entered, unstick := make(chan struct{}), make(chan struct{})
+	f.SetFault(ignoringCtx(entered, unstick))
+	l := remote.NewLimited(f, 1)
+
+	abandoned, returned := stuckCall(t, l, entered)
+	if !abandoned {
+		t.Fatal("the stuck call's slot wasn't given back")
+	}
+	if n, s := l.InFlight(), l.Stuck(); n != 0 || s != 1 {
+		t.Fatalf("after abandoning: %d in flight, %d stuck; want 0 and 1", n, s)
+	}
+
+	// A new call gets the slot while the stuck one lingers.
+	f.SetFault(nil)
+	if _, err := l.List(context.Background(), "d"); err != nil {
+		t.Fatalf("a call after the stuck one was abandoned: %v", err)
+	}
+
+	// The late return frees no slot it no longer holds: with the slot
+	// taken by someone else, it stays taken.
+	_, release, err := remote.Hold(context.Background(), l)
+	if err != nil {
+		t.Fatal(err)
+	}
+	close(unstick)
+	<-returned
+	if n, s := l.InFlight(), l.Stuck(); n != 1 || s != 0 {
+		t.Errorf("after the stuck call returned: %d in flight, %d stuck; want 1 and 0", n, s)
+	}
+	release()
+	if n := l.InFlight(); n != 0 {
+		t.Errorf("%d slots still taken", n)
+	}
+}
+
+// At most the limit of abandoned calls are counted while they're stuck;
+// past that, a stuck call keeps its slot until it returns.
+func TestAbandonBounded(t *testing.T) {
+	f := remotetest.New()
+	f.AddDir("d")
+	entered, unstick := make(chan struct{}), make(chan struct{})
+	f.SetFault(ignoringCtx(entered, unstick))
+	l := remote.NewLimited(f, 2)
+
+	var returned []<-chan struct{}
+	for i := range 2 {
+		ok, r := stuckCall(t, l, entered)
+		if !ok {
+			t.Fatalf("stuck call %d: slot not given back", i+1)
+		}
+		returned = append(returned, r)
+	}
+	ok, r := stuckCall(t, l, entered)
+	returned = append(returned, r)
+	if ok {
+		t.Error("a third stuck call's slot was given back past the bound of 2")
+	}
+	if n, s := l.InFlight(), l.Stuck(); n != 1 || s != 2 {
+		t.Errorf("past the bound: %d in flight, %d stuck; want 1 and 2", n, s)
+	}
+
+	close(unstick)
+	for _, r := range returned {
+		<-r
+	}
+	if n, s := l.InFlight(), l.Stuck(); n != 0 || s != 0 {
+		t.Errorf("after the stuck calls returned: %d in flight, %d stuck; want 0 and 0", n, s)
+	}
+}
+
+// Abandon gives back nothing for a context without a slot, or for a call
+// that has already returned.
+func TestAbandonWithoutStuckCall(t *testing.T) {
+	l := remote.NewLimited(remotetest.New(), 1)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if remote.Abandon(ctx) {
+		t.Error("Abandon on a context without a slot")
+	}
+
+	ctx, cancel = context.WithCancel(context.Background())
+	hctx, release, err := remote.Hold(ctx, l)
+	if err != nil {
+		t.Fatal(err)
+	}
+	release()
+	cancel()
+	if remote.Abandon(hctx) {
+		t.Error("Abandon after the call returned")
+	}
+	if n, s := l.InFlight(), l.Stuck(); n != 0 || s != 0 {
+		t.Errorf("%d in flight, %d stuck; want 0 and 0", n, s)
+	}
+}
