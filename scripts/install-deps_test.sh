@@ -16,6 +16,7 @@ os endeavouros endeavouros arch
 os debian debian
 os ubuntu ubuntu debian
 os mint linuxmint "ubuntu debian"
+os elementary elementary ubuntu
 os opensuse opensuse-tumbleweed "opensuse suse"
 
 # deps OS TARGET…: what install-deps.sh would install there.
@@ -45,7 +46,7 @@ fails() {
 # Every target but the packaging ones is for every distribution.
 everywhere=(build vet test test-install test-tray test-fm e2e install-cli install-tray install-tray-gnome
   install-nautilus install-nemo install-caja install-dolphin)
-for o in fedora arch endeavouros debian ubuntu mint; do
+for o in fedora arch endeavouros debian ubuntu mint elementary; do
   for t in "${everywhere[@]}"; do
     deps "$o" "$t" > /dev/null || { echo "FAIL: $t on $o"; fail=1; }
   done
@@ -80,6 +81,8 @@ n=$(deps fedora build test test-tray test-fm install-tray | grep -cx 'package ma
 has "Debian's AppIndicator" "package gnome-shell-extension-appindicator" debian install-tray-gnome
 has "Ubuntu's AppIndicator" "package gnome-shell-ubuntu-extensions" ubuntu install-tray-gnome
 has "Mint is like Ubuntu" "package gnome-shell-ubuntu-extensions" mint install-tray-gnome
+has "ID_LIKE only ubuntu" "package gnome-shell-ubuntu-extensions" elementary install-tray-gnome
+has "ID_LIKE only ubuntu falls back to Debian" "package python3-pyside6.qtcore" elementary install-tray
 has "Ubuntu falls back to Debian" "package python3-pyside6.qtcore" ubuntu install-tray
 has "Arch-likes" "package pyside6" endeavouros install-tray
 
@@ -89,9 +92,15 @@ mkdir "$tmp/bin"
 for c in bash env sed awk grep sort head xargs dirname id tr cat; do ln -s "$(command -v "$c")" "$tmp/bin/"; done
 manual="manual Vagrant, from the AUR: https://aur.archlinux.org/packages/vagrant"
 PATH=$tmp/bin has "manual" "$manual" arch e2e
+PATH=$tmp/bin has "Ubuntu's Vagrant by hand" "manual Vagrant, from https://developer.hashicorp.com/vagrant/install (the VM tests run with Vagrant 2.4.9)" ubuntu e2e
 printf '#!/bin/sh\n' > "$tmp/bin/vagrant"
 chmod +x "$tmp/bin/vagrant"
 PATH=$tmp/bin hasnt "manual, with vagrant on PATH" "$manual" arch e2e
+# Ubuntu packages VirtualBox, so it isn't also named to install by hand.
+vbox="manual VirtualBox, from https://www.virtualbox.org/wiki/Linux_Downloads (the VM tests run with VirtualBox 7.2)"
+PATH=$tmp/bin has "Debian's VirtualBox by hand" "$vbox" debian e2e
+PATH=$tmp/bin has "Ubuntu's VirtualBox" "package virtualbox" ubuntu e2e
+PATH=$tmp/bin hasnt "Ubuntu's VirtualBox not by hand" "$vbox" ubuntu e2e
 
 fails "packaging elsewhere" arch rpm
 fails "packaging elsewhere" fedora deb

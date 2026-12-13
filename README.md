@@ -90,6 +90,7 @@ Fedora 43, x86_64. The packages aren't signed yet.
 | FUSE 3 (`fusermount3`) | 3 | `install-cli` |
 | Python | 3 | `install-tray`, `install-nautilus`, `install-nemo`, `install-caja` |
 | PySide6 | 6 | `install-tray` |
+| Qt 6 SVG plugins | 6 | `install-tray`, which draws its icons and the About window with them |
 | dbus-python | any | `install-tray` |
 | AppIndicator extension (GNOME only) | any | `install-tray` on GNOME, which shows no tray icons without it and doesn't enable it by default |
 | PyGObject | any | `install-nautilus`, `install-nemo`, `install-caja` |

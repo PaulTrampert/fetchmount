@@ -10,7 +10,8 @@
 # debian: PKG…        families it can be built on; an empty list means
 #                     nothing beyond `requires`.
 # ubuntu: PKG…        overrides debian's list on Ubuntu (os-release ID
-#                     first, then ID_LIKE).
+#                     first, then ID_LIKE). ubuntu-manual likewise
+#                     overrides debian-manual.
 # @go                 Go at go.mod's version: the distribution's package if
 #                     it is new enough, else the release from go.dev in
 #                     /usr/local/go.
@@ -68,6 +69,7 @@ debian: rsync
 debian-manual: vagrant Vagrant, from https://developer.hashicorp.com/vagrant/install (the VM tests run with Vagrant 2.4.9)
 debian-manual: VBoxManage VirtualBox, from https://www.virtualbox.org/wiki/Linux_Downloads (the VM tests run with VirtualBox 7.2)
 ubuntu: rsync virtualbox
+ubuntu-manual: vagrant Vagrant, from https://developer.hashicorp.com/vagrant/install (the VM tests run with Vagrant 2.4.9)
 
 [install-cli]
 fedora: make fuse3 systemd

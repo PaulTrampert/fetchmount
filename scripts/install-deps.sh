@@ -46,9 +46,16 @@ os_release=${OS_RELEASE:-/etc/os-release}
 ids=$(. "$os_release" && echo "${ID:-} ${ID_LIKE:-}")
 family=
 for id in $ids; do
-  case $id in fedora|arch|debian) family=$id; break ;; esac
+  case $id in
+  fedora|arch|debian) family=$id; break ;;
+  # Some Ubuntu derivatives name only ubuntu in ID_LIKE.
+  ubuntu) family=debian; break ;;
+  esac
 done
 [ -n "$family" ] || die "no package lists for this distribution ($ids): Fedora, Arch, Debian and Ubuntu have them (scripts/deps.txt)"
+# The lists are looked up by these IDs in order, so the family must be among
+# them: an ID_LIKE of only ubuntu falls back to debian's lists.
+case " $ids " in *" $family "*) ;; *) ids="$ids $family" ;; esac
 
 # section TARGET: the section's lines, without comments and blank lines.
 section() {
@@ -173,7 +180,7 @@ esac
 echo "For: ${targets[*]} ($family)"
 [ ${#pkgs[@]} = 0 ] || echo "Packages: ${pkgs[*]}"
 if $go_missing; then
-  echo "Go $go_need, for go.mod (the go on PATH is ${have:-missing}): the distribution's $go_pkg if it is new enough, else go.dev's release into /usr/local/go"
+  echo "Go $go_need, for go.mod (the go on PATH is ${have:-missing}): the distribution's $go_pkg if it is new enough, else go.dev's release into /usr/local/go$([ ! -e /usr/local/go ] || echo ', replacing the one there')"
 fi
 [ "$family" != arch ] || echo "pacman upgrades the whole system with them: Arch supports no partial upgrades."
 [ ${#sudo[@]} = 0 ] || echo "This runs the package manager with sudo."
@@ -197,7 +204,7 @@ else
       echo "Go: $go_pkg $candidate"
       "${sudo[@]}" "${install[@]}" "$go_pkg"
     else
-      echo "Go: the distribution's is ${candidate:-missing}, older than $go_need: go.dev's release into /usr/local/go"
+      echo "Go: the distribution's is ${candidate:-missing}, older than $go_need: go.dev's release into /usr/local/go$([ ! -e /usr/local/go ] || echo ', replacing the one there')"
       case $(uname -m) in
       x86_64) arch=amd64 ;;
       aarch64) arch=arm64 ;;
