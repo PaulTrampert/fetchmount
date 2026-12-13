@@ -47,6 +47,13 @@ const StatusXattr = "user.fetchmount.status"
 // (PLAN.md §8.8). File managers check their menu item with it.
 const PinnedXattr = "user.fetchmount.pinned"
 
+// ViewOnlineXattr says whether a node can be shown in the service's web
+// interface: "1" if the service has a web view and the node is on the
+// remote, else "0" (node.Manager.WebID). File managers offer View Online
+// with it (#20); the address itself takes the D-Bus API's WebURL, which
+// asks the service.
+const ViewOnlineXattr = "user.fetchmount.view-online"
+
 // ConnectivityXattr, on the mount root only, exposes the connectivity
 // monitor's state: online, degraded or offline.
 const ConnectivityXattr = "user.fetchmount.connectivity"
@@ -1091,6 +1098,17 @@ func (n *node) Getxattr(ctx context.Context, attr string, dest []byte) (uint32, 
 		if p {
 			v = "1"
 		}
+	case attr == ViewOnlineXattr:
+		sn, e := n.get(ctx)
+		if e != 0 {
+			return 0, e
+		}
+		v = "0"
+		if nodes := n.fsys.opts.Nodes; nodes != nil {
+			if _, err := nodes.WebID(sn); err == nil {
+				v = "1"
+			}
+		}
 	case attr == ConnectivityXattr && n.id == store.RootID && n.fsys.opts.Conn != nil:
 		v = n.fsys.opts.Conn.State().String()
 	case attr == ProfileXattr && n.id == store.RootID && n.fsys.opts.Profile != nil:
@@ -1118,7 +1136,7 @@ func xattrValue(v string, dest []byte) (uint32, syscall.Errno) {
 
 // Listxattr implements fs.NodeListxattrer.
 func (n *node) Listxattr(ctx context.Context, dest []byte) (uint32, syscall.Errno) {
-	v := StatusXattr + "\x00" + PinnedXattr + "\x00"
+	v := StatusXattr + "\x00" + PinnedXattr + "\x00" + ViewOnlineXattr + "\x00"
 	if n.id == store.RootID && n.fsys.opts.Conn != nil {
 		v += ConnectivityXattr + "\x00"
 	}

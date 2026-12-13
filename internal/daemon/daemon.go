@@ -196,7 +196,7 @@ func Run(ctx context.Context, o Options) error {
 
 	// The desktop side is optional: without a session bus (a server, a
 	// system without D-Bus) the daemon works the same, just silently.
-	desk := newDesktop(ctx, p, log, db, nodes, h, watcher, mon, act, gate, keeper, func() {
+	desk := newDesktop(ctx, p, log, db, nodes, h, watcher, mon, act, gate, keeper, r, func() {
 		ob.Wake()
 		keeper.Wake()
 	})

@@ -76,7 +76,7 @@ func rootCmd() *cobra.Command {
 		infoCmd(&cfgPath), pauseCmd(&cfgPath, true), pauseCmd(&cfgPath, false),
 		unitCmd(&cfgPath, "start"), unitCmd(&cfgPath, "stop"), unitCmd(&cfgPath, "restart"),
 		loginCmd(&cfgPath, true), loginCmd(&cfgPath, false),
-		logCmd(&cfgPath), folderIconCmd(&cfgPath), openLinkCmd(), componentsCmd(), aboutCmd(rf), diagnosticsCmd())
+		logCmd(&cfgPath), folderIconCmd(&cfgPath), openLinkCmd(), openOnlineCmd(&cfgPath), componentsCmd(), aboutCmd(rf), diagnosticsCmd())
 	return root
 }
 

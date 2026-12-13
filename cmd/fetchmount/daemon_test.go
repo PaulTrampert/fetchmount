@@ -33,6 +33,8 @@ type fakeDaemon struct {
 	info      map[string]any // GetProfileInfo's answer, if set
 	// iconResets counts ResetFolderIcon calls.
 	iconResets int
+	// webURL answers WebURL, if set.
+	webURL func(rel string) (string, error)
 }
 
 func (f *fakeDaemon) Status(ctx context.Context, rel string) (string, fstatus.Flags, error) {
@@ -97,6 +99,13 @@ func (f *fakeDaemon) Pause(ctx context.Context, paused bool) error {
 }
 
 func (f *fakeDaemon) FolderMetadataChanged(ctx context.Context) error { return nil }
+
+func (f *fakeDaemon) WebURL(ctx context.Context, rel string) (string, error) {
+	if f.webURL == nil {
+		return "", errors.New("the service has no web view")
+	}
+	return f.webURL(rel)
+}
 
 func (f *fakeDaemon) ResetFolderIcon(ctx context.Context) error {
 	f.mu.Lock()
@@ -203,6 +212,28 @@ func TestRefreshHydrateInfo(t *testing.T) {
 	}
 	if _, err := run("info", "nope"); err == nil {
 		t.Error("unknown profile accepted")
+	}
+}
+
+func TestOpenOnline(t *testing.T) {
+	d := &fakeDaemon{webURL: func(rel string) (string, error) {
+		switch rel {
+		case "docs/a.txt":
+			return "https://web.example/a", nil
+		case "docs/evil.txt":
+			return "file:///etc/passwd", nil
+		}
+		return "", errors.New("it isn't in the cloud yet")
+	}}
+	run, _ := cli(t, d)
+	if out, err := run("open-online", "--print", "docs/a.txt"); err != nil || out != "https://web.example/a\n" {
+		t.Errorf("open-online: %q, %v", out, err)
+	}
+	if _, err := run("open-online", "--print", "docs/b.txt"); err == nil || !strings.Contains(err.Error(), "isn't in the cloud yet") {
+		t.Errorf("not uploaded: %v", err)
+	}
+	if out, err := run("open-online", "--print", "docs/evil.txt"); err == nil {
+		t.Errorf("not a web address: %q, no error", out)
 	}
 }
 

@@ -7,7 +7,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/PaulTrampert/fetchmount/internal/conn"
 	"github.com/PaulTrampert/fetchmount/internal/node"
+	"github.com/PaulTrampert/fetchmount/internal/remote"
+	"github.com/PaulTrampert/fetchmount/internal/remote/remotetest"
 	"github.com/PaulTrampert/fetchmount/internal/store"
 )
 
@@ -56,5 +59,67 @@ func TestUsage(t *testing.T) {
 	}
 	if _, _, err := d.Usage(ctx, "d/nope", false); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("missing: %v", err)
+	}
+}
+
+// badWeb is a remote whose service answers with an address that isn't a
+// web page.
+type badWeb struct{ *remotetest.Fake }
+
+func (badWeb) WebURL(context.Context, string) (string, error) { return "file:///etc/passwd", nil }
+
+// WebURL asks the remote for an item on it, by ID, ahead of background
+// work; not for one that isn't on the remote, nor while offline, nor
+// without a service that has a web view.
+func TestWebURL(t *testing.T) {
+	ctx := context.Background()
+	db, err := store.Open(filepath.Join(t.TempDir(), "meta.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	r := remotetest.New()
+	r.Feed = true
+	r.T.WebView = true
+	r.AddFile("a.txt", "a")
+	mt := time.Unix(1700000000, 0)
+	db.EnsureRoot(ctx, mt)
+	db.ApplyListing(ctx, store.RootID, []store.Entry{
+		{Name: "a.txt", Kind: store.KindFile, Size: 1, MTime: mt, RemoteID: r.ID("a.txt")},
+		{Name: "new.txt", Kind: store.KindFile, Size: 1, MTime: mt},
+	})
+	nodes := node.New(db, nil, quietLog())
+	nodes.Traits = r.Traits
+	var fg []bool
+	r.Fault = func(ctx context.Context, op, p string) error {
+		if op == remotetest.OpWebURL {
+			fg = append(fg, remote.IsForeground(ctx))
+		}
+		return nil
+	}
+	mon := conn.New(conn.Options{Probe: func(context.Context) error { return nil }, Log: quietLog()})
+	d := &desktop{log: quietLog(), db: db, nodes: nodes, mon: mon, r: remote.NewLimited(r, 1)}
+
+	u, err := d.WebURL(ctx, "a.txt")
+	if err != nil || u != remotetest.WebURLPrefix+r.ID("a.txt") {
+		t.Errorf("a.txt: %q, %v", u, err)
+	}
+	if len(fg) != 1 || !fg[0] {
+		t.Errorf("asked in the foreground: %v", fg)
+	}
+	if _, err := d.WebURL(ctx, "new.txt"); !errors.Is(err, node.ErrNotUploaded) {
+		t.Errorf("not uploaded: %v", err)
+	}
+	if _, err := d.WebURL(ctx, "nope.txt"); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("missing: %v", err)
+	}
+	d.r = badWeb{r}
+	if u, err := d.WebURL(ctx, "a.txt"); err == nil {
+		t.Errorf("not a web page: %q, no error", u)
+	}
+	r.T.WebView = false
+	d.r = r
+	if _, err := d.WebURL(ctx, "a.txt"); !errors.Is(err, node.ErrNoWebView) {
+		t.Errorf("no web view: %v", err)
 	}
 }
