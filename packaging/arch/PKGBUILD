@@ -68,7 +68,9 @@ package_fetchmount() {
 package_fetchmount-tray() {
   pkgdesc='fetchmount tray icon and app'
   arch=(any)
-  depends=(fetchmount python pyside6 shiboken6 python-dbus)
+  # Qt's SVG plugins draw the icons and the About window's hero; pyside6
+  # doesn't bring them (#148).
+  depends=(fetchmount python pyside6 shiboken6 python-dbus qt6-svg)
   optdepends=(
     'gnome-shell-extension-appindicator: tray icons on GNOME'
     'meld: compare the two versions of a conflict (or kompare, kdiff3, diffuse)'

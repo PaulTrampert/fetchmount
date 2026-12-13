@@ -53,6 +53,9 @@ Requires:       fetchmount = %{version}-%{release}
 Requires:       python3
 Requires:       python3-pyside6
 Requires:       python3-dbus
+# Qt's SVG plugins draw the icons and the About window's hero. Fedora's
+# PySide6 brings them today; Arch's and Debian's don't (#148).
+Requires:       qt6-qtsvg
 # GNOME shows no tray icons without it.
 Recommends:     (gnome-shell-extension-appindicator if gnome-shell)
 
