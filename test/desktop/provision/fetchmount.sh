@@ -50,13 +50,13 @@ rpm)
   dnf -y -q reinstall "${rpms[@]}" 2> /dev/null || true
   ;;
 make)
-  dnf -y -q install --setopt=install_weak_deps=False fuse3 make python3-dbus python3-pyside6
+  # What the install targets below need (scripts/deps.txt). No Go: bin/
+  # is the host's build.
   if [ "$desktop" = gnome ]; then
-    dnf -y -q install --setopt=install_weak_deps=False nautilus-python nemo-python python3-caja \
-      gnome-shell-extension-appindicator
+    /fetchmount/scripts/install-deps.sh --yes install-cli install-tray install-tray-gnome \
+      install-nautilus install-nemo install-caja
   else
-    dnf -y -q install --setopt=install_weak_deps=False extra-cmake-modules kf6-kio-devel kf6-ki18n-devel \
-      kf6-kcoreaddons-devel qt6-qtbase-devel gcc-c++ cmake
+    /fetchmount/scripts/install-deps.sh --yes install-cli install-tray install-dolphin
   fi
   # The copy here has no .git: the tray, the extensions and the plugins are
   # stamped with the host build's version and commit, as bin/ was built

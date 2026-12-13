@@ -69,6 +69,7 @@ jobs:
       - run: make vet
       - run: make test
       - run: make test-install
+      - run: scripts/install-deps_test.sh
       # The binaries are static (CGO_ENABLED=0), so arm64 is a cross build.
       - run: make tarball TARBALL_ARCH=amd64
       - name: The tarball's binaries say the version
@@ -90,13 +91,9 @@ jobs:
     # and the distribution's PySide6 is what packages will depend on.
     container: fedora:43
     steps:
-      - name: Install dependencies
-        run: >-
-          dnf -y -q install --setopt=install_weak_deps=False
-          git make tar gzip dbus-daemon
-          python3 python3-pyside6 python3-dbus python3-gobject
-          cmake gcc-c++ extra-cmake-modules qt6-qtbase-devel
-          kf6-kio-devel kf6-kcoreaddons-devel kf6-ki18n-devel
+      # git first, so that the checkout is a repository; the rest from
+      # scripts/deps.txt (#35), after setup-go so that it installs no Go.
+      - run: dnf -y -q install --setopt=install_weak_deps=False git
       - uses: actions/checkout@v4
       # The checkout belongs to the runner's user, not the container's root,
       # so git refuses it and go build can't read the VCS status.
@@ -104,6 +101,8 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
+      - name: Install dependencies
+        run: scripts/install-deps.sh --yes test-tray test-fm install-dolphin
       - run: make test-tray
       - run: make test-fm
       - name: Build the Dolphin plugins
@@ -132,20 +131,24 @@ jobs:
           - { image: "ubuntu:26.04", release: ubuntu2604 }
           - { image: "ubuntu:26.10", release: ubuntu2610 }
     steps:
-      - name: Install build dependencies
+      # git first, so that the checkout is a repository; the rest from
+      # scripts/deps.txt (#35), after setup-go so that it installs no Go.
+      - name: Install git
         env:
           DEBIAN_FRONTEND: noninteractive
-        run: >-
-          apt-get update -q && apt-get install -y -q --no-install-recommends
-          git make ca-certificates dpkg-dev lintian
-          cmake g++ extra-cmake-modules qt6-base-dev
-          libkf6kio-dev libkf6coreaddons-dev libkf6i18n-dev
+        run: apt-get update -q && apt-get install -y -q --no-install-recommends git ca-certificates
       - uses: actions/checkout@v4
       # The checkout belongs to the runner's user, not the container's root.
       - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
+      - name: Install build dependencies
+        run: scripts/install-deps.sh --yes deb
+      - name: Install lintian
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: apt-get install -y -q --no-install-recommends lintian
       - run: make deb
       - name: lintian
         run: lintian --fail-on error dist/deb/*.deb
@@ -174,11 +177,12 @@ jobs:
     env:
       VERSION: ${{ needs.version.outputs.version }}
     steps:
-      - name: Install dependencies
-        run: >-
-          pacman -Syu --noconfirm --needed
-          base-devel git go cmake extra-cmake-modules qt6-base kio kcoreaddons ki18n namcap
+      # git first, so that the checkout is a repository; the rest from
+      # scripts/deps.txt (#35).
+      - run: pacman -Syu --noconfirm --needed git
       - uses: actions/checkout@v4
+      - name: Install dependencies
+        run: scripts/install-deps.sh --yes arch-repo && pacman -S --noconfirm --needed namcap
       # makepkg refuses to run as root.
       - name: Create the build user
         run: |
@@ -211,18 +215,17 @@ jobs:
     env:
       VERSION: ${{ needs.version.outputs.version }}
     steps:
-      - name: Install dependencies
-        run: >-
-          dnf -y -q install --setopt=install_weak_deps=False
-          git make tar gzip rpm-build rpmlint systemd-rpm-macros
-          cmake gcc-c++ extra-cmake-modules qt6-qtbase-devel
-          kf6-kio-devel kf6-kcoreaddons-devel kf6-ki18n-devel
+      # git first, so that the checkout is a repository; the rest from
+      # scripts/deps.txt (#35), after setup-go so that it installs no Go.
+      - run: dnf -y -q install --setopt=install_weak_deps=False git
       - uses: actions/checkout@v4
       - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
       # Fedora's golang is older than go.mod's.
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
+      - name: Install dependencies
+        run: scripts/install-deps.sh --yes rpm && dnf -y -q install --setopt=install_weak_deps=False rpmlint
       - run: packaging/rpm/version_test.sh
       - run: make rpm
       - run: rpmlint -r packaging/rpm/fetchmount.rpmlintrc dist/rpm/*.rpm
