@@ -843,6 +843,8 @@ func TestFolderIconsXattr(t *testing.T) {
 	if _, err := getxattr(e.p("docs"), FolderIconsXattr, buf); !errors.Is(err, syscall.ENODATA) {
 		t.Errorf("folder icons on a folder: %v", err)
 	}
+	// The root's list is longer than any one value.
+	buf = make([]byte, 512)
 	n, err = listxattr(e.mnt, buf)
 	if err != nil || !strings.Contains(string(buf[:n]), FolderIconsXattr+"\x00") {
 		t.Errorf("listxattr on the root = %q, %v", buf[:n], err)
