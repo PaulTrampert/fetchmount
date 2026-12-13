@@ -82,12 +82,141 @@ func markSlow(dir string) (bool, error) {
 // list key, or nil if it is already there. value is entry, escaped. Only
 // that key's line changes (or is added).
 func addToList(content []byte, key, entry, value string) ([]byte, error) {
+	lines := splitLines(content)
+	header, found := findKey(lines, key)
+	line := key + "=" + value
+	if found < 0 {
+		if header < 0 {
+			// QSettings writes [General] first.
+			pre := "[General]\n" + line + "\n"
+			if len(lines) > 0 {
+				pre += "\n"
+			}
+			return []byte(pre + strings.Join(lines, "")), nil
+		}
+		lines = append(lines[:header+1], append([]string{line + "\n"}, lines[header+1:]...)...)
+		return []byte(strings.Join(lines, "")), nil
+	}
+
+	prefix, raw, eol, err := splitKeyLine(lines[found], key)
+	if err != nil {
+		return nil, err
+	}
+	for _, seg := range splitListRaw(raw) {
+		if iniUnescapeList(seg)[0] == entry {
+			return nil, nil
+		}
+	}
+	if raw != "" {
+		raw += ", "
+	}
+	if eol == "" {
+		eol = "\n"
+	}
+	lines[found] = prefix + raw + value + eol
+	return []byte(strings.Join(lines, "")), nil
+}
+
+// UnmarkSlow takes dir out of KNetworkMounts' NfsPaths again (profile
+// remove), undoing markSlow: call it only for an entry Exclude reported
+// adding, as the user may have listed the folder themselves. It reports whether the entry was there. The
+// file's other keys and entries are kept; the key goes if its list is left
+// empty, and the file if nothing is left in it. A missing file is not an
+// error.
+func UnmarkSlow(dir string) (bool, error) {
+	if !filepath.IsAbs(dir) {
+		return false, fmt.Errorf("not an absolute path: %q", dir)
+	}
+	entry := strings.TrimSuffix(filepath.Clean(dir), "/") + "/"
+	file := filepath.Join(ConfigHome(), networkMountsFile)
+	if _, err := os.Stat(file); errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	unlock, err := lockQSettings(file)
+	if err != nil {
+		return false, err
+	}
+	defer unlock()
+
+	old, err := os.ReadFile(file)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	updated, removed, err := removeFromList(old, nfsPaths, entry)
+	if err != nil || !removed {
+		return false, err
+	}
+	if len(updated) == 0 {
+		return true, os.Remove(file)
+	}
+	return true, writeReplacing(file, updated)
+}
+
+// removeFromList returns the INI file content with entry taken out of the
+// [General] list key, and whether it was there. The other entries keep
+// their text as it was. The key's line goes if no entry is left, and
+// [General] if no key is left in it; an empty result means nothing at all
+// is left in the file.
+func removeFromList(content []byte, key, entry string) ([]byte, bool, error) {
+	lines := splitLines(content)
+	header, found := findKey(lines, key)
+	if found < 0 {
+		return nil, false, nil
+	}
+	prefix, raw, eol, err := splitKeyLine(lines[found], key)
+	if errors.Is(err, errNotList) {
+		return nil, false, nil // not a list we could be in
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	var kept []string
+	removed := false
+	for _, seg := range splitListRaw(raw) {
+		if iniUnescapeList(seg)[0] == entry {
+			removed = true
+			continue
+		}
+		kept = append(kept, trimSegment(seg))
+	}
+	if !removed {
+		return nil, false, nil
+	}
+	if len(kept) > 0 {
+		lines[found] = prefix + strings.Join(kept, ", ") + eol
+	} else {
+		lines = append(lines[:found], lines[found+1:]...)
+		if header >= 0 && header < found {
+			lines = dropEmptySection(lines, header)
+		}
+	}
+	for _, l := range lines {
+		t := strings.TrimSpace(strings.TrimPrefix(l, "\ufeff"))
+		if t != "" && !strings.HasPrefix(t, "[") {
+			return []byte(strings.Join(lines, "")), true, nil
+		}
+	}
+	return []byte{}, true, nil
+}
+
+// splitLines splits an INI file into lines, each with its line ending.
+func splitLines(content []byte) []string {
 	lines := strings.SplitAfter(string(content), "\n")
 	if lines[len(lines)-1] == "" {
 		lines = lines[:len(lines)-1]
 	}
-	general := true // keys before any section belong to [General]
-	header, found := -1, -1
+	return lines
+}
+
+// findKey returns the line of the [General] section's header (-1 if none)
+// and of key in that section (-1 if none). Keys before any section belong
+// to [General].
+func findKey(lines []string, key string) (header, found int) {
+	general := true
+	header, found = -1, -1
 	for i, l := range lines {
 		t := strings.TrimSpace(l)
 		if i == 0 {
@@ -106,52 +235,84 @@ func addToList(content []byte, key, entry, value string) ([]byte, error) {
 			}
 		}
 	}
-	line := key + "=" + value
-	if found < 0 {
-		if header < 0 {
-			// QSettings writes [General] first.
-			pre := "[General]\n" + line + "\n"
-			if len(lines) > 0 {
-				pre += "\n"
-			}
-			return []byte(pre + strings.Join(lines, "")), nil
-		}
-		lines = append(lines[:header+1], append([]string{line + "\n"}, lines[header+1:]...)...)
-		return []byte(strings.Join(lines, "")), nil
-	}
+	return header, found
+}
 
-	l := lines[found]
+// errNotList: the key holds some other type than a string list.
+var errNotList = errors.New("not a list of paths")
+
+// splitKeyLine splits a key's line into what comes before its value (the
+// key, "=" and spaces), the value ("" for an empty list) and the line
+// ending.
+func splitKeyLine(l, key string) (prefix, raw, eol string, err error) {
 	body := strings.TrimRight(l, "\r\n")
-	eol := l[len(body):]
+	eol = l[len(body):]
 	eq := strings.Index(body, "=") + 1
-	prefix := body[:eq] + body[eq:][:len(body[eq:])-len(strings.TrimLeft(body[eq:], " \t"))]
-	raw := strings.TrimSpace(body[eq:])
-	if strings.HasSuffix(raw, `\`) {
-		// A continued line: never written by QSettings.
-		return nil, fmt.Errorf("%s continues on the next line; not changing it", key)
-	}
-	var list []string
+	prefix = body[:eq] + body[eq:][:len(body[eq:])-len(strings.TrimLeft(body[eq:], " \t"))]
+	raw = strings.TrimSpace(body[eq:])
 	switch {
-	case raw == "" || raw == "@Invalid()":
+	case strings.HasSuffix(raw, `\`):
+		// A continued line: never written by QSettings.
+		return "", "", "", fmt.Errorf("%s continues on the next line; not changing it", key)
+	case raw == "@Invalid()":
 		raw = ""
 	case strings.HasPrefix(raw, "@") && !strings.HasPrefix(raw, "@@"):
-		return nil, fmt.Errorf("%s is not a list of paths: %q", key, raw)
-	default:
-		list = iniUnescapeList(raw)
+		return "", "", "", fmt.Errorf("%s: %w: %q", key, errNotList, raw)
 	}
-	for _, e := range list {
-		if e == entry {
-			return nil, nil
+	return prefix, raw, eol, nil
+}
+
+// splitListRaw splits a list value at the commas that separate its
+// elements, as iniUnescapeList does, but leaves each element's text as it
+// is. An empty value has no elements.
+func splitListRaw(raw string) []string {
+	if raw == "" {
+		return nil
+	}
+	var segs []string
+	start, inQ := 0, false
+	for i := 0; i < len(raw); i++ {
+		switch raw[i] {
+		case '\\':
+			i++
+		case '"':
+			inQ = !inQ
+		case ',':
+			if !inQ {
+				segs = append(segs, raw[start:i])
+				start = i + 1
+			}
 		}
 	}
-	if raw != "" {
-		raw += ", "
+	return append(segs, raw[start:])
+}
+
+// trimSegment drops the spaces around an element's text, which
+// iniUnescapeList drops too, but not one an odd backslash escapes.
+func trimSegment(seg string) string {
+	seg = strings.TrimLeft(seg, " \t")
+	t := strings.TrimRight(seg, " \t")
+	if n := len(t) - len(strings.TrimRight(t, `\`)); n%2 == 1 {
+		return t + seg[len(t):len(t)+1]
 	}
-	if eol == "" {
-		eol = "\n"
+	return t
+}
+
+// dropEmptySection removes the section whose header is at line header if
+// only blank lines are left in it, with those lines: QSettings writes no
+// empty section.
+func dropEmptySection(lines []string, header int) []string {
+	end := header + 1
+	for ; end < len(lines); end++ {
+		t := strings.TrimSpace(lines[end])
+		if strings.HasPrefix(t, "[") {
+			break
+		}
+		if t != "" {
+			return lines
+		}
 	}
-	lines[found] = prefix + raw + value + eol
-	return []byte(strings.Join(lines, "")), nil
+	return append(lines[:header], lines[end:]...)
 }
 
 // iniEscape writes s as QSettings writes a string value in an INI file
