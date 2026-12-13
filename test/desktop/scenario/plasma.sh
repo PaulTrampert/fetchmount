@@ -111,15 +111,19 @@ eventually 5 "Dolphin badges it cloud-only again" bash -c "grep 'repaint \".*/ph
 
 echo "== online-only document (#22)"
 # SFTP has no Google Docs: a link node added to the database by hand.
-$S/fake_link.sh Documents "Quarterly Plan" && pass "a Google Docs link file added" || fail "a Google Docs link file added"
-status_is "$C/Documents/Quarterly Plan.gdoc" online && pass "its status is online" || fail "its status is online"
-fetchmount status "$C/Documents/Quarterly Plan.gdoc" | grep -q '^online ' && pass "fetchmount status says online" || fail "fetchmount status says online"
-go $C/Documents
+# Paused, since the next listing (every 5 s here) removes it again.
+fetchmount pause > /dev/null
+eventually 5 "paused for the fake link" info_is paused true
+sleep 1   # a listing already running when paused
+$S/fake_link.sh Shared "Quarterly Plan" && pass "a Google Docs link file added" || fail "a Google Docs link file added"
+status_is "$C/Shared/Quarterly Plan.gdoc" online && pass "its status is online" || fail "its status is online"
+fetchmount status "$C/Shared/Quarterly Plan.gdoc" | grep -q '^online ' && pass "fetchmount status says online" || fail "fetchmount status says online"
+go $C/Shared
 eventually 10 "Dolphin badges it as an online-only document" logged 'overlay ".*/Quarterly Plan.gdoc" "emblem-fetchmount-online"'
 $S/context_menu.sh "Quarterly Plan.gdoc" > /tmp/menu.txt 2>&1; escape
 grep -q 'Quarterly Plan.gdoc") QList()' /tmp/menu.txt && pass "no download, keep or free actions on it" || fail "menu of a link file: $(cat /tmp/menu.txt)"
-fetchmount refresh > /dev/null
-eventually 15 "the next listing removes it" bash -c "! $A has dolphin 'list item' 'Quarterly Plan.gdoc'"
+fetchmount resume > /dev/null
+eventually 15 "resuming lists the remote, which removes it" bash -c "! $A has dolphin 'list item' 'Quarterly Plan.gdoc'"
 go $C/Photos
 eventually 10 "back in Photos" $A has dolphin "list item" photo-1.jpg
 escape

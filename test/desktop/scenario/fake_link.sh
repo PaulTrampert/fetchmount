@@ -4,8 +4,9 @@
 # Drive extension lists one (PLAN.md §11.1). The scenarios' remote is SFTP,
 # which has no link files, and the file managers only need its status. The
 # daemon may write the database meanwhile (WAL, busy timeout). It is a
-# stub that isn't on the remote, so the next listing (fetchmount refresh)
-# removes it again. <folder> is a top-level folder; names without quotes.
+# stub that isn't on the remote, so the next listing removes it again:
+# pause the daemon first. <folder> is a top-level folder; names without
+# quotes.
 set -euo pipefail
 db=~/.local/state/fetchmount/work/meta.db
 folder=$1 title=$2
