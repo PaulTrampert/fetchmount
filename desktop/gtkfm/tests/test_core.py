@@ -44,6 +44,7 @@ class Pure(unittest.TestCase):
     def test_emblem(self):
         self.assertEqual(fetchmount_fm.emblem("cloud-only"), "emblem-fetchmount-cloud-only")
         self.assertEqual(fetchmount_fm.emblem("pinned"), "emblem-fetchmount-pinned")
+        self.assertEqual(fetchmount_fm.emblem("online"), "emblem-fetchmount-online")
         self.assertEqual(fetchmount_fm.emblem("dir"), "")
         self.assertEqual(fetchmount_fm.emblem("dir", True), "emblem-fetchmount-pinned")
         self.assertEqual(fetchmount_fm.emblem(""), "")
@@ -321,6 +322,15 @@ class WithDaemon(unittest.TestCase):
         self.assertEqual(sorted(self.calls("call Pin"))[1:], ["call Pin [b.txt false]", "call Pin [d false]"])
         # Local-only files are never synced: no pin item.
         self.assertEqual(self.labels(self.core.menu_items([FileInfo(ROOT + "/tmp~")])), [])
+        # An online-only document (a Google Docs link file) has nothing to
+        # download, keep or free; in a selection, it doesn't stop the others
+        # from being freed.
+        self.set("Plan.gdoc", "online")
+        plan = FileInfo(ROOT + "/Plan.gdoc")
+        self.core.update_file_info(plan)
+        self.assertEqual(plan.emblems, ["emblem-fetchmount-online"])
+        self.assertEqual(self.labels(self.core.menu_items([plan])), [])
+        self.assertEqual(self.labels(self.core.menu_items([plan, FileInfo(ROOT + "/b.txt")])), ["Free Up Space"])
         # Free Up Space unpins (as in other sync clients) and reports what
         # was kept.
         notes = []
