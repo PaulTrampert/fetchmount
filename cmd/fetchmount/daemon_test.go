@@ -33,6 +33,16 @@ type fakeDaemon struct {
 	info      map[string]any // GetProfileInfo's answer, if set
 	// iconResets counts ResetFolderIcon calls.
 	iconResets int
+	// usage answers GetUsage per relative path: the entry itself and its
+	// children (all of them; Usage filters them for local_only).
+	usage map[string]fakeUsage
+	// usageCalls records each GetUsage as "rel local_only".
+	usageCalls []string
+}
+
+type fakeUsage struct {
+	self store.UsageEntry
+	kids []store.UsageEntry
 }
 
 func (f *fakeDaemon) Status(ctx context.Context, rel string) (string, fstatus.Flags, error) {
@@ -45,7 +55,20 @@ func (f *fakeDaemon) Pin(ctx context.Context, rel string, pinned bool) error {
 	return nil
 }
 func (f *fakeDaemon) Usage(ctx context.Context, rel string, localOnly bool) (store.UsageEntry, []store.UsageEntry, error) {
-	return store.UsageEntry{}, nil, store.ErrNotFound
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.usageCalls = append(f.usageCalls, fmt.Sprintf("%s %v", rel, localOnly))
+	u, ok := f.usage[rel]
+	if !ok {
+		return store.UsageEntry{}, nil, store.ErrNotFound
+	}
+	var kids []store.UsageEntry
+	for _, k := range u.kids {
+		if !localOnly || k.LocalFiles > 0 {
+			kids = append(kids, k)
+		}
+	}
+	return u.self, kids, nil
 }
 func (f *fakeDaemon) Free(ctx context.Context, rel string, unpin bool) (node.FreeResult, error) {
 	f.mu.Lock()
