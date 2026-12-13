@@ -109,6 +109,21 @@ eventually 10 "Free Up Space makes it cloud-only" status_is $C/Photos/photo-1.jp
 pinned_is $C/Photos/photo-1.jpg 0 && pass "and unpins it" || fail "and unpins it"
 eventually 5 "Dolphin badges it cloud-only again" bash -c "grep 'repaint \".*/photo-1.jpg\"' $log | tail -1 | grep -q emblem-fetchmount-cloud-only"
 
+echo "== online-only document (#22)"
+# SFTP has no Google Docs: a link node added to the database by hand.
+$S/fake_link.sh Documents "Quarterly Plan" && pass "a Google Docs link file added" || fail "a Google Docs link file added"
+status_is "$C/Documents/Quarterly Plan.gdoc" online && pass "its status is online" || fail "its status is online"
+fetchmount status "$C/Documents/Quarterly Plan.gdoc" | grep -q '^online ' && pass "fetchmount status says online" || fail "fetchmount status says online"
+go $C/Documents
+eventually 10 "Dolphin badges it as an online-only document" logged 'overlay ".*/Quarterly Plan.gdoc" "emblem-fetchmount-online"'
+$S/context_menu.sh "Quarterly Plan.gdoc" > /tmp/menu.txt 2>&1; escape
+grep -q 'Quarterly Plan.gdoc") QList()' /tmp/menu.txt && pass "no download, keep or free actions on it" || fail "menu of a link file: $(cat /tmp/menu.txt)"
+fetchmount refresh > /dev/null
+eventually 15 "the next listing removes it" bash -c "! $A has dolphin 'list item' 'Quarterly Plan.gdoc'"
+go $C/Photos
+eventually 10 "back in Photos" $A has dolphin "list item" photo-1.jpg
+escape
+
 echo "== tray: pause"
 eventually 5 "tray idle" icon_is idle
 $T click "Pause Syncing"

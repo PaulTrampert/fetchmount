@@ -25,8 +25,8 @@ fi
 
 install=${FETCHMOUNT_INSTALL:-make}
 # What the scenarios use besides fetchmount: the remote, offline.sh, AT-SPI,
-# and the apps opened from the file manager.
-dnf -y -q install --setopt=install_weak_deps=False attr openssh-server nftables python3-pyatspi
+# and the apps opened from the file manager; sqlite for fake_link.sh.
+dnf -y -q install --setopt=install_weak_deps=False attr openssh-server nftables python3-pyatspi sqlite
 if [ "$desktop" = gnome ]; then
   # Nemo and Caja too: the extension's core is shared (PLAN.md §10.2).
   dnf -y -q install --setopt=install_weak_deps=False nemo caja meld
