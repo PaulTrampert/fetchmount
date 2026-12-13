@@ -15,8 +15,9 @@ InfoProvider and MenuProvider and passes everything here.
   changes.
 - Context menu: Download Now, Always Keep on This Device (pin; GTK menu
   items can't show a check mark, so a pinned selection gets "✓ " in front
-  of the label), Free Up Space, and on a file in conflict the conflict's
-  choices. A pinned folder shows the pinned emblem (its status is "dir").
+  of the label), Free Up Space, View Online (one item, on a service with a
+  web view: user.fetchmount.view-online), and on a file in conflict the
+  conflict's choices. A pinned folder shows the pinned emblem (its status is "dir").
 - Folder icon: the mount root gets an icon from the user's theme (a
   branded or cloud folder), through GVfs metadata
   (metadata::custom-icon-name). The daemon lists the names to try in the
@@ -48,6 +49,7 @@ IFACE = "org.fetchmount.Daemon"
 OBJECT_PATH = "/org/fetchmount/Daemon"
 STATUS_XATTR = "user.fetchmount.status"
 PINNED_XATTR = "user.fetchmount.pinned"
+VIEW_ONLINE_XATTR = "user.fetchmount.view-online"
 PROFILE_XATTR = "user.fetchmount.profile"
 FOLDER_ICONS_XATTR = "user.fetchmount.folder-icons"
 ICON_KEY = "metadata::custom-icon-name"
@@ -148,6 +150,32 @@ def pinned(path):
         return os.getxattr(path, PINNED_XATTR) == b"1"
     except OSError:
         return False
+
+
+def viewable_online(path):
+    """Whether a path can be shown in the service's web interface: the
+    service has one, and the item is in the cloud."""
+    try:
+        return os.getxattr(path, VIEW_ONLINE_XATTR) == b"1"
+    except OSError:
+        return False
+
+
+def is_web_url(url):
+    """Whether url is an http(s) address with a host: nothing else is
+    opened, so the daemon's answer can't make the desktop open something
+    else."""
+    from urllib.parse import urlsplit
+    try:
+        u = urlsplit(url)
+    except ValueError:
+        return False
+    return u.scheme in ("https", "http") and bool(u.netloc)
+
+
+def open_uri(url):
+    """Opens url in the default browser."""
+    Gio.AppInfo.launch_default_for_uri(url, None)
 
 
 def profile_state(root):
@@ -309,6 +337,8 @@ class Core:
         self.mounts = Mounts()
         self.status = status
         self.pinned = pinned
+        self.viewable_online = viewable_online
+        self.open_uri = open_uri
         self.profile_state = profile_state
         self.folder_icons = folder_icons
         self.has_icon = theme_has_icon
@@ -459,6 +489,10 @@ class Core:
             it = self._item("free", "Free Up Space", "Remove the downloaded copies; they stay in the cloud")
             it.connect("activate", lambda _it: self.free(profile, paths))
             items.append(it)
+        if len(paths) == 1 and self.viewable_online(paths[0]):
+            it = self._item("view-online", "View Online", "Open in the cloud service's website")
+            it.connect("activate", lambda _it: self.view_online(profile, paths[0]))
+            items.append(it)
         if len(paths) == 1 and only == "conflict":
             it = self._conflict_menu(profile, paths[0])
             if it is not None:
@@ -528,6 +562,23 @@ class Core:
         # From a menu, freeing a pinned file unpins it (as in other sync
         # clients); the CLI asks for --unpin.
         self._call(profile, "Free", GLib.Variant("(asb)", (paths, True)), "Freeing up space failed", done)
+
+    def view_online(self, profile, path):
+        log("view online", path)
+        what = "Opening the online view failed"
+
+        def done(reply):
+            url = reply.unpack()[0]
+            if not is_web_url(url):
+                self._failed(what, "not a web address: " + url)
+                return
+            log("open", url)
+            try:
+                self.open_uri(url)
+            except GLib.Error as e:
+                self._failed(what, e.message)
+
+        self._call(profile, "WebURL", GLib.Variant("(s)", (path,)), what, done)
 
     def resolve(self, profile, path, keep):
         log("resolve", path, keep)

@@ -1,8 +1,8 @@
 // Dolphin context menu actions for fetchmount mounts (PLAN.md §10.2).
 //
 // Download Now (Hydrate), Always Keep on This Device (Pin, checkable),
-// Free Up Space (Free) and, on a file in conflict, the conflict's choices
-// (Resolve).
+// Free Up Space (Free), View Online (WebURL; one item, on a service with a
+// web view) and, on a file in conflict, the conflict's choices (Resolve).
 #include "fetchmount.h"
 
 #include <KAbstractFileItemActionPlugin>
@@ -18,6 +18,7 @@
 #include <QDBusMetaType>
 #include <QDBusPendingCallWatcher>
 #include <QDBusPendingReply>
+#include <QDesktopServices>
 #include <QIcon>
 #include <QMenu>
 #include <QPointer>
@@ -225,6 +226,27 @@ public:
                     if (!kept.isEmpty()) {
                         qCDebug(fetchmountLog) << "kept" << kept.size();
                         Q_EMIT error(i18n("Some files were kept on this device: %1", keptText(kept)));
+                    }
+                });
+            });
+            out << a;
+        }
+        if (paths.size() == 1 && fetchmount::viewableOnline(paths.first())) {
+            auto *a = new QAction(QIcon::fromTheme(QStringLiteral("internet-web-browser")), i18n("View Online"), parentWidget);
+            connect(a, &QAction::triggered, this, [this, profile, path = paths.first()] {
+                qCDebug(fetchmountLog) << "view online" << path;
+                QDBusMessage m = fetchmount::call(profile, QStringLiteral("WebURL"));
+                m << path;
+                const QString what = i18n("Opening the online view failed");
+                send(m, what, [this, what](const QDBusMessage &reply) {
+                    const QString url = reply.arguments().value(0).toString();
+                    if (!fetchmount::isWebUrl(url)) {
+                        Q_EMIT error(what + QStringLiteral(": ") + i18n("not a web address: %1", url));
+                        return;
+                    }
+                    qCDebug(fetchmountLog) << "open" << url;
+                    if (!QDesktopServices::openUrl(QUrl(url))) {
+                        Q_EMIT error(what);
                     }
                 });
             });
