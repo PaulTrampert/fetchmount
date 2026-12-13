@@ -288,10 +288,15 @@ restart_daemon
 sleep 3
 no_place work && pass "an entry the user removed isn't added again" || fail "an entry the user removed isn't added again"
 # A profile set up, then removed.
+# Its daemon lists it in network_mounts too, and profile remove takes it
+# out again (#140), leaving the work profile's entry.
+nfs_paths_are() { grep -qxF "NfsPaths=$1" ~/.config/network_mounts; }
 fetchmount init places --local ~/PlacesTest --remote srv:data --no-check > /dev/null 2>&1
 eventually 15 "a new profile's folder is added" place_is places "places | $HOME/PlacesTest | folder-cloud"
+eventually 15 "a new profile's folder is listed in network_mounts" nfs_paths_are "$C/, $HOME/PlacesTest/"
 fetchmount profile remove places --delete-files --yes > /dev/null 2>&1
 no_place places && pass "removed with the profile" || fail "removed with the profile"
+nfs_paths_are "$C/" && pass "taken out of network_mounts with the profile" || fail "taken out of network_mounts with the profile: $(cat ~/.config/network_mounts 2>&1)"
 kwriteconfig6 --file kdeglobals --group Icons --key Theme --delete
 
 echo

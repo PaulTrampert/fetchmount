@@ -22,6 +22,7 @@ import (
 	"github.com/PaulTrampert/fetchmount/internal/config"
 	"github.com/PaulTrampert/fetchmount/internal/daemon"
 	"github.com/PaulTrampert/fetchmount/internal/dbusapi"
+	"github.com/PaulTrampert/fetchmount/internal/indexers"
 	"github.com/PaulTrampert/fetchmount/internal/remotecfg"
 	"github.com/PaulTrampert/fetchmount/internal/store"
 	"github.com/PaulTrampert/fetchmount/internal/units"
@@ -427,6 +428,9 @@ func profileRemoveCmd(cfgPath *string) *cobra.Command {
 			if err := daemon.RemovePlace(ctx, p); err != nil {
 				fmt.Fprintf(cmd.ErrOrStderr(), "Not removing the folder from KDE's Places: %v\n", err)
 			}
+			if err := removeNetworkMount(ctx, stateDir, p.Local); err != nil {
+				fmt.Fprintf(cmd.ErrOrStderr(), "Not removing the folder from KDE's network_mounts: %v\n", err)
+			}
 			if deleteFiles {
 				if err := os.RemoveAll(p.Local); err != nil {
 					return err
@@ -450,6 +454,29 @@ func profileRemoveCmd(cfgPath *string) *cobra.Command {
 	cmd.Flags().BoolVar(&force, "force", false, "remove it even if changes haven't been sent to the remote")
 	cmd.Flags().BoolVarP(&yes, "yes", "y", false, "don't ask before deleting the local folder")
 	return cmd
+}
+
+// removeNetworkMount takes the profile's folder out of KDE's network_mounts
+// (issue #140), if its daemon put it there: the user may have listed it
+// themselves. Left there, KDE would go on treating the plain folder as a
+// slow network path. Another profile can't have the same folder (the
+// config refuses overlapping ones), so no other daemon needs the entry.
+func removeNetworkMount(ctx context.Context, stateDir, local string) error {
+	dbPath := filepath.Join(stateDir, "meta.db")
+	if _, err := os.Stat(dbPath); errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	db, err := store.Open(dbPath)
+	if err != nil {
+		return err
+	}
+	ours, err := db.GetMeta(ctx, daemon.MetaNetworkMount)
+	db.Close()
+	if err != nil || ours == "" {
+		return err
+	}
+	_, err = indexers.UnmarkSlow(local)
+	return err
 }
 
 // removeFolderIcon takes the icon fetchmount set out of the folder's
