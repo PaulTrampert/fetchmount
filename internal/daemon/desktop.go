@@ -243,6 +243,15 @@ func (d *desktop) Free(ctx context.Context, rel string, unpin bool) (node.FreeRe
 	return d.nodes.Free(ctx, n.ID, unpin)
 }
 
+// Usage implements dbusapi.Backend.
+func (d *desktop) Usage(ctx context.Context, rel string, localOnly bool) (store.UsageEntry, []store.UsageEntry, error) {
+	n, err := d.db.LookupPath(ctx, rel)
+	if err != nil {
+		return store.UsageEntry{}, nil, err
+	}
+	return d.nodes.UsageOf(ctx, n.ID, localOnly)
+}
+
 // Hydrate implements dbusapi.Backend.
 func (d *desktop) Hydrate(ctx context.Context, rel string) error {
 	n, err := d.db.LookupPath(ctx, rel)

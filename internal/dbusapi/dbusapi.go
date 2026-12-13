@@ -12,6 +12,10 @@
 //	Free(as paths, b unpin) → (ta(ss))
 //	                                 make cloud-only: bytes freed, and the
 //	                                 files kept, with why (node.Kept*)
+//	GetUsage(s path, b local_only) → ((sbtttttuux) self, a(sbtttttuux) children)
+//	                                 space on this device, for path and per
+//	                                 direct child (UsageEntry); local_only
+//	                                 leaves out children with nothing local
 //	ListConflicts() → a(xsssx)       id, kind, path, copy path, created (unix s)
 //	Resolve(s path, s keep)          keep: local | remote | both
 //	Refresh()                        list the remote now; returns when applied
@@ -126,6 +130,9 @@ type Backend interface {
 	Pin(ctx context.Context, rel string, pinned bool) error
 	// Free makes a file, or every file below a directory, cloud-only.
 	Free(ctx context.Context, rel string, unpin bool) (node.FreeResult, error)
+	// Usage reports the space a file, or a directory and each of its
+	// direct children, takes on this device (node.Manager.UsageOf).
+	Usage(ctx context.Context, rel string, localOnly bool) (store.UsageEntry, []store.UsageEntry, error)
 	// Conflicts returns the unresolved conflicts.
 	Conflicts(ctx context.Context) ([]*store.Conflict, error)
 	// Resolve settles a conflict by ID (node.Manager.Resolve).
@@ -421,6 +428,52 @@ func (a api) Free(paths []string, unpin bool) (uint64, []KeptEntry, *dbus.Error)
 		}
 	}
 	return bytes, kept, nil
+}
+
+// UsageEntry is a GetUsage result: the space a file, or everything
+// below a folder, takes on this device. Bytes are logical sizes, as in
+// GetProfileInfo's usage. Local − Pinned − Freeable is what can't be
+// freed: changes not uploaded, local-only files, outbox ops pending.
+type UsageEntry struct {
+	Path          string
+	Dir           bool
+	Size          uint64 // full size in the cloud
+	Local         uint64 // downloaded content
+	Pinned        uint64 // the part of Local that is pinned
+	Freeable      uint64 // the part of Local that Free releases without unpinning
+	PinnedMissing uint64 // pinned, not downloaded yet
+	Files         uint32 // files below it (a file: 1)
+	LocalFiles    uint32 // of those, downloaded
+	LastAccess    int64  // last use of a downloaded file in it, Unix s; 0: none
+}
+
+func usageEntry(p string, u store.UsageEntry) UsageEntry {
+	e := UsageEntry{Path: p, Dir: u.Dir, Size: uint64(u.Size), Local: uint64(u.Local), Pinned: uint64(u.Pinned),
+		Freeable: uint64(u.Freeable), PinnedMissing: uint64(u.PinnedMissing),
+		Files: uint32(u.Files), LocalFiles: uint32(u.LocalFiles)}
+	if !u.LastAccess.IsZero() {
+		e.LastAccess = u.LastAccess.Unix()
+	}
+	return e
+}
+
+// GetUsage answers for one level: path itself, and its direct children,
+// most local bytes first. Clients that show a tree call it again per
+// folder they open.
+func (a api) GetUsage(p string, localOnly bool) (UsageEntry, []UsageEntry, *dbus.Error) {
+	rel, err := a.s.rel(p)
+	if err != nil {
+		return UsageEntry{}, nil, dbusErr(err)
+	}
+	self, kids, err := a.s.b.Usage(context.Background(), rel, localOnly)
+	if err != nil {
+		return UsageEntry{}, nil, dbusErr(fmt.Errorf("%s: %w", p, err))
+	}
+	out := make([]UsageEntry, 0, len(kids))
+	for _, k := range kids {
+		out = append(out, usageEntry(a.s.abs(filepath.Join(rel, k.Name)), k))
+	}
+	return usageEntry(a.s.abs(rel), self), out, nil
 }
 
 // ConflictEntry is one ListConflicts result.

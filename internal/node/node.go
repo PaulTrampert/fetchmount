@@ -88,6 +88,12 @@ type Manager struct {
 	// touched is when files were last opened or closed, not yet written
 	// to the DB (see FlushAccessTimes).
 	touched map[int64]time.Time
+	// flushing is what FlushAccessTimes took from touched and is writing
+	// to the DB: still read until the write commits, or a use would be
+	// missing in between (nil when no flush runs).
+	flushing map[int64]time.Time
+	// fmu runs one FlushAccessTimes at a time.
+	fmu sync.Mutex
 	// now is the clock that dates conflicts, and names their copies
 	// (tests set it).
 	now func() time.Time

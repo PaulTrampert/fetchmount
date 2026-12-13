@@ -26,7 +26,7 @@ func ops(t *testing.T, d *DB) string {
 	return strings.Join(s, ", ")
 }
 
-func enqueue(t *testing.T, d *DB, o Op) {
+func enqueue(t testing.TB, d *DB, o Op) {
 	t.Helper()
 	if err := d.Update(context.Background(), func(tx *Tx) error { return tx.Enqueue(o) }); err != nil {
 		t.Fatal(err)

@@ -50,6 +50,25 @@ func (f *fake) Free(ctx context.Context, rel string, unpin bool) (node.FreeResul
 	return node.FreeResult{Files: 1, Bytes: 5}, nil
 }
 
+func (f *fake) Usage(ctx context.Context, rel string, localOnly bool) (store.UsageEntry, []store.UsageEntry, error) {
+	switch rel {
+	case "a.txt":
+		return store.UsageEntry{Name: "a.txt", Size: 5, Local: 5, Freeable: 5, Files: 1, LocalFiles: 1,
+			LastAccess: time.Unix(1800000000, 5e8)}, nil, nil
+	case "d":
+		kids := []store.UsageEntry{
+			{Name: "e", Dir: true, Size: 7, Local: 7, Pinned: 7, Files: 2, LocalFiles: 2, LastAccess: time.Unix(1800000100, 0)},
+			{Name: "c", Dir: true, Size: 100, PinnedMissing: 100, Files: 1},
+		}
+		if localOnly {
+			kids = kids[:1]
+		}
+		return store.UsageEntry{Name: "d", Dir: true, Size: 107, Local: 7, Pinned: 7, PinnedMissing: 100, Files: 3, LocalFiles: 2,
+			LastAccess: time.Unix(1800000100, 0)}, kids, nil
+	}
+	return store.UsageEntry{}, nil, store.ErrNotFound
+}
+
 func (f *fake) Pause(ctx context.Context, paused bool) error {
 	f.mu.Lock()
 	f.paused = append(f.paused, paused)
@@ -264,6 +283,40 @@ func TestMethods(t *testing.T) {
 	info, err := c.Info(ctx)
 	if err != nil || info["remote"] != "srv:data" || info["files"] != int64(3) {
 		t.Errorf("info %v, %v", info, err)
+	}
+}
+
+func TestUsage(t *testing.T) {
+	if sig := dbus.SignatureOf(UsageEntry{}).String(); sig != "(sbtttttuux)" {
+		t.Errorf("UsageEntry is %s", sig)
+	}
+	_, c, _, _ := setup(t)
+	ctx := context.Background()
+	self, kids, err := c.Usage(ctx, "/home/u/Cloud/d", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := UsageEntry{"/home/u/Cloud/d", true, 107, 7, 7, 0, 100, 3, 2, 1800000100}
+	if self != want {
+		t.Errorf("self %+v", self)
+	}
+	if len(kids) != 2 || kids[0] != (UsageEntry{"/home/u/Cloud/d/e", true, 7, 7, 7, 0, 0, 2, 2, 1800000100}) ||
+		kids[1] != (UsageEntry{"/home/u/Cloud/d/c", true, 100, 0, 0, 0, 100, 1, 0, 0}) {
+		t.Errorf("children %+v", kids)
+	}
+	if _, kids, err := c.Usage(ctx, "d", true); err != nil || len(kids) != 1 {
+		t.Errorf("local only: %+v %v", kids, err)
+	}
+	// A file: no children (an empty array, not an error).
+	self, kids, err = c.Usage(ctx, "/home/u/Cloud/a.txt", false)
+	if err != nil || len(kids) != 0 || self != (UsageEntry{"/home/u/Cloud/a.txt", false, 5, 5, 0, 5, 0, 1, 1, 1800000000}) {
+		t.Errorf("file: %+v %+v %v", self, kids, err)
+	}
+	if _, _, err := c.Usage(ctx, "/elsewhere/x", false); err == nil || !strings.Contains(err.Error(), "is not in /home/u/Cloud") {
+		t.Errorf("outside the mount: %v", err)
+	}
+	if _, _, err := c.Usage(ctx, "missing", false); err == nil || !strings.Contains(err.Error(), "not found") {
+		t.Errorf("missing: %v", err)
 	}
 }
 

@@ -2,6 +2,9 @@ package store
 
 import (
 	"context"
+	"database/sql"
+	"encoding/json"
+	"strconv"
 	"time"
 )
 
@@ -177,3 +180,172 @@ func scanNodes(rows interface {
 	}
 	return out, rows.Err()
 }
+
+// UsageEntry is how much space a node (a file, or everything below a
+// directory) takes on this device, and of that how much is pinned and
+// how much Free would release (UsageOf).
+type UsageEntry struct {
+	ID   int64
+	Name string
+	Dir  bool
+	// Size is the full size of its files, downloaded or not.
+	Size int64
+	// Local is the size of its files whose content is local.
+	Local int64
+	// Pinned is the part of Local that is pinned.
+	Pinned int64
+	// Freeable is the part of Local that Free would release without
+	// unpinning anything: clean files on the remote, neither local-only
+	// nor pinned, that no outbox op touches. Open files aren't known
+	// here, so they aren't left out.
+	Freeable int64
+	// PinnedMissing is the size of its pinned files not downloaded yet.
+	PinnedMissing int64
+	// Files counts its files (a file: 1), LocalFiles the downloaded ones.
+	Files, LocalFiles int64
+	// LastAccess is the last use of a downloaded file in it (zero if
+	// none was recorded).
+	LastAccess time.Time
+}
+
+// UsageOf adds up the space used below node id (UsageEntry): self for
+// id itself (a file, or all of a directory), and one entry per direct
+// child, most local bytes first, then by name. localOnly leaves out
+// children with nothing downloaded; self is unaffected. touched holds
+// last uses not yet written to the DB, which count as well.
+//
+// It is one statement, so the answer is a consistent snapshot. Each
+// file's pin, remote path and outbox state are carried down from id
+// rather than looked up per file: for 50k files below id it takes about
+// 150 ms whether or not thousands of ops wait in the outbox
+// (BenchmarkUsageOf), a folder of 1000 a few milliseconds.
+func (d *DB) UsageOf(ctx context.Context, id int64, touched map[int64]time.Time, localOnly bool) (self UsageEntry, children []UsageEntry, err error) {
+	tj, err := json.Marshal(touchedJSON(touched))
+	if err != nil {
+		return self, nil, err
+	}
+	rows, err := d.db.QueryContext(ctx, usageOf,
+		sql.Named("id", id), sql.Named("root", RootID), sql.Named("touched", string(tj)), sql.Named("lo", localOnly))
+	if err != nil {
+		return self, nil, err
+	}
+	defer rows.Close()
+	found := false
+	for rows.Next() {
+		var g int
+		var e UsageEntry
+		var access int64
+		if err := rows.Scan(&g, &e.ID, &e.Name, &e.Dir, &e.Size, &e.Local, &e.Pinned, &e.Freeable,
+			&e.PinnedMissing, &e.Files, &e.LocalFiles, &access); err != nil {
+			return self, nil, err
+		}
+		e.LastAccess = timeFromDB(access)
+		if g == 0 {
+			self, found = e, true
+		} else {
+			children = append(children, e)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return self, nil, err
+	}
+	if !found {
+		return self, nil, ErrNotFound
+	}
+	return self, children, nil
+}
+
+// touchedJSON turns last uses into a JSON object for json_each: node
+// ID → time as stored.
+func touchedJSON(touched map[int64]time.Time) map[string]int64 {
+	out := make(map[string]int64, len(touched))
+	for id, t := range touched {
+		out[strconv.FormatInt(id, 10)] = timeToDB(t)
+	}
+	return out
+}
+
+// usageOf is UsageOf's query. up finds id's pin (as pinned does) and
+// anc its remote path; down walks the subtree from id, carrying each
+// node's pin, remote path and top: the direct child of id it is in (0
+// for id itself). per adds up what each file counts for by top, and
+// sums gives id's totals (g = 0, from the per rows) and the children's
+// (g = 1).
+//
+// A file that would otherwise be freeable is kept if an outbox op
+// touches it, as Free checks (Tx.Touching): an op at the file, above it
+// or below it. Testing that per file would scan the outbox for each one,
+// so it is worked out once: oppaths holds every op's path and
+// destination, opprefix those and all their ancestors. down carries
+// busy, an op at some node above (one of id's ancestors is checked
+// once, below id each node's parent is looked up in oppaths), and a file
+// is busy if that is set or its own path is in opprefix (an op at the
+// file or below it, which happens when a file replaced a directory).
+const usageOf = `
+	WITH RECURSIVE
+	up(id, parent_id, pinned, depth) AS (
+	  SELECT id, parent_id, pinned, 0 FROM nodes WHERE id = :id
+	  UNION ALL
+	  SELECT n.id, n.parent_id, n.pinned, up.depth + 1 FROM nodes n JOIN up ON n.id = up.parent_id
+	  WHERE up.pinned = 0
+	),
+	anc(id, parent_id, rname, depth) AS (
+	  SELECT id, parent_id, coalesce(remote_name, name), 0 FROM nodes WHERE id = :id
+	  UNION ALL
+	  SELECT n.id, n.parent_id, coalesce(n.remote_name, n.name), anc.depth + 1 FROM nodes n JOIN anc ON n.id = anc.parent_id
+	),
+	touched(id, at) AS MATERIALIZED (
+	  SELECT CAST(key AS INTEGER), value FROM json_each(:touched)
+	),
+	oppaths(p) AS MATERIALIZED (
+	  SELECT path FROM outbox UNION SELECT path2 FROM outbox WHERE path2 != ''
+	),
+	opprefix(p) AS (
+	  SELECT p FROM oppaths
+	  UNION
+	  SELECT rtrim(rtrim(p, replace(p, '/', '')), '/') FROM opprefix WHERE instr(p, '/') > 0
+	),
+	start(pin, rpath) AS MATERIALIZED (
+	  SELECT coalesce((SELECT pinned FROM up WHERE pinned != 0 ORDER BY depth LIMIT 1), 0) = 1,
+	    coalesce((SELECT group_concat(rname, '/' ORDER BY depth DESC) FROM anc WHERE id != :root), '')
+	),
+	down(id, top, kind, state, size, local_only, on_remote, last_access, pin, rpath, busy) AS (
+	  SELECT n.id, 0, n.kind, n.state, n.size, n.local_only, n.on_remote, n.last_access, s.pin, s.rpath,
+	    EXISTS (SELECT 1 FROM oppaths o WHERE substr(s.rpath, 1, length(o.p) + 1) = o.p || '/')
+	  FROM nodes n, start s WHERE n.id = :id
+	  UNION ALL
+	  SELECT n.id, CASE d.top WHEN 0 THEN n.id ELSE d.top END, n.kind, n.state, n.size, n.local_only,
+	    n.on_remote, n.last_access,
+	    CASE n.pinned WHEN 1 THEN 1 WHEN -1 THEN 0 ELSE d.pin END,
+	    CASE d.rpath WHEN '' THEN coalesce(n.remote_name, n.name) ELSE d.rpath || '/' || coalesce(n.remote_name, n.name) END,
+	    d.busy OR d.rpath IN (SELECT p FROM oppaths)
+	  FROM nodes n JOIN down d ON n.parent_id = d.id
+	),
+	per(top, size, local, pinned, freeable, missing, files, local_files, access) AS MATERIALIZED (
+	  SELECT d.top,
+	    sum(CASE WHEN d.kind = 'file' THEN d.size ELSE 0 END),
+	    sum(CASE WHEN d.kind = 'file' AND d.state != 'stub' THEN d.size ELSE 0 END),
+	    sum(CASE WHEN d.kind = 'file' AND d.state != 'stub' AND d.pin THEN d.size ELSE 0 END),
+	    sum(CASE WHEN d.kind = 'file' AND d.state = 'clean' AND d.local_only = 0 AND d.on_remote = 1 AND NOT d.pin THEN
+	      CASE WHEN d.busy OR d.rpath IN (SELECT p FROM opprefix) THEN 0 ELSE d.size END
+	    ELSE 0 END),
+	    sum(CASE WHEN d.kind = 'file' AND d.state = 'stub' AND d.local_only = 0 AND d.pin THEN d.size ELSE 0 END),
+	    sum(d.kind = 'file'),
+	    sum(d.kind = 'file' AND d.state != 'stub'),
+	    max(CASE WHEN d.kind = 'file' AND d.state != 'stub' THEN max(d.last_access, coalesce(t.at, 0)) ELSE 0 END)
+	  FROM down d LEFT JOIN touched t ON t.id = d.id
+	  GROUP BY d.top
+	),
+	sums(g, id, size, local, pinned, freeable, missing, files, local_files, access) AS (
+	  SELECT 0, :id, coalesce(sum(size), 0), coalesce(sum(local), 0), coalesce(sum(pinned), 0),
+	    coalesce(sum(freeable), 0), coalesce(sum(missing), 0), coalesce(sum(files), 0),
+	    coalesce(sum(local_files), 0), coalesce(max(access), 0)
+	  FROM per
+	  UNION ALL
+	  SELECT 1, top, size, local, pinned, freeable, missing, files, local_files, access
+	  FROM per WHERE top != 0 AND (NOT :lo OR local_files > 0)
+	)
+	SELECT s.g, s.id, n.name, n.kind = 'dir', s.size, s.local, s.pinned, s.freeable, s.missing,
+	  s.files, s.local_files, s.access
+	FROM sums s JOIN nodes n ON n.id = s.id
+	ORDER BY s.g, s.local DESC, n.name`

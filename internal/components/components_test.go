@@ -195,6 +195,9 @@ func (daemon) Pin(context.Context, string, bool) error { return nil }
 func (daemon) Free(context.Context, string, bool) (node.FreeResult, error) {
 	return node.FreeResult{}, nil
 }
+func (daemon) Usage(context.Context, string, bool) (store.UsageEntry, []store.UsageEntry, error) {
+	return store.UsageEntry{}, nil, store.ErrNotFound
+}
 func (daemon) Conflicts(context.Context) ([]*store.Conflict, error) { return nil, nil }
 func (daemon) Resolve(context.Context, int64, string) error         { return nil }
 func (daemon) Refresh(context.Context) error                        { return nil }

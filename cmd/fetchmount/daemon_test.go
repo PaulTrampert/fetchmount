@@ -44,6 +44,9 @@ func (f *fakeDaemon) Pin(ctx context.Context, rel string, pinned bool) error {
 	f.pins = append(f.pins, fmt.Sprintf("%s=%v", rel, pinned))
 	return nil
 }
+func (f *fakeDaemon) Usage(ctx context.Context, rel string, localOnly bool) (store.UsageEntry, []store.UsageEntry, error) {
+	return store.UsageEntry{}, nil, store.ErrNotFound
+}
 func (f *fakeDaemon) Free(ctx context.Context, rel string, unpin bool) (node.FreeResult, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
