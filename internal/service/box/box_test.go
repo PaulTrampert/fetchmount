@@ -566,22 +566,67 @@ func TestWaitRepeatPause(t *testing.T) {
 	}
 }
 
-// A wait stays inside rclone's --timeout, which would otherwise cut the
-// reply off.
+// No GET is held past 3/4 of rclone's --timeout, which would otherwise
+// cut the reply off, but the wait keeps its whole timeout.
 func TestWaitMaxWait(t *testing.T) {
-	_, s := newFakeBox(t)
+	b, s := newFakeBox(t)
 	ctx := context.Background()
+	old := minReconnect
+	minReconnect = 0
+	t.Cleanup(func() { minReconnect = old })
+	b.hold = true
 	cursor, err := s.Cursor(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
 	s.maxWait = 400 * time.Millisecond
 	start := time.Now()
-	if err := s.Wait(ctx, cursor, time.Hour); err != nil {
+	if err := s.Wait(ctx, cursor, 1100*time.Millisecond); err != nil {
 		t.Fatal(err)
 	}
-	if d := time.Since(start); d > 5*time.Second {
-		t.Errorf("Wait with a 400ms --timeout lasted %v", d)
+	if d := time.Since(start); d < 1100*time.Millisecond {
+		t.Errorf("Wait with a 400ms --timeout ended after %v, want its whole timeout", d)
+	}
+	// GETs of 300ms: 4 of them in 1.1s, all on the one URL.
+	if o, g := b.counts(); o != 1 || g != 4 {
+		t.Errorf("%d OPTIONS and %d GETs, want 1 and 4", o, g)
+	}
+}
+
+// A wait the watcher cancels keeps the realtime URL: the watcher cancels
+// one whenever it reads the feed, every minute or so.
+func TestWaitCancelKeepsURL(t *testing.T) {
+	b, s := newFakeBox(t)
+	ctx := context.Background()
+	b.hold = true
+	cursor, err := s.Cursor(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 3 {
+		cctx, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
+		err := s.Wait(cctx, cursor, time.Minute)
+		cancel()
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("cancelled Wait: %v", err)
+		}
+	}
+	if o, g := b.counts(); o != 1 || g != 3 {
+		t.Errorf("%d OPTIONS and %d GETs, want 1 and 3", o, g)
+	}
+}
+
+// An error from the realtime server's URL leaves out its query, which
+// holds the subscription's channel.
+func TestPollErrorHidesQuery(t *testing.T) {
+	_, s := newFakeBox(t)
+	rt := &realtime{url: "http://127.0.0.1:1/subscribe?channel=secretchannel"}
+	_, err := s.poll(context.Background(), rt, "42", time.Second)
+	if err == nil {
+		t.Fatal("poll to a closed port succeeded")
+	}
+	if strings.Contains(err.Error(), "secretchannel") || strings.Contains(err.Error(), "stream_position") {
+		t.Errorf("error shows the query: %v", err)
 	}
 }
 

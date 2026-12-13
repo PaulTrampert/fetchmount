@@ -345,10 +345,6 @@ func change(ev api.Event) service.Change {
 // same cursor again and again, so a second wait on a cursor that has
 // already ended one with new_change first pauses for repeatPause.
 
-// pollMargin is kept between a wait and rclone's --timeout, after which
-// rclone's HTTP transport gives up waiting for a reply.
-const pollMargin = 10 * time.Second
-
 var (
 	// repeatPause is how long a wait on a cursor that already ended a
 	// wait with new_change pauses before polling.
@@ -356,8 +352,9 @@ var (
 	// minReconnect is how long a GET must have been held for a reconnect
 	// to be taken as the server's routine timeout. One answered sooner
 	// fails the wait, so a server that asks for it at once can't make the
-	// watcher spin.
-	minReconnect = time.Second
+	// watcher spin. It is pCloud's minBlock, for the same reason: a long
+	// poll that comes back within seconds didn't wait.
+	minReconnect = 5 * time.Second
 )
 
 // realtime is a realtime server, as OPTIONS /events gives it.
@@ -463,6 +460,10 @@ func (s *Service) poll(ctx context.Context, rt *realtime, cursor string, d time.
 	resp, err := client.Do(req)
 	if err == nil {
 		err = decode(resp, &r)
+	} else if ue := (*url.Error)(nil); errors.As(err, &ue) {
+		// The watcher logs the error. The query holds the channel that
+		// identifies the subscription: leave it out.
+		ue.URL = u.Scheme + "://" + u.Host + u.Path
 	}
 	switch {
 	case ctx.Err() != nil:
@@ -477,8 +478,13 @@ func (s *Service) poll(ctx context.Context, rt *realtime, cursor string, d time.
 
 // Wait implements service.Waiter with Box's long polling.
 func (s *Service) Wait(ctx context.Context, cursor string, timeout time.Duration) error {
-	if s.maxWait > 0 && timeout > s.maxWait-pollMargin {
-		timeout = max(s.maxWait-pollMargin, s.maxWait/2)
+	// rclone's HTTP transport gives up on a reply after --timeout, so no
+	// GET is held longer than 3/4 of it (as pCloud's blocked calls); the
+	// wait as a whole keeps its timeout. Not below minReconnect, though:
+	// shorter GETs would make the wait spin with a --timeout that small.
+	var perGET time.Duration
+	if s.maxWait > 0 {
+		perGET = max(s.maxWait*3/4, minReconnect)
 	}
 	deadline := time.Now().Add(timeout)
 	s.mu.Lock()
@@ -505,10 +511,17 @@ func (s *Service) Wait(ctx context.Context, cursor string, timeout time.Duration
 		if rt.timeout > 0 && rt.timeout < d {
 			d = rt.timeout
 		}
+		if perGET > 0 && perGET < d {
+			d = perGET
+		}
 		start := time.Now()
 		msg, err := s.poll(ctx, rt, cursor, d)
 		if err != nil {
-			s.dropServer(rt)
+			// A wait the watcher cancelled (it does whenever it reads the
+			// feed) says nothing against the URL: keep it.
+			if ctx.Err() == nil {
+				s.dropServer(rt)
+			}
 			return err
 		}
 		switch msg {
@@ -518,8 +531,9 @@ func (s *Service) Wait(ctx context.Context, cursor string, timeout time.Duration
 			s.mu.Unlock()
 			return nil
 		case "":
-			// retry_timeout passed without a reply, which Box's guide
-			// says to retry; or the wait's own time is up.
+			// retry_timeout (or the cap from --timeout) passed without a
+			// reply, which Box's guide says to retry; or the wait's own
+			// time is up.
 		case "reconnect":
 			s.dropServer(rt)
 			if time.Since(start) < minReconnect {
