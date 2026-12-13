@@ -61,7 +61,7 @@ func (m *Manager) Closed(id int64) {
 func (m *Manager) use(id int64, t time.Time) (open, since bool) {
 	m.amu.Lock()
 	defer m.amu.Unlock()
-	return m.opens[id] > 0, !t.IsZero() && m.touched[id].After(t)
+	return m.opens[id] > 0, !t.IsZero() && (m.touched[id].After(t) || m.flushing[id].After(t))
 }
 
 // FlushAccessTimes writes the files' last use times collected since the
@@ -69,32 +69,42 @@ func (m *Manager) use(id int64, t time.Time) (open, since bool) {
 // so a file's time is written at most that often, and never on the read
 // path (PLAN.md §8.9).
 func (m *Manager) FlushAccessTimes(ctx context.Context) error {
+	m.fmu.Lock()
+	defer m.fmu.Unlock()
 	m.amu.Lock()
 	times := m.touched
 	m.touched = map[int64]time.Time{}
+	m.flushing = times
 	m.amu.Unlock()
 	err := m.db.SetAccessTimes(ctx, times)
+	m.amu.Lock()
+	defer m.amu.Unlock()
+	m.flushing = nil
 	if err != nil {
 		// Kept for the next try, unless used again since.
-		m.amu.Lock()
 		for id, t := range times {
 			if m.touched[id].Before(t) {
 				m.touched[id] = t
 			}
 		}
-		m.amu.Unlock()
 	}
 	return err
 }
 
 // UsageOf reports the space node id takes on this device, and each of
 // its direct children (store.DB.UsageOf). Last uses not yet written to
-// the DB count, so the times are the ones the size limit goes by.
+// the DB count, those a flush is writing included, so the times are the
+// ones the size limit goes by.
 func (m *Manager) UsageOf(ctx context.Context, id int64, localOnly bool) (store.UsageEntry, []store.UsageEntry, error) {
 	m.amu.Lock()
-	touched := make(map[int64]time.Time, len(m.touched))
-	for k, t := range m.touched {
+	touched := make(map[int64]time.Time, len(m.touched)+len(m.flushing))
+	for k, t := range m.flushing {
 		touched[k] = t
+	}
+	for k, t := range m.touched {
+		if t.After(touched[k]) {
+			touched[k] = t
+		}
 	}
 	m.amu.Unlock()
 	return m.db.UsageOf(ctx, id, touched, localOnly)

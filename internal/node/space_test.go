@@ -388,3 +388,25 @@ func TestUsageOf(t *testing.T) {
 		t.Errorf("free: %+v %v", res, err)
 	}
 }
+
+// A use stays visible while FlushAccessTimes writes it: taken out of
+// touched, not yet in the DB.
+func TestUsageOfDuringFlush(t *testing.T) {
+	e := setup(t)
+	ctx := context.Background()
+	e.db.ApplyListing(ctx, store.RootID, []store.Entry{{Name: "a.txt", Kind: store.KindFile, Size: 5, MTime: mt}})
+	e.hydrate(t, "a.txt", "hello")
+	id := e.id(t, "a.txt")
+	used := time.Now().Add(time.Hour).Truncate(time.Second) // after hydrate's own use
+	e.m.amu.Lock()
+	e.m.flushing = map[int64]time.Time{id: used}
+	e.m.amu.Unlock()
+
+	self, _, err := e.m.UsageOf(ctx, store.RootID, false)
+	if err != nil || !self.LastAccess.Equal(used) {
+		t.Errorf("last use %v, %v; want %v", self.LastAccess, err, used)
+	}
+	if _, since := e.m.use(id, used.Add(-time.Second)); !since {
+		t.Error("the size limit misses the use being flushed")
+	}
+}
