@@ -204,3 +204,22 @@ func BenchmarkUsageOf(b *testing.B) {
 	}
 }
 
+// localOnly keeps a folder whose only downloaded files are empty: it has
+// local files, if no local bytes.
+func TestUsageOfLocalOnlyEmptyFiles(t *testing.T) {
+	ctx := context.Background()
+	d := openTest(t)
+	d.ApplyListing(ctx, RootID, []Entry{{Name: "empty", Kind: KindDir}, {Name: "stubs", Kind: KindDir}})
+	e, _ := d.Lookup(ctx, RootID, "empty")
+	s, _ := d.Lookup(ctx, RootID, "stubs")
+	d.ApplyListing(ctx, e.ID, []Entry{{Name: ".keep", Kind: KindFile}})
+	d.ApplyListing(ctx, s.ID, []Entry{{Name: "x", Kind: KindFile, Size: 3}})
+	keep, _ := d.Lookup(ctx, e.ID, ".keep")
+	if err := d.Update(ctx, func(tx *Tx) error { return tx.MarkHydrated(keep.ID, Version{}, "") }); err != nil {
+		t.Fatal(err)
+	}
+	_, kids, err := d.UsageOf(ctx, RootID, nil, true)
+	if err != nil || len(kids) != 1 || kids[0].Name != "empty" || kids[0].LocalFiles != 1 {
+		t.Errorf("local only: %+v, %v", kids, err)
+	}
+}

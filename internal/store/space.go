@@ -343,7 +343,7 @@ const usageOf = `
 	  FROM per
 	  UNION ALL
 	  SELECT 1, top, size, local, pinned, freeable, missing, files, local_files, access
-	  FROM per WHERE top != 0 AND (NOT :lo OR local > 0)
+	  FROM per WHERE top != 0 AND (NOT :lo OR local_files > 0)
 	)
 	SELECT s.g, s.id, n.name, n.kind = 'dir', s.size, s.local, s.pinned, s.freeable, s.missing,
 	  s.files, s.local_files, s.access
