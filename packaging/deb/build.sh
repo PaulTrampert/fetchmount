@@ -131,11 +131,13 @@ plugins are in their own packages."
 
 # The tray's imports: PySide6 (QtCore, QtGui, QtWidgets, shiboken6, which
 # python3-pyside6.qtcore pulls in) and dbus-python with its GLib main loop.
+# Qt's SVG plugins, which PySide6 doesn't bring, draw the icons and the
+# About window's hero (#148).
 # fetchmount_fm.py, which the GTK extensions share, is here too; its
 # GObject introspection dependency is on the extensions.
 stage tray fetchmount-tray
 package fetchmount-tray all \
-  "fetchmount (= $version), python3, python3-pyside6.qtcore, python3-pyside6.qtgui, python3-pyside6.qtwidgets, python3-dbus" \
+  "fetchmount (= $version), python3, python3-pyside6.qtcore, python3-pyside6.qtgui, python3-pyside6.qtwidgets, python3-dbus, qt6-svg-plugins" \
   "Suggests: gnome-shell-extension-appindicator" \
   "tray app for fetchmount" \
   "$about
