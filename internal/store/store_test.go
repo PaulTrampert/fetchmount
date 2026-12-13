@@ -8,7 +8,7 @@ import (
 	"time"
 )
 
-func openTest(t *testing.T) *DB {
+func openTest(t testing.TB) *DB {
 	t.Helper()
 	d, err := Open(filepath.Join(t.TempDir(), "meta.db"))
 	if err != nil {

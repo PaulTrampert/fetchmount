@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"encoding/json"
 	"strconv"
-	"strings"
 	"time"
 )
 
@@ -216,9 +215,10 @@ type UsageEntry struct {
 // last uses not yet written to the DB, which count as well.
 //
 // It is one statement, so the answer is a consistent snapshot. Each
-// file's pin and remote path are carried down from id rather than
-// looked up per file: for 100k files below id it takes a few hundred
-// milliseconds, a folder of 1000 a few.
+// file's pin, remote path and outbox state are carried down from id
+// rather than looked up per file: for 50k files below id it takes about
+// 150 ms whether or not thousands of ops wait in the outbox
+// (BenchmarkUsageOf), a folder of 1000 a few milliseconds.
 func (d *DB) UsageOf(ctx context.Context, id int64, touched map[int64]time.Time, localOnly bool) (self UsageEntry, children []UsageEntry, err error) {
 	tj, err := json.Marshal(touchedJSON(touched))
 	if err != nil {
@@ -270,9 +270,18 @@ func touchedJSON(touched map[int64]time.Time) map[string]int64 {
 // node's pin, remote path and top: the direct child of id it is in (0
 // for id itself). per adds up what each file counts for by top, and
 // sums gives id's totals (g = 0, from the per rows) and the children's
-// (g = 1). The outbox check is the one Free makes (Tx.Touching), only
-// for files that would otherwise be freeable.
-var usageOf = `
+// (g = 1).
+//
+// A file that would otherwise be freeable is kept if an outbox op
+// touches it, as Free checks (Tx.Touching): an op at the file, above it
+// or below it. Testing that per file would scan the outbox for each one,
+// so it is worked out once: oppaths holds every op's path and
+// destination, opprefix those and all their ancestors. down carries
+// busy, an op at some node above (one of id's ancestors is checked
+// once, below id each node's parent is looked up in oppaths), and a file
+// is busy if that is set or its own path is in opprefix (an op at the
+// file or below it, which happens when a file replaced a directory).
+const usageOf = `
 	WITH RECURSIVE
 	up(id, parent_id, pinned, depth) AS (
 	  SELECT id, parent_id, pinned, 0 FROM nodes WHERE id = :id
@@ -288,16 +297,28 @@ var usageOf = `
 	touched(id, at) AS MATERIALIZED (
 	  SELECT CAST(key AS INTEGER), value FROM json_each(:touched)
 	),
-	down(id, top, kind, state, size, local_only, on_remote, last_access, pin, rpath) AS (
-	  SELECT id, 0, kind, state, size, local_only, on_remote, last_access,
-	    coalesce((SELECT pinned FROM up WHERE pinned != 0 ORDER BY depth LIMIT 1), 0) = 1,
+	oppaths(p) AS MATERIALIZED (
+	  SELECT path FROM outbox UNION SELECT path2 FROM outbox WHERE path2 != ''
+	),
+	opprefix(p) AS (
+	  SELECT p FROM oppaths
+	  UNION
+	  SELECT rtrim(rtrim(p, replace(p, '/', '')), '/') FROM opprefix WHERE instr(p, '/') > 0
+	),
+	start(pin, rpath) AS MATERIALIZED (
+	  SELECT coalesce((SELECT pinned FROM up WHERE pinned != 0 ORDER BY depth LIMIT 1), 0) = 1,
 	    coalesce((SELECT group_concat(rname, '/' ORDER BY depth DESC) FROM anc WHERE id != :root), '')
-	  FROM nodes WHERE id = :id
+	),
+	down(id, top, kind, state, size, local_only, on_remote, last_access, pin, rpath, busy) AS (
+	  SELECT n.id, 0, n.kind, n.state, n.size, n.local_only, n.on_remote, n.last_access, s.pin, s.rpath,
+	    EXISTS (SELECT 1 FROM oppaths o WHERE substr(s.rpath, 1, length(o.p) + 1) = o.p || '/')
+	  FROM nodes n, start s WHERE n.id = :id
 	  UNION ALL
 	  SELECT n.id, CASE d.top WHEN 0 THEN n.id ELSE d.top END, n.kind, n.state, n.size, n.local_only,
 	    n.on_remote, n.last_access,
 	    CASE n.pinned WHEN 1 THEN 1 WHEN -1 THEN 0 ELSE d.pin END,
-	    CASE d.rpath WHEN '' THEN coalesce(n.remote_name, n.name) ELSE d.rpath || '/' || coalesce(n.remote_name, n.name) END
+	    CASE d.rpath WHEN '' THEN coalesce(n.remote_name, n.name) ELSE d.rpath || '/' || coalesce(n.remote_name, n.name) END,
+	    d.busy OR d.rpath IN (SELECT p FROM oppaths)
 	  FROM nodes n JOIN down d ON n.parent_id = d.id
 	),
 	per(top, size, local, pinned, freeable, missing, files, local_files, access) AS MATERIALIZED (
@@ -306,7 +327,7 @@ var usageOf = `
 	    sum(CASE WHEN d.kind = 'file' AND d.state != 'stub' THEN d.size ELSE 0 END),
 	    sum(CASE WHEN d.kind = 'file' AND d.state != 'stub' AND d.pin THEN d.size ELSE 0 END),
 	    sum(CASE WHEN d.kind = 'file' AND d.state = 'clean' AND d.local_only = 0 AND d.on_remote = 1 AND NOT d.pin THEN
-	      CASE WHEN EXISTS (SELECT 1 FROM outbox WHERE ` + strings.ReplaceAll(touching, ":p", "d.rpath") + `) THEN 0 ELSE d.size END
+	      CASE WHEN d.busy OR d.rpath IN (SELECT p FROM opprefix) THEN 0 ELSE d.size END
 	    ELSE 0 END),
 	    sum(CASE WHEN d.kind = 'file' AND d.state = 'stub' AND d.local_only = 0 AND d.pin THEN d.size ELSE 0 END),
 	    sum(d.kind = 'file'),
