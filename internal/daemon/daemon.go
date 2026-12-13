@@ -40,6 +40,11 @@ import (
 // MetaRemote records which remote a DB was built from.
 const MetaRemote = "remote"
 
+// MetaNetworkMount is set once the daemon has added the profile's folder to
+// KDE's network_mounts (indexers.Exclude): profile remove takes the entry
+// out only then, since the user may have listed the folder themselves.
+const MetaNetworkMount = "kde_network_mount"
+
 // MetaTraits keeps the remote's traits (remote.Traits, as JSON) from the
 // last connection.
 const MetaTraits = "remote_traits"
@@ -104,7 +109,11 @@ func Run(ctx context.Context, o Options) error {
 		return err
 	}
 	// Before the mount, so an indexer never starts on it (PLAN.md §8.3).
-	indexers.Exclude(ctx, p.Local, log)
+	if indexers.Exclude(ctx, p.Local, log) {
+		if err := db.SetMeta(ctx, MetaNetworkMount, "1"); err != nil {
+			log.Warn("could not record the network_mounts entry (profile remove will leave it)", "err", err)
+		}
+	}
 	back, err := backing.Open(p.Local)
 	if err != nil {
 		return err
