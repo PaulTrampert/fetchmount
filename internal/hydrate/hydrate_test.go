@@ -331,6 +331,62 @@ func TestStalledDownloadGivesSlotBack(t *testing.T) {
 	}
 }
 
+// A read's download is tagged as foreground and a pin's isn't (#137):
+// queued for the remote's only slot, the read's goes first, though the
+// pin's asked earlier.
+func TestReadDownloadGoesFirst(t *testing.T) {
+	e := setup(t, 10*time.Second)
+	lim := remote.NewLimited(e.r, 1)
+	e.h.r = lim
+	ctx := context.Background()
+	_, release, err := remote.Hold(ctx, lim)
+	if err != nil {
+		t.Fatal(err)
+	}
+	type open struct {
+		path string
+		fg   bool
+	}
+	var mu sync.Mutex
+	var opens []open
+	e.r.SetFault(func(ctx context.Context, op, p string) error {
+		if op == remotetest.OpOpen {
+			mu.Lock()
+			opens = append(opens, open{p, remote.IsForeground(ctx)})
+			mu.Unlock()
+		}
+		return nil
+	})
+	waiting := func(n int) {
+		t.Helper()
+		for deadline := time.Now().Add(5 * time.Second); lim.Waiting() != n; time.Sleep(time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatalf("%d downloads waiting for a slot, want %d", lim.Waiting(), n)
+			}
+		}
+	}
+	pin := make(chan error, 1)
+	go func() { pin <- e.h.Ensure(ctx, e.id(t, "d/b.bin")) }() // as space's keeper does
+	waiting(1)
+	read := make(chan error, 1)
+	go func() { read <- e.h.Ensure(remote.Foreground(ctx), e.id(t, "a.txt")) }() // as the mount does
+	waiting(2)
+	release()
+	if err := <-read; err != nil {
+		t.Fatalf("read: %v", err)
+	}
+	if err := <-pin; err != nil {
+		t.Fatalf("pin: %v", err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	want := []open{{"a.txt", true}, {"d/b.bin", false}}
+	if len(opens) != len(want) || opens[0] != want[0] || opens[1] != want[1] {
+		t.Errorf("downloads (path, foreground) = %v, want %v", opens, want)
+	}
+	waitSlotsFree(t, lim)
+}
+
 func waitSlotsFree(t *testing.T, lim *remote.Limited) {
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)

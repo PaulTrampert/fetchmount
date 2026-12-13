@@ -267,9 +267,16 @@ func (w *Walker) worker(ctx context.Context) {
 			w.mu.Unlock()
 			return
 		}
+		// Someone waits on this listing (WaitListed: a program opening the
+		// folder through the mount), so it goes ahead of background calls
+		// for a slot of the remote's limit, like a read's download (#137).
+		lctx := ctx
+		if len(w.waiters[id]) > 0 {
+			lctx = remote.Foreground(ctx)
+		}
 		w.mu.Unlock()
 
-		err := w.listDir(ctx, id)
+		err := w.listDir(lctx, id)
 
 		w.mu.Lock()
 		delete(w.inflight, id)

@@ -34,6 +34,7 @@ import (
 	"github.com/PaulTrampert/fetchmount/internal/conn"
 	nodemgr "github.com/PaulTrampert/fetchmount/internal/node"
 	"github.com/PaulTrampert/fetchmount/internal/nohydrate"
+	"github.com/PaulTrampert/fetchmount/internal/remote"
 	"github.com/PaulTrampert/fetchmount/internal/status"
 	"github.com/PaulTrampert/fetchmount/internal/store"
 )
@@ -737,7 +738,9 @@ func (n *node) fileLocked(ctx context.Context, h *handle) (*os.File, syscall.Err
 			n.fsys.opts.Log.Info("download on first read", "node", n.id, "pid", caller.Pid, "thread", p.Comm, "main", p.Main, "program", p.String())
 		}
 	}
-	if err := n.fsys.opts.Hydrator.Ensure(ctx, n.id); err != nil {
+	// A program is waiting on this read: its download goes ahead of
+	// background work queued for the remote (#137).
+	if err := n.fsys.opts.Hydrator.Ensure(remote.Foreground(ctx), n.id); err != nil {
 		if !errors.Is(err, context.Canceled) {
 			n.fsys.opts.Log.Warn("read of stub failed", "node", n.id, "err", err)
 			h.err = errno(err)
@@ -913,8 +916,9 @@ func (n *node) Setattr(ctx context.Context, fh fs.FileHandle, in *fuse.SetAttrIn
 			return e
 		}
 		if sn.State == store.StateStub && size != 0 {
-			// Keeping part of the content means having it first.
-			if err := n.fsys.opts.Hydrator.Ensure(ctx, n.id); err != nil {
+			// Keeping part of the content means having it first, while
+			// the program waits (#137).
+			if err := n.fsys.opts.Hydrator.Ensure(remote.Foreground(ctx), n.id); err != nil {
 				return errno(err)
 			}
 		}

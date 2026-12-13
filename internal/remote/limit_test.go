@@ -415,3 +415,153 @@ func TestAbandonWithoutStuckCall(t *testing.T) {
 	}
 	release()
 }
+
+// queueHold starts a Hold on l that waits for a slot, once the calls
+// queued before it are waiting, and returns a channel that gets the
+// Hold's release function once it has a slot.
+func queueHold(t *testing.T, ctx context.Context, l *remote.Limited) <-chan func() {
+	t.Helper()
+	before := l.Waiting()
+	got := make(chan func(), 1)
+	go func() {
+		_, release, err := remote.Hold(ctx, l)
+		if err != nil {
+			t.Errorf("Hold: %v", err)
+			return
+		}
+		got <- release
+	}()
+	waitFor(t, "the call to wait for a slot", func() bool { return l.Waiting() == before+1 })
+	return got
+}
+
+// next returns the release function of whichever queued Hold has a slot
+// now, which must be exactly one of them.
+func next(t *testing.T, names []string, qs ...<-chan func()) (string, func()) {
+	t.Helper()
+	deadline := time.After(5 * time.Second)
+	for {
+		for i, q := range qs {
+			select {
+			case release := <-q:
+				return names[i], release
+			default:
+			}
+		}
+		select {
+		case <-deadline:
+			t.Fatal("no waiting call got the slot")
+		case <-time.After(time.Millisecond):
+		}
+	}
+}
+
+// A foreground call gets the next free slot ahead of background calls
+// that have waited longer (#137); calls of the same kind keep their order.
+func TestLimitedForegroundFirst(t *testing.T) {
+	l := remote.NewLimited(remotetest.New(), 1)
+	bg := context.Background()
+	fg := remote.Foreground(bg)
+	if remote.IsForeground(bg) || !remote.IsForeground(fg) {
+		t.Fatal("Foreground doesn't mark the context")
+	}
+	_, release, err := remote.Hold(bg, l)
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := []string{"background 1", "background 2", "foreground 1", "foreground 2"}
+	qs := []<-chan func(){
+		queueHold(t, bg, l),
+		queueHold(t, bg, l),
+		queueHold(t, fg, l),
+		queueHold(t, fg, l),
+	}
+	want := []string{"foreground 1", "foreground 2", "background 1", "background 2"}
+	for _, w := range want {
+		release()
+		var name string
+		name, release = next(t, names, qs...)
+		if name != w {
+			t.Fatalf("%s got the slot, want %s", name, w)
+		}
+		if n := l.InFlight(); n != 1 {
+			t.Fatalf("%d slots taken, want 1", n)
+		}
+	}
+	release()
+	if n, w := l.InFlight(), l.Waiting(); n != 0 || w != 0 {
+		t.Fatalf("%d slots taken, %d waiting; want 0 and 0", n, w)
+	}
+}
+
+// Background calls run when no foreground call is waiting, including
+// when the only foreground call gave up waiting.
+func TestLimitedBackgroundRunsWithoutForeground(t *testing.T) {
+	l := remote.NewLimited(remotetest.New(), 1)
+	bg := context.Background()
+	_, release, err := remote.Hold(bg, l)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := queueHold(t, bg, l)
+	fctx, cancel := context.WithCancel(remote.Foreground(bg))
+	gaveUp := make(chan error, 1)
+	go func() {
+		_, _, err := remote.Hold(fctx, l)
+		gaveUp <- err
+	}()
+	waitFor(t, "the foreground call to wait", func() bool { return l.Waiting() == 2 })
+	cancel()
+	if err := <-gaveUp; !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled foreground Hold: %v", err)
+	}
+	if w := l.Waiting(); w != 1 {
+		t.Fatalf("%d calls waiting after the foreground one gave up, want 1", w)
+	}
+	release()
+	_, release = next(t, []string{"background"}, b)
+	release()
+	if n, w := l.InFlight(), l.Waiting(); n != 0 || w != 0 {
+		t.Fatalf("%d slots taken, %d waiting; want 0 and 0", n, w)
+	}
+
+	// With no slot taken, a background call doesn't wait at all.
+	if _, err := l.Stat(bg, "missing"); !errors.Is(err, remote.ErrNotFound) {
+		t.Fatalf("Stat: %v", err)
+	}
+}
+
+// Many callers of both kinds, some giving up, never take more than the
+// limit and leave no slot taken (run with -race).
+func TestLimitedPriorityStress(t *testing.T) {
+	f := remotetest.New()
+	f.AddDir("d")
+	g := newGate()
+	f.SetFault(g.hook)
+	l := remote.NewLimited(f, 3)
+	close(g.release)
+	var wg sync.WaitGroup
+	for i := range 200 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			ctx := context.Background()
+			if i%2 == 0 {
+				ctx = remote.Foreground(ctx)
+			}
+			if i%5 == 0 {
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithTimeout(ctx, time.Duration(i%3)*time.Microsecond)
+				defer cancel()
+			}
+			l.List(ctx, "d")
+		}()
+	}
+	wg.Wait()
+	if p := g.peak(); p > 3 {
+		t.Fatalf("%d calls ran at once, limit 3", p)
+	}
+	if n, w := l.InFlight(), l.Waiting(); n != 0 || w != 0 {
+		t.Fatalf("%d slots taken, %d waiting; want 0 and 0", n, w)
+	}
+}

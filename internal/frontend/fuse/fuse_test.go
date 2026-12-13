@@ -34,6 +34,7 @@ import (
 	nodemgr "github.com/PaulTrampert/fetchmount/internal/node"
 	"github.com/PaulTrampert/fetchmount/internal/nohydrate"
 	"github.com/PaulTrampert/fetchmount/internal/outbox"
+	"github.com/PaulTrampert/fetchmount/internal/remote"
 	"github.com/PaulTrampert/fetchmount/internal/remote/remotetest"
 	"github.com/PaulTrampert/fetchmount/internal/store"
 	"github.com/PaulTrampert/fetchmount/internal/walker"
@@ -391,6 +392,51 @@ func TestReadHydrates(t *testing.T) {
 	}
 	if n := e.r.Calls(remotetest.OpOpen, "docs/deep/er/file.bin"); n != 1 {
 		t.Errorf("file.bin downloaded %d times", n)
+	}
+}
+
+// foregroundRecorder records, for each node the mount asks to download,
+// whether it asked with a foreground context.
+type foregroundRecorder struct {
+	Hydrator
+	mu sync.Mutex
+	fg map[int64]bool
+}
+
+func (r *foregroundRecorder) Ensure(ctx context.Context, id int64) error {
+	r.mu.Lock()
+	r.fg[id] = remote.IsForeground(ctx)
+	r.mu.Unlock()
+	return r.Hydrator.Ensure(ctx, id)
+}
+
+// A download for a read, or for a truncation that keeps part of a file,
+// is one a program waits on: it gets the remote's next free slot ahead of
+// background work (#137).
+func TestReadDownloadsAreForeground(t *testing.T) {
+	rec := &foregroundRecorder{fg: map[int64]bool{}}
+	e := mountWith(t, true, func(o *Options) {
+		rec.Hydrator = o.Hydrator
+		o.Hydrator = rec
+	})
+	if _, err := os.ReadFile(e.p("hello.txt")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Truncate(e.p("docs/report.md"), 3); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	for _, rel := range []string{"hello.txt", "docs/report.md"} {
+		n, err := e.db.LookupPath(ctx, rel)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rec.mu.Lock()
+		fg, asked := rec.fg[n.ID]
+		rec.mu.Unlock()
+		if !asked || !fg {
+			t.Errorf("%s: download asked %v, foreground %v; want both", rel, asked, fg)
+		}
 	}
 }
 
