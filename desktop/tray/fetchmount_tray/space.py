@@ -144,6 +144,7 @@ class SpaceWindow(QWidget):
         for c in range(1, len(COLUMNS)):
             head.setSectionResizeMode(c, QHeaderView.ResizeMode.ResizeToContents)
         outer.addWidget(self.tree, 1)
+        self.tree.setFocus()
         self.message = QLabel()
         self.message.setObjectName("message")
         self.message.setWordWrap(True)
@@ -252,14 +253,16 @@ class SpaceWindow(QWidget):
             parent = name.parent() or self.model.invisibleRootItem()
             cells = [parent.child(name.row(), c) for c in range(len(COLUMNS))]
         pin = u.pin_state(bool(name.data(PINNED)))
+        # Nothing on this device, or nothing to free: blank, not "0 bytes",
+        # so the sizes that matter stand out.
         loc = u.local_state()
         values = [
             (u.name, (not u.dir, u.name.lower())),
             (state.size_text(u.size), u.size),
-            (state.size_text(u.local), u.local),
+            (state.size_text(u.local) if u.local else "", u.local),
             (loc, STATE_ORDER[loc]),
             (pin, STATE_ORDER[pin]),
-            (state.size_text(u.freeable), u.freeable),
+            (state.size_text(u.freeable) if u.freeable else "", u.freeable),
             (state.last_used_text(u.last_access), u.last_access),
         ]
         if u.path != self.root:  # the root is named when it's added
@@ -360,8 +363,14 @@ class SpaceWindow(QWidget):
 
     def _context_menu(self, pos: QPoint) -> None:
         m = self.menu()
-        if m is not None:
-            m.popup(self.tree.viewport().mapToGlobal(pos))
+        if m is None:
+            return
+        at = self.tree.indexAt(pos)
+        if not at.isValid() or not self.tree.selectionModel().isSelected(at.siblingAtColumn(NAME)):
+            # From the keyboard (the Menu key): at the current row.
+            r = self.tree.visualRect(self.tree.currentIndex())
+            pos = QPoint(r.left() + 24, r.bottom())
+        m.popup(self.tree.viewport().mapToGlobal(pos))
 
     def pin(self, paths: list[str], on: bool) -> None:
         p = self.daemons.profiles.get(self.bus_name)

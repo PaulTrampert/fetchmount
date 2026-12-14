@@ -84,7 +84,7 @@ class SpaceTest(unittest.TestCase):
         # Local only by default; largest on this device first.
         self.assertEqual(self.shown(""), ["docs", "Photos"])
         self.assertEqual(self.cells("")[:5], ["Cloud", "10 GiB", "3 GiB", "Partly", "Partly"])
-        self.assertEqual(self.cells("Photos")[:6], ["Photos", "4 GiB", "1 GiB", "Partly", "Yes", "0 bytes"])
+        self.assertEqual(self.cells("Photos")[:6], ["Photos", "4 GiB", "1 GiB", "Partly", "Yes", ""])
         self.assertTrue(self.cells("Photos")[6].endswith(" ago"))
         self.assertEqual(self.cells("docs")[3:5], ["Yes", "No"])
         # Children load when the folder is opened; a pinned folder's are
@@ -105,7 +105,7 @@ class SpaceTest(unittest.TestCase):
         self.win.local_box.setChecked(False)
         until("cloud-only listed", lambda: self.item("archive") is not None)
         self.assertEqual(sorted(self.shown("")), ["Photos", "archive", "docs", "empty.txt"])
-        self.assertEqual(self.cells("archive")[3:5], ["No", "No"])
+        self.assertEqual(self.cells("archive")[2:6], ["", "No", "No", ""])  # zeros blank
         self.assertEqual(self.cells("archive")[6], "unknown")
         self.win.pinned_box.setChecked(True)
         until("pins", lambda: self.item("Photos").data(space.PINNED))
