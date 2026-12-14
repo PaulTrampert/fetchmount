@@ -45,7 +45,11 @@ setup)
   ;;
 open)
   insession $S/demo/pointer.sh move 1200 700   # no hover highlight on a row
-  $T activate
+  if [ "$(cat /etc/fetchmount-test-desktop)" = plasma ]; then
+    $T activate
+  else
+    $T click "Open fetchmount…"   # GNOME: a click only opens the menu
+  fi
   $A wait $APP button "Add Folder…"
   $A do $APP button "What's Using Space…"
   $A wait $APP "table cell" Documents
