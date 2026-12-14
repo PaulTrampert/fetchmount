@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (QDialog, QDialogButtonBox, QFrame, QHBoxLayout, Q
 from . import cli, providers, state
 from .conflicts import ConflictWindow
 from .daemons import Daemons
+from .space import SpaceWindow
 from .state import Folder, Problem
 
 log = logging.getLogger("fetchmount-tray")
@@ -156,9 +157,21 @@ class FolderRow(QFrame):
         status.setObjectName("status")
         text.addWidget(status)
         if f.usage():
+            line = QHBoxLayout()
+            text.addLayout(line)
             usage = QLabel(f.usage())
             usage.setObjectName("usage")
-            text.addWidget(usage)
+            line.addWidget(usage)
+            if f.live is not None:
+                # What makes up that space: the space view needs the
+                # daemon, as GetUsage reads its database.
+                space = QPushButton("What's Using Space…")
+                space.setObjectName("space")
+                space.setFlat(True)
+                space.setCursor(Qt.CursorShape.PointingHandCursor)
+                space.clicked.connect(lambda: self.act("space"))
+                line.addWidget(space)
+            line.addStretch(1)
         for p in problems:
             text.addWidget(ProblemLine(p))
         where = QLabel(f"{f.account(prov.label if prov else '')} · {f.remote_path}  →  "
@@ -294,6 +307,7 @@ class MainWindow(QWidget):
         self._render_due = False  # a render waits for a row's menu to close
         self._pending_signin = ""
         self.dialog: QDialog | None = None  # the dialog open over the window
+        self.spaces: dict[str, SpaceWindow] = {}  # space views, by daemon bus name
         self.setObjectName("fetchmount-window")
         self.setWindowTitle("fetchmount")
         self.setWindowIcon(QIcon.fromTheme("fetchmount"))
@@ -471,6 +485,8 @@ class MainWindow(QWidget):
             self.daemons.sync_now(f.live)
         elif what == "activity" and f.live is not None:
             self.open_dialog(ActivityDialog(f.live, self))
+        elif what == "space" and f.live is not None:
+            self.space(f.live)
         elif what == "signin":
             from .edit import sign_in_again
             sign_in_again(self, f, prov)
@@ -480,6 +496,17 @@ class MainWindow(QWidget):
         elif what == "remove":
             from .edit import RemoveDialog
             self.open_dialog(RemoveDialog(self, f))
+
+    def space(self, live: state.Profile) -> SpaceWindow:
+        """The profile's space view: one window per profile, shown again
+        (and read again) when it is open already."""
+        w = self.spaces.get(live.bus_name)
+        if w is None:
+            w = self.spaces[live.bus_name] = SpaceWindow(self.daemons, live.bus_name, live.local, live.name)
+        else:
+            w.reload()
+        w.present()
+        return w
 
     def open_dialog(self, d: QDialog) -> QDialog:
         """Show a dialog over the window without blocking (window-modal)."""

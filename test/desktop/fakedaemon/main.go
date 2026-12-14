@@ -13,9 +13,14 @@
 //	full <0|1>                      whether the account is full (quota_full)
 //	event <kind> <path> [error…]    add an activity event
 //	status <path> <status>          a file's status (signals StatusChanged)
-//	pinned <path> <0|1>             whether a path is pinned (GetStatus flags)
+//	pinned <path> <0|1>             whether a path is pinned (GetStatus flags;
+//	                                paths below it are too, unless set apart)
 //	kept <path> <reason>            Free leaves path downloaded, saying why
 //	web <path> <url>                WebURL's answer for path (else an error)
+//	usage <path> <dir 0|1> <size> <local> <pinned> <freeable> <pinned_missing> <files> <local_files> <last_access>
+//	                                GetUsage's entry for path (relative, "" for
+//	                                the root); a folder's children are the
+//	                                entries below it
 //
 // Calls it received are printed as "call <method> <args>".
 package main
@@ -28,6 +33,8 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"path"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -52,6 +59,7 @@ type fake struct {
 	pinned    map[string]bool
 	kept      []node.Kept
 	web       map[string]string // WebURL's answers
+	usage     map[string]store.UsageEntry
 	info      map[string]any
 	svc       *dbusapi.Service
 }
@@ -67,7 +75,20 @@ func (f *fake) Status(ctx context.Context, rel string) (string, status.Flags, er
 	if !ok {
 		return "", status.Flags{}, store.ErrNotFound
 	}
-	return st, status.Flags{Conflict: st == "conflict", Pinned: f.pinned[rel]}, nil
+	return st, status.Flags{Conflict: st == "conflict", Pinned: f.pinnedLocked(rel)}, nil
+}
+
+// pinnedLocked tells whether rel is pinned, itself or through a folder
+// above it, as the daemon's is. f.mu is held.
+func (f *fake) pinnedLocked(rel string) bool {
+	for p := path.Clean("/" + rel); ; p = path.Dir(p) {
+		if on, ok := f.pinned[strings.TrimPrefix(p, "/")]; ok {
+			return on
+		}
+		if p == "/" {
+			return false
+		}
+	}
 }
 
 func (f *fake) Pin(ctx context.Context, rel string, pinned bool) error {
@@ -86,10 +107,29 @@ func (f *fake) Free(ctx context.Context, rel string, unpin bool) (node.FreeResul
 	return node.FreeResult{Files: 1, Bytes: 1 << 10, Kept: f.kept}, nil
 }
 
-// Usage has nothing scripted yet: no client of the fake asks for it.
+// Usage answers with the entries set with "usage": path's, and those of
+// its direct children, ordered as the daemon orders them.
 func (f *fake) Usage(ctx context.Context, rel string, localOnly bool) (store.UsageEntry, []store.UsageEntry, error) {
 	f.logCall("GetUsage", rel, localOnly)
-	return store.UsageEntry{}, nil, store.ErrNotFound
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	self, ok := f.usage[rel]
+	if !ok {
+		return store.UsageEntry{}, nil, store.ErrNotFound
+	}
+	var children []store.UsageEntry
+	for p, e := range f.usage {
+		if p != "" && path.Dir("/"+p) == path.Clean("/"+rel) && (!localOnly || e.Local > 0) {
+			children = append(children, e)
+		}
+	}
+	sort.Slice(children, func(i, j int) bool {
+		if children[i].Local != children[j].Local {
+			return children[i].Local > children[j].Local
+		}
+		return children[i].Name < children[j].Name
+	})
+	return self, children, nil
 }
 
 func (f *fake) Hydrate(ctx context.Context, rel string) error {
@@ -251,6 +291,26 @@ func (f *fake) command(line string) error {
 			return fmt.Errorf("kept <path> <reason>")
 		}
 		f.kept = append(f.kept, node.Kept{Path: w[1], Reason: w[2]})
+	case "usage":
+		if len(w) != 11 {
+			return fmt.Errorf("usage <path> <dir> <size> <local> <pinned> <freeable> <pinned_missing> <files> <local_files> <last_access>")
+		}
+		var n [8]int64
+		for i := range n {
+			v, err := strconv.ParseInt(w[i+3], 10, 64)
+			if err != nil {
+				return err
+			}
+			n[i] = v
+		}
+		rel := strings.Trim(w[1], "/")
+		e := store.UsageEntry{Name: path.Base("/" + rel), Dir: w[2] == "1", Size: n[0], Local: n[1],
+			Pinned: n[2], Freeable: n[3], PinnedMissing: n[4], Files: n[5], LocalFiles: n[6]}
+		if n[7] != 0 {
+			e.LastAccess = time.Unix(n[7], 0)
+		}
+		f.usage[rel] = e
+		f.svc.StatusChanged(rel)
 	default:
 		return fmt.Errorf("unknown command %q", w[0])
 	}
@@ -265,7 +325,7 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	f := &fake{profile: *profile, root: *root, status: map[string]string{}, pinned: map[string]bool{}, web: map[string]string{}, info: map[string]any{
+	f := &fake{profile: *profile, root: *root, status: map[string]string{}, pinned: map[string]bool{}, web: map[string]string{}, usage: map[string]store.UsageEntry{}, info: map[string]any{
 		"name": *profile, "local": *root, "remote": "fake:", "connectivity": "online", "watching": "poll",
 		"files": int64(10), "dirs": int64(2), "cloud_only": int64(8), "downloaded": int64(2),
 		"total_size": int64(1 << 20), "local_size": int64(1 << 10), "pending_ops": int64(0),

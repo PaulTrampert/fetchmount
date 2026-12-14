@@ -36,6 +36,80 @@ class Event:
     error: str
 
 
+# Whether something is on this device, or always kept there: all of it,
+# part of it (a folder), or none of it.
+YES, PARTLY, NO = "Yes", "Partly", "No"
+
+
+@dataclass
+class Usage:
+    """One GetUsage entry (PLAN.md §10.1): a file, or a folder with
+    everything below it. Sizes are bytes; last_access is unix seconds, 0
+    when no use was recorded."""
+
+    path: str
+    dir: bool
+    size: int  # full cloud size
+    local: int  # downloaded
+    pinned: int  # part of local that is pinned
+    freeable: int  # part of local that Free would release
+    pinned_missing: int  # pinned, not downloaded yet
+    files: int
+    local_files: int
+    last_access: int
+
+    @classmethod
+    def of(cls, t) -> "Usage":
+        """From the D-Bus struct (sbtttttuux)."""
+        return cls(str(t[0]), bool(t[1]), *(int(v) for v in t[2:]))
+
+    @property
+    def name(self) -> str:
+        return os.path.basename(self.path.rstrip("/")) or self.path
+
+    def local_state(self) -> str:
+        """YES when every file below is downloaded, "" for an empty
+        folder."""
+        if self.files == 0:
+            return "" if self.dir else NO
+        if self.local_files >= self.files:
+            return YES
+        return PARTLY if self.local_files else NO
+
+    def pin_state(self, pinned: bool) -> str:
+        """pinned: the item itself is pinned, or a folder above it is
+        (GetStatus). A folder that isn't, with pinned files below it, is
+        PARTLY: its new files won't be kept."""
+        if pinned:
+            return YES
+        return PARTLY if self.dir and (self.pinned or self.pinned_missing) else NO
+
+
+# Why Free kept a file (node.Kept* in the daemon), as the file managers
+# say it.
+KEPT_REASONS = {
+    "changed": "has changes not uploaded yet",
+    "open": "is open in a program",
+    "pinned": "is always kept on this device",
+    "local-only": "is never synced",
+}
+
+
+def kept_text(kept: list[tuple[str, str]]) -> str:
+    """The files Free kept, one per line, at most five."""
+    lines = [f"{os.path.basename(p)} {KEPT_REASONS.get(why, why)}" for p, why in kept[:5]]
+    if len(kept) > 5:
+        lines.append(f"and {len(kept) - 5} more")
+    return "\n".join(lines)
+
+
+def last_used_text(t: int, now: float | None = None) -> str:
+    """When something was last used: "unknown" when no use was recorded
+    (a cloud-only file, or a use before the daemon kept track), never
+    "never"."""
+    return ago(t, now) if t else "unknown"
+
+
 @dataclass
 class Profile:
     """One running daemon, as last read over D-Bus."""

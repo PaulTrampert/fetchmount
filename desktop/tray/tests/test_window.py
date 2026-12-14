@@ -150,6 +150,24 @@ class WindowTest(unittest.TestCase):
         until("all", lambda: cw.summary.text() == "2 unresolved conflicts")
         cw.close()
 
+    def test_space_view(self):
+        # A running folder's usage line opens its space view; a stopped
+        # folder has neither. Opened again, the same window is shown.
+        work = Fake("work", "/tmp/Work")
+        self.addCleanup(work.stop)
+        work.do("usage / 1 2048 1024 0 1024 0 2 1 0")
+        rows = [dict(SFTP_ROW, name="work", local="/tmp/Work", state="running", active="active"), SFTP_ROW]
+        self.load(rows=rows)
+        until("usage", lambda: self.row("work") is not None and self.row("work").findChild(QPushButton, "space"))
+        self.assertIsNone(self.row("nas").findChild(QPushButton, "space"))
+        self.button(self.row("work"), "space").click()
+        w = self.win.spaces["org.fetchmount.Daemon.work"]
+        self.addCleanup(w.close)
+        until("shown", lambda: w.isVisible() and "/tmp/Work" in w.items)
+        self.assertEqual(w.windowTitle(), "What's Using Space in work — fetchmount")
+        self.button(self.row("work"), "space").click()
+        self.assertIs(self.win.spaces["org.fetchmount.Daemon.work"], w)
+
     def reload(self, **st):
         self.write(st)
         self.win.reload()
