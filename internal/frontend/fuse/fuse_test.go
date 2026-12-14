@@ -843,6 +843,8 @@ func TestFolderIconsXattr(t *testing.T) {
 	if _, err := getxattr(e.p("docs"), FolderIconsXattr, buf); !errors.Is(err, syscall.ENODATA) {
 		t.Errorf("folder icons on a folder: %v", err)
 	}
+	// The root's list is longer than any one value.
+	buf = make([]byte, 512)
 	n, err = listxattr(e.mnt, buf)
 	if err != nil || !strings.Contains(string(buf[:n]), FolderIconsXattr+"\x00") {
 		t.Errorf("listxattr on the root = %q, %v", buf[:n], err)
@@ -1518,5 +1520,47 @@ func TestNewEntryAfterLookupAgain(t *testing.T) {
 	}
 	if b, err := os.ReadFile(e.p("docs/new.md")); err != nil || string(b) != "new" {
 		t.Errorf("read new.md: %q, %v", b, err)
+	}
+}
+
+func viewOnlineXattr(t *testing.T, path string) string {
+	t.Helper()
+	buf := make([]byte, 8)
+	n, err := getxattr(path, ViewOnlineXattr, buf)
+	if err != nil {
+		t.Fatalf("getxattr %s: %v", path, err)
+	}
+	return string(buf[:n])
+}
+
+// View Online (#20) is offered for items on the remote, known by ID, of
+// a service with a web view: the xattr follows node.Manager.WebID.
+func TestViewOnlineXattr(t *testing.T) {
+	e := mountWith(t, true, func(o *Options) {
+		o.Nodes.Traits = func() remote.Traits { return remote.Traits{WebView: true} }
+	})
+	ctx := context.Background()
+	// The fake's listings carry no IDs.
+	if v := viewOnlineXattr(t, e.p("hello.txt")); v != "0" {
+		t.Errorf("without an ID: %q", v)
+	}
+	n, err := e.db.LookupPath(ctx, "hello.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.db.SetRemoteID(ctx, n.ID, "R1"); err != nil {
+		t.Fatal(err)
+	}
+	if v := viewOnlineXattr(t, e.p("hello.txt")); v != "1" {
+		t.Errorf("with an ID: %q", v)
+	}
+	os.WriteFile(e.p("docs/.report.md.swp"), []byte("swap"), 0o600)
+	if v := viewOnlineXattr(t, e.p("docs/.report.md.swp")); v != "0" {
+		t.Errorf("a local-only file: %q", v)
+	}
+	buf := make([]byte, 1024)
+	l, err := listxattr(e.p("hello.txt"), buf)
+	if err != nil || !strings.Contains(string(buf[:l]), ViewOnlineXattr+"\x00") {
+		t.Errorf("listxattr = %q, %v", buf[:l], err)
 	}
 }

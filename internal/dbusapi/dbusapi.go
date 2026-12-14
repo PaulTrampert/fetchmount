@@ -16,6 +16,10 @@
 //	                                 space on this device, for path and per
 //	                                 direct child (UsageEntry); local_only
 //	                                 leaves out children with nothing local
+//	WebURL(s path) → s               the address that shows path in the
+//	                                 service's web interface (View Online),
+//	                                 asked of the service; an error if it
+//	                                 has none, or path isn't on the remote
 //	ListConflicts() → a(xsssx)       id, kind, path, copy path, created (unix s)
 //	Resolve(s path, s keep)          keep: local | remote | both
 //	Refresh()                        list the remote now; returns when applied
@@ -133,6 +137,9 @@ type Backend interface {
 	// Usage reports the space a file, or a directory and each of its
 	// direct children, takes on this device (node.Manager.UsageOf).
 	Usage(ctx context.Context, rel string, localOnly bool) (store.UsageEntry, []store.UsageEntry, error)
+	// WebURL returns the address of the page that shows a file or
+	// directory in the service's web interface (View Online).
+	WebURL(ctx context.Context, rel string) (string, error)
 	// Conflicts returns the unresolved conflicts.
 	Conflicts(ctx context.Context) ([]*store.Conflict, error)
 	// Resolve settles a conflict by ID (node.Manager.Resolve).
@@ -474,6 +481,18 @@ func (a api) GetUsage(p string, localOnly bool) (UsageEntry, []UsageEntry, *dbus
 		out = append(out, usageEntry(a.s.abs(filepath.Join(rel, k.Name)), k))
 	}
 	return usageEntry(a.s.abs(rel), self), out, nil
+}
+
+func (a api) WebURL(p string) (string, *dbus.Error) {
+	rel, err := a.s.rel(p)
+	if err != nil {
+		return "", dbusErr(err)
+	}
+	u, err := a.s.b.WebURL(context.Background(), rel)
+	if err != nil {
+		return "", dbusErr(fmt.Errorf("%s: %w", p, err))
+	}
+	return u, nil
 }
 
 // ConflictEntry is one ListConflicts result.

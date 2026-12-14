@@ -127,6 +127,16 @@ type QuotaReporter interface {
 	QuotaFull(err error) bool
 }
 
+// WebViewer is implemented by services with a web interface that can show
+// an item by its ID (Drive's webViewLink, OneDrive's webUrl): the file
+// managers' View Online (#20).
+type WebViewer interface {
+	// WebURL returns the address of the page that shows item id (an ID
+	// listings give, store.Node.RemoteID) in the service's web interface.
+	// It may ask the service, so it needs the network.
+	WebURL(ctx context.Context, id string) (string, error)
+}
+
 // PathLimiter is implemented by services with a limit on path length.
 type PathLimiter interface {
 	// MaxPath is the longest path allowed below the Fs's root, in UTF-16

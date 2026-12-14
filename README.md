@@ -156,7 +156,7 @@ Each synced folder is a **profile**: a folder on a **remote** (a service and an 
 6. Name the folder on this computer, and click *Add Folder*. It must be new or empty.
 
    ![Add a Synced Folder: the name and the local folder](docs/media/usage-add-local-folder.png)
-7. Open the folder in your file manager. Emblems show each file's state, and the context menu has *Download Now*, *Always Keep on This Device*, *Free Up Space* and, for a file in conflict, *Resolve Conflict*.
+7. Open the folder in your file manager. Emblems show each file's state, and the context menu has *Download Now*, *Always Keep on This Device*, *Free Up Space*, *View Online* (on OneDrive and Google Drive) and, for a file in conflict, *Resolve Conflict*.
 
    ![Dolphin's context menu on a cloud-only file, with Download Now and Always Keep on This Device](docs/media/usage-context-menu.png)
 

@@ -69,6 +69,14 @@ func (c *Client) Pin(ctx context.Context, paths []string, pinned bool) error {
 	return c.call(ctx, "Pin", paths, pinned).Err
 }
 
+// WebURL returns the address of the page that shows path in the
+// service's web interface.
+func (c *Client) WebURL(ctx context.Context, path string) (string, error) {
+	var out string
+	err := c.call(ctx, "WebURL", path).Store(&out)
+	return out, err
+}
+
 // Free makes paths cloud-only, returning the bytes freed and the files
 // kept.
 func (c *Client) Free(ctx context.Context, paths []string, unpin bool) (uint64, []KeptEntry, error) {

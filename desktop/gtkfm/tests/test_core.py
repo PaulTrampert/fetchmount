@@ -80,6 +80,11 @@ class Pure(unittest.TestCase):
                          "a.txt is open in a program\nb.txt has changes not uploaded yet")
         self.assertTrue(fetchmount_fm.kept_text(kept * 4).endswith("and 3 more"))
 
+    def test_is_web_url(self):
+        self.assertTrue(fetchmount_fm.is_web_url("https://onedrive.live.com/?id=1"))
+        for u in ("file:///etc/passwd", "https://", "javascript:alert(1)", "", "/tmp/x"):
+            self.assertFalse(fetchmount_fm.is_web_url(u), u)
+
     def test_choices(self):
         self.assertEqual([k for k, _ in fetchmount_fm.choices_for("both-changed")], ["local", "remote", "both"])
         self.assertEqual(fetchmount_fm.choices_for("local-deleted")[0], ("remote", "Keep It"))
@@ -355,6 +360,38 @@ class WithDaemon(unittest.TestCase):
         self.assertEqual(self.calls("call Resolve"), ["call Resolve [100 both]"])
         # Two files selected: no conflict menu.
         self.assertEqual(self.core.menu_items([FileInfo(ROOT + "/plan.txt"), FileInfo(ROOT + "/plan (conflict).txt")]), [])
+
+    def test_view_online(self):
+        self.set("a.txt", "local")
+        self.set("b.txt", "local")
+        self.set("new.txt", "pending-upload")
+        online = {ROOT + "/a.txt", ROOT + "/b.txt"}
+        self.core.viewable_online = lambda p: p in online
+        opened, failed = [], []
+        self.core.open_uri = opened.append
+        self.core._failed = lambda what, why: failed.append((what, why))
+        items = self.core.menu_items([FileInfo(ROOT + "/a.txt")])
+        self.assertEqual(self.labels(items), ["Always Keep on This Device", "Free Up Space", "View Online"])
+        self.assertEqual(items[-1].props.name, "Test::view-online")
+        # Not for a file the service can't show, nor for several.
+        self.assertNotIn("View Online", self.labels(self.core.menu_items([FileInfo(ROOT + "/new.txt")])))
+        self.assertNotIn("View Online", self.labels(self.core.menu_items(
+            [FileInfo(ROOT + "/a.txt"), FileInfo(ROOT + "/b.txt")])))
+        self.fake.do("web a.txt https://web.example/a")
+        items[-1].activate()
+        spin(lambda: opened)
+        self.assertEqual(opened, ["https://web.example/a"])
+        self.assertEqual(self.calls("call WebURL"), ["call WebURL [a.txt]"])
+        # The daemon's error is shown; an address that isn't a web page
+        # isn't opened.
+        self.core.view_online("work", ROOT + "/b.txt")
+        spin(lambda: failed)
+        self.assertEqual(failed[0][0], "Opening the online view failed")
+        self.assertIn("isn't in the cloud yet", failed[0][1])
+        self.fake.do("web b.txt file:///etc/passwd")
+        self.core.view_online("work", ROOT + "/b.txt")
+        spin(lambda: len(failed) == 2)
+        self.assertEqual(opened, ["https://web.example/a"])
 
     def test_failure_is_reported(self):
         failed = []

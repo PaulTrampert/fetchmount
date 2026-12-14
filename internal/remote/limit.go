@@ -75,6 +75,7 @@ var (
 	_ ConditionalRemote = (*Limited)(nil)
 	_ IDReader          = (*Limited)(nil)
 	_ QuotaReporter     = (*Limited)(nil)
+	_ WebLinker         = (*Limited)(nil)
 )
 
 // NewLimited returns r limited to n operations at once (at least 1).
@@ -339,6 +340,20 @@ func (l *Limited) OpenID(ctx context.Context, id string) (io.ReadCloser, error) 
 		return nil, err
 	}
 	return &releaseOnClose{ReadCloser: rc, release: release}, nil
+}
+
+// WebURL implements WebLinker.
+func (l *Limited) WebURL(ctx context.Context, id string) (string, error) {
+	wl, ok := l.r.(WebLinker)
+	if !ok {
+		return "", service.ErrNotSupported
+	}
+	ctx, release, err := l.hold(ctx)
+	if err != nil {
+		return "", err
+	}
+	defer release()
+	return wl.WebURL(ctx, id)
 }
 
 // Put implements Remote.

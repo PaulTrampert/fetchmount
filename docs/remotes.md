@@ -109,6 +109,10 @@ gdocs_mode = "skip"   # "link" (the default) or "skip"
 
 This replaces the remote's own `skip_gdocs`, `show_all_gdocs` and `export_formats` settings: fetchmount sets them itself, from `gdocs_mode`.
 
+### View Online
+
+On OneDrive and Google Drive, the file manager's context menu has *View Online* for a file or folder that is in the cloud: it opens the item in the service's website, in your browser. `fetchmount open-online PATH` does the same (`--print` shows the address). It needs the network, since the address comes from the service. Files that aren't uploaded yet, and files that are never synced, don't have it.
+
 ### On a machine without a browser
 
 Answer **no** to *Use web browser to automatically authenticate*. fetchmount shows a command to run on a machine that has a browser and fetchmount (or rclone; `rclone authorize` gives the same result):

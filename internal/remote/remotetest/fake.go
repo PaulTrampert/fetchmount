@@ -36,7 +36,12 @@ const (
 	OpMove   = "move" // p is "from -> to"
 	OpDelete = "delete"
 	OpRmdir  = "rmdir"
+	OpWebURL = "weburl" // p is "id:<item ID>"
 )
+
+// WebURLPrefix starts the addresses the fake's WebURL gives: the item's
+// ID follows.
+const WebURLPrefix = "https://web.example/item/"
 
 // Fake is an in-memory remote. Paths use "/" and have no leading slash.
 type Fake struct {
@@ -93,7 +98,23 @@ var (
 	_ remote.ConditionalRemote = (*Fake)(nil)
 	_ remote.QuotaReporter     = (*Fake)(nil)
 	_ remote.IDReader          = (*Fake)(nil)
+	_ remote.WebLinker         = (*Fake)(nil)
 )
+
+// WebURL implements remote.WebLinker when T.WebView is set: WebURLPrefix
+// and the ID of an item the fake has.
+func (f *Fake) WebURL(ctx context.Context, id string) (string, error) {
+	if !f.T.WebView {
+		return "", service.ErrNotSupported
+	}
+	if err := f.fault(ctx, OpWebURL, "id:"+id); err != nil {
+		return "", err
+	}
+	if _, ok := f.PathOf(id); !ok {
+		return "", fmt.Errorf("%w: id %s", remote.ErrNotFound, id)
+	}
+	return WebURLPrefix + id, nil
+}
 
 // OpenID implements remote.IDReader, from ByID, then the files' IDs.
 func (f *Fake) OpenID(ctx context.Context, id string) (io.ReadCloser, error) {

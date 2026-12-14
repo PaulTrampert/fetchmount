@@ -52,6 +52,24 @@ private Q_SLOTS:
         QCOMPARE(fetchmount::folderEmblem(QStringLiteral("something-new")), QString());
     }
 
+    void webUrls()
+    {
+        QVERIFY(fetchmount::isWebUrl(QStringLiteral("https://onedrive.live.com/?id=1")));
+        QVERIFY(fetchmount::isWebUrl(QStringLiteral("https://drive.google.com/file/d/F1/view?usp=drivesdk")));
+        for (const char *u : {"file:///etc/passwd", "https://", "javascript:alert(1)", "", "/tmp/x"}) {
+            QVERIFY2(!fetchmount::isWebUrl(QLatin1String(u)), u);
+        }
+    }
+
+    // Outside a mount, nothing has the xattr.
+    void viewableOnline()
+    {
+        QTemporaryFile f;
+        QVERIFY(f.open());
+        QVERIFY(!fetchmount::viewableOnline(f.fileName()));
+        QVERIFY(!fetchmount::viewableOnline(QStringLiteral("/nonexistent/x")));
+    }
+
     // An EINTR is retried; any other failure is returned as it is.
     void retryEintr()
     {

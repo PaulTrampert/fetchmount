@@ -5,8 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/url"
 	"path"
 	"sync/atomic"
+	"time"
 
 	"github.com/godbus/dbus/v5"
 
@@ -18,6 +20,8 @@ import (
 	"github.com/PaulTrampert/fetchmount/internal/node"
 	"github.com/PaulTrampert/fetchmount/internal/notify"
 	"github.com/PaulTrampert/fetchmount/internal/pause"
+	"github.com/PaulTrampert/fetchmount/internal/remote"
+	"github.com/PaulTrampert/fetchmount/internal/service"
 	"github.com/PaulTrampert/fetchmount/internal/space"
 	"github.com/PaulTrampert/fetchmount/internal/status"
 	"github.com/PaulTrampert/fetchmount/internal/store"
@@ -38,6 +42,8 @@ type desktop struct {
 	act     *activity.Tracker
 	gate    *pause.Gate
 	keeper  *space.Keeper
+	// r is the remote, for View Online (WebURL).
+	r remote.Remote
 	// resumed is called after syncing is resumed (wakes the outbox).
 	resumed func()
 	// full and retryNow are the outbox's (set once it exists).
@@ -62,9 +68,9 @@ var SessionBus = func() (*dbus.Conn, error) { return dbus.ConnectSessionBus() }
 
 func newDesktop(ctx context.Context, p *config.Profile, log *slog.Logger, db *store.DB, nodes *node.Manager,
 	h *hydrate.Hydrator, watcher *watch.Watcher, mon *conn.Monitor, act *activity.Tracker, gate *pause.Gate,
-	keeper *space.Keeper, resumed func()) *desktop {
+	keeper *space.Keeper, r remote.Remote, resumed func()) *desktop {
 	d := &desktop{p: p, log: log, db: db, nodes: nodes, h: h, watcher: watcher, mon: mon, act: act, gate: gate,
-		keeper: keeper, resumed: resumed, kick: make(chan struct{}, 1)}
+		keeper: keeper, r: r, resumed: resumed, kick: make(chan struct{}, 1)}
 	act.OnChange = d.activityChanged
 	act.OnEvent = func(activity.Event) {
 		if d.svc != nil {
@@ -250,6 +256,51 @@ func (d *desktop) Usage(ctx context.Context, rel string, localOnly bool) (store.
 		return store.UsageEntry{}, nil, err
 	}
 	return d.nodes.UsageOf(ctx, n.ID, localOnly)
+}
+
+// WebURLTimeout bounds asking the service for an item's web address: the
+// user is waiting for a browser to open.
+var WebURLTimeout = 30 * time.Second
+
+// WebURL implements dbusapi.Backend (View Online, #20). The address comes
+// from the service, by the item's ID: one call, ahead of background work.
+// Only a web address is returned, so a service's answer can't make the
+// desktop open something else.
+func (d *desktop) WebURL(ctx context.Context, rel string) (string, error) {
+	n, err := d.db.LookupPath(ctx, rel)
+	if err != nil {
+		return "", err
+	}
+	id, err := d.nodes.WebID(n)
+	if err != nil {
+		return "", err
+	}
+	if d.mon != nil && d.mon.State().Down() {
+		return "", conn.ErrOffline
+	}
+	wl, ok := d.r.(remote.WebLinker)
+	if !ok {
+		return "", node.ErrNoWebView
+	}
+	ctx, cancel := context.WithTimeout(remote.Foreground(ctx), WebURLTimeout)
+	defer cancel()
+	u, err := wl.WebURL(ctx, id)
+	if errors.Is(err, service.ErrNotSupported) {
+		return "", node.ErrNoWebView
+	}
+	if err != nil {
+		return "", err
+	}
+	if !isWebURL(u) {
+		return "", fmt.Errorf("the service gave an address that isn't a web page: %q", u)
+	}
+	return u, nil
+}
+
+// isWebURL reports whether u is an http(s) address with a host.
+func isWebURL(u string) bool {
+	p, err := url.Parse(u)
+	return err == nil && (p.Scheme == "https" || p.Scheme == "http") && p.Host != ""
 }
 
 // Hydrate implements dbusapi.Backend.

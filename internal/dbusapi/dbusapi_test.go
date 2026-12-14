@@ -69,6 +69,18 @@ func (f *fake) Usage(ctx context.Context, rel string, localOnly bool) (store.Usa
 	return store.UsageEntry{}, nil, store.ErrNotFound
 }
 
+// WebURL gives an address for a.txt, an error for d/c.txt, and NotFound
+// for anything else.
+func (f *fake) WebURL(ctx context.Context, rel string) (string, error) {
+	switch rel {
+	case "a.txt":
+		return "https://web.example/a", nil
+	case "d/c.txt":
+		return "", errors.New("it isn't in the cloud yet")
+	}
+	return "", store.ErrNotFound
+}
+
 func (f *fake) Pause(ctx context.Context, paused bool) error {
 	f.mu.Lock()
 	f.paused = append(f.paused, paused)
@@ -317,6 +329,25 @@ func TestUsage(t *testing.T) {
 	}
 	if _, _, err := c.Usage(ctx, "missing", false); err == nil || !strings.Contains(err.Error(), "not found") {
 		t.Errorf("missing: %v", err)
+	}
+}
+
+func TestWebURL(t *testing.T) {
+	_, c, _, cc := setup(t)
+	ctx := context.Background()
+	if u, err := c.WebURL(ctx, "/home/u/Cloud/a.txt"); err != nil || u != "https://web.example/a" {
+		t.Errorf("WebURL = %q, %v", u, err)
+	}
+	// The GTK extensions and the Dolphin plugin call it by name.
+	var u string
+	if err := cc.Object(BusName("work-1"), Path).Call(Iface+".WebURL", 0, "a.txt").Store(&u); err != nil || u != "https://web.example/a" {
+		t.Errorf("WebURL(s) → s: %q, %v", u, err)
+	}
+	if _, err := c.WebURL(ctx, "/home/u/Cloud/d/c.txt"); err == nil || !strings.Contains(err.Error(), "/home/u/Cloud/d/c.txt: it isn't in the cloud yet") {
+		t.Errorf("not uploaded: %v", err)
+	}
+	if _, err := c.WebURL(ctx, "/elsewhere/x"); err == nil || !strings.Contains(err.Error(), "is not in /home/u/Cloud") {
+		t.Errorf("outside the mount: %v", err)
 	}
 }
 
