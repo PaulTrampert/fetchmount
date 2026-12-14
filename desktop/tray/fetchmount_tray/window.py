@@ -116,7 +116,7 @@ def shown(f: Folder, busy: bool) -> dict:
         "running": f.running, "local": local,
         "systemd": bool(f.row.get("systemd")), "at_login": bool(f.row.get("at_login")),
         "active": f.row.get("active"),
-        "live": f.live and (f.live.paused, f.live.offline),
+        "live": f.live and (f.live.paused, f.live.offline, f.live.local),
         "busy": busy,
     }
 
@@ -162,9 +162,10 @@ class FolderRow(QFrame):
             usage = QLabel(f.usage())
             usage.setObjectName("usage")
             line.addWidget(usage)
-            if f.live is not None:
+            if f.live is not None and f.live.local:
                 # What makes up that space: the space view needs the
-                # daemon, as GetUsage reads its database.
+                # daemon, as GetUsage reads its database, and the folder,
+                # which comes with the daemon's first GetProfileInfo.
                 space = QPushButton("What's Using Space…")
                 space.setObjectName("space")
                 # A link, as the theme draws links: a button would make the
@@ -488,7 +489,7 @@ class MainWindow(QWidget):
             self.daemons.sync_now(f.live)
         elif what == "activity" and f.live is not None:
             self.open_dialog(ActivityDialog(f.live, self))
-        elif what == "space" and f.live is not None:
+        elif what == "space" and f.live is not None and f.live.local:
             self.space(f.live)
         elif what == "signin":
             from .edit import sign_in_again
