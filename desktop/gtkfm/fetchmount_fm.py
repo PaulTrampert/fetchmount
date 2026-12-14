@@ -54,7 +54,7 @@ ICON_KEY = "metadata::custom-icon-name"
 OURS_KEY = "metadata::fetchmount-icon"
 
 # Statuses that have a badge; "dir" has none (unless it is pinned).
-SHOWN = ("cloud-only", "local", "pinned", "pending-upload", "syncing", "conflict", "error", "local-only")
+SHOWN = ("cloud-only", "local", "pinned", "pending-upload", "syncing", "conflict", "error", "local-only", "online")
 # The profile's states, on the mount root (the daemon's Profile* constants).
 FOLDER_SHOWN = ("attention", "error", "paused", "offline", "syncing", "synced")
 
@@ -439,7 +439,8 @@ class Core:
             only = self.status(p)
             download = download or only in DOWNLOADABLE
             freeable = freeable or only in FREEABLE
-            pinnable = pinnable and only not in ("", "local-only", "conflict")
+            # An online-only document (a link file) has nothing to keep.
+            pinnable = pinnable and only not in ("", "local-only", "conflict", "online")
             all_pinned = all_pinned and self.pinned(p)
         if not paths:
             return []

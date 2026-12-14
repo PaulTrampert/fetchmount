@@ -12,6 +12,7 @@ func TestOf(t *testing.T) {
 	stub := store.Node{Kind: store.KindFile, State: store.StateStub}
 	clean := store.Node{Kind: store.KindFile, State: store.StateClean}
 	dirty := store.Node{Kind: store.KindFile, State: store.StateDirty}
+	link := store.Node{Kind: store.KindFile, State: store.StateClean, Link: []byte("[fetchmount Link]\n"), LinkExt: ".gdoc"}
 	for _, tc := range []struct {
 		n    store.Node
 		f    Flags
@@ -32,6 +33,14 @@ func TestOf(t *testing.T) {
 		{stub, Flags{Pinned: true}, CloudOnly},
 		{dirty, Flags{Pinned: true}, Pending},
 		{stub, Flags{Pinned: true, Syncing: true}, Syncing},
+		// A link file is online, written or not, pinned or not; what
+		// happens to it on the remote still shows.
+		{link, Flags{}, Online},
+		{store.Node{Kind: store.KindFile, State: store.StateStub, Link: []byte("x")}, Flags{}, Online},
+		{link, Flags{Pinned: true}, Online},
+		{link, Flags{Syncing: true}, Syncing},
+		{link, Flags{Error: true}, Error},
+		{link, Flags{Conflict: true}, Conflict},
 	} {
 		if got := Of(&tc.n, tc.f); got != tc.want {
 			t.Errorf("Of(%+v, %+v) = %s, want %s", tc.n, tc.f, got, tc.want)
