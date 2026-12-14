@@ -150,6 +150,41 @@ class WindowTest(unittest.TestCase):
         until("all", lambda: cw.summary.text() == "2 unresolved conflicts")
         cw.close()
 
+    def test_space_view(self):
+        # A running folder's usage line opens its space view; a stopped
+        # folder has neither. Opened again, the same window is shown.
+        work = Fake("work", "/tmp/Work")
+        self.addCleanup(work.stop)
+        work.do("usage / 1 2048 1024 0 1024 0 2 1 0")
+        rows = [dict(SFTP_ROW, name="work", local="/tmp/Work", state="running", active="active"), SFTP_ROW]
+        self.load(rows=rows)
+        until("usage", lambda: self.row("work") is not None and self.row("work").findChild(QPushButton, "space"))
+        self.assertEqual(self.daemons.profiles["org.fetchmount.Daemon.work"].local, "/tmp/Work")
+        self.assertIsNone(self.row("nas").findChild(QPushButton, "space"))
+        self.button(self.row("work"), "space").click()
+        w = self.win.spaces["org.fetchmount.Daemon.work"]
+        self.addCleanup(w.close)
+        until("shown", lambda: w.isVisible() and "/tmp/Work" in w.items)
+        self.assertEqual(w.windowTitle(), "What's Using Space in work — fetchmount")
+        self.button(self.row("work"), "space").click()
+        self.assertIs(self.win.spaces["org.fetchmount.Daemon.work"], w)
+
+    def test_space_link_waits_for_the_folder(self):
+        # A daemon's first GetProfileInfo hasn't arrived: its folder isn't
+        # known, so the view couldn't ask about it. The link comes with it.
+        from fetchmount_tray import state
+        live = state.Profile(bus_name="org.fetchmount.Daemon.slow", name="slow")
+        row = dict(SFTP_ROW, name="slow", local="/tmp/Slow", state="running", active="active")
+        self.daemons.profiles[live.bus_name] = live
+        self.addCleanup(self.daemons.profiles.pop, live.bus_name, None)
+        self.load(rows=[row])
+        until("listed", lambda: self.row("slow") is not None)
+        self.assertIsNotNone(self.row("slow").findChild(QLabel, "usage"))
+        self.assertIsNone(self.row("slow").findChild(QPushButton, "space"))
+        live.local = "/tmp/Slow"
+        self.win.render()
+        self.assertIsNotNone(self.row("slow").findChild(QPushButton, "space"))
+
     def reload(self, **st):
         self.write(st)
         self.win.reload()

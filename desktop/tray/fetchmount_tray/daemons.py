@@ -14,11 +14,13 @@ from typing import Callable
 import dbus
 from PySide6.QtCore import QObject, QTimer, Signal
 
-from .state import Conflict, Event, Profile
+from .state import Conflict, Event, Profile, Usage
 
 PREFIX = "org.fetchmount.Daemon."
 IFACE = "org.fetchmount.Daemon"
 PATH = "/org/fetchmount/Daemon"
+# GetStatus flags (dbusapi.FlagPinned).
+FLAG_PINNED = 2
 
 log = logging.getLogger("fetchmount-tray")
 
@@ -31,6 +33,9 @@ class Daemons(QObject):
     appeared = Signal()
     # A call failed: (profile name, what was being done, error message).
     failed = Signal(str, str, str)
+    # A daemon's StatusChanged: (bus name, paths whose status may have
+    # changed).
+    status_changed = Signal(str, list)
 
     # How long signals are collected before a profile is read again.
     SETTLE_MS = 250
@@ -83,6 +88,8 @@ class Daemons(QObject):
         bus_name = self._owners.get(str(sender))
         if bus_name:
             self.schedule(bus_name)
+            if member == "StatusChanged" and args:
+                self.status_changed.emit(bus_name, [str(p) for p in args[0]])
 
     # -- reading state ----------------------------------------------------
 
@@ -157,3 +164,56 @@ class Daemons(QObject):
 
     def resolve(self, p: Profile, path: str, keep: str) -> None:
         self._call(p, "Resolving the conflict", "Resolve", path, keep)
+
+    def pin(self, p: Profile, paths: list[str], on: bool) -> None:
+        self._call(p, "Changing what is kept on this device", "Pin", dbus.Array(paths, signature="s"),
+                   dbus.Boolean(on))
+
+    def free(self, p: Profile, paths: list[str], done: Callable[[list[tuple[str, str]]], None]) -> None:
+        """Free paths, unpinning them as the file managers' menus do;
+        done gets the files kept, with why (state.KEPT_REASONS)."""
+        def ok(_freed, kept):
+            done([(str(k[0]), str(k[1])) for k in kept])
+            self.schedule(p.bus_name)
+
+        def err(e):
+            msg = e.get_dbus_message() if isinstance(e, dbus.DBusException) else str(e)
+            log.warning("Freeing up space (%s): %s", p.name, msg)
+            self.failed.emit(p.name, "Freeing up space", msg)
+
+        self._obj(p.bus_name).Free(dbus.Array(paths, signature="s"), dbus.Boolean(True), dbus_interface=IFACE,
+                                   reply_handler=ok, error_handler=err, timeout=7 * 86400)
+
+    # -- queries for the space view ----------------------------------------
+
+    def usage(self, bus_name: str, path: str, local_only: bool, done: Callable[[Usage, list[Usage]], None],
+              failed: Callable[[str], None]) -> None:
+        """GetUsage for path: done(self, children), or failed(message)."""
+        def ok(me, kids):
+            done(Usage.of(me), [Usage.of(k) for k in kids])
+
+        def err(e):
+            failed(e.get_dbus_message() if isinstance(e, dbus.DBusException) else str(e))
+
+        try:
+            obj = self._obj(bus_name)
+        except dbus.DBusException as e:  # the daemon has stopped
+            err(e)
+            return
+        obj.GetUsage(path, dbus.Boolean(local_only), dbus_interface=IFACE, reply_handler=ok, error_handler=err)
+
+    def pinned(self, bus_name: str, paths: list[str], done: Callable[[set[str]], None]) -> None:
+        """Which of paths are pinned, themselves or through a folder above
+        them (GetStatus's pinned flag)."""
+        def ok(st):
+            done({str(k) for k, v in st.items() if int(v[1]) & FLAG_PINNED})
+
+        def err(e):
+            log.debug("GetStatus (%s): %s", bus_name, e)
+
+        try:
+            obj = self._obj(bus_name)
+        except dbus.DBusException as e:  # the daemon has stopped
+            err(e)
+            return
+        obj.GetStatus(dbus.Array(paths, signature="s"), dbus_interface=IFACE, reply_handler=ok, error_handler=err)

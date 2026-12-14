@@ -7,4 +7,4 @@ export FAKEDAEMON=${FAKEDAEMON:-$(cd ../.. && pwd)/bin/fakedaemon}
 export QT_QPA_PLATFORM=offscreen
 python3 -m unittest tests/test_state.py tests/test_providers.py
 dbus-run-session -- python3 -m unittest tests/test_tray.py
-cd tests && PYTHONPATH=.. dbus-run-session -- python3 -m unittest test_window.py
+cd tests && PYTHONPATH=.. dbus-run-session -- python3 -m unittest test_window.py test_space.py

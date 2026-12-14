@@ -1,7 +1,7 @@
 import unittest
 
 from fetchmount_tray import state
-from fetchmount_tray.state import Event, Profile
+from fetchmount_tray.state import Event, Profile, Usage
 
 
 def prof(**kw):
@@ -85,6 +85,39 @@ class StateTest(unittest.TestCase):
             self.assertTrue(keeps and set(keeps) <= {"local", "remote", "both"}, kind)
         self.assertEqual([c.label for c in state.choices("both-changed")], ["Keep Mine", "Keep Theirs", "Keep Both"])
         self.assertEqual(state.choices("unknown"), [])
+
+    def test_usage_states(self):
+        def u(**kw):
+            base = dict(path="/c/x", dir=True, size=100, local=0, pinned=0, freeable=0, pinned_missing=0, files=4,
+                        local_files=0, last_access=0)
+            return Usage(**{**base, **kw})
+
+        self.assertEqual(Usage.of(("/c/a.txt", True, 1, 2, 3, 4, 5, 6, 7, 8)),
+                         Usage("/c/a.txt", True, 1, 2, 3, 4, 5, 6, 7, 8))
+        self.assertEqual(u(path="/c/d/").name, "d")
+        self.assertEqual(u().local_state(), state.NO)
+        self.assertEqual(u(local_files=2).local_state(), state.PARTLY)
+        self.assertEqual(u(local_files=4).local_state(), state.YES)
+        self.assertEqual(u(files=0).local_state(), "")  # an empty folder
+        self.assertEqual(u(dir=False, files=1, local_files=1).local_state(), state.YES)
+        # Pinned: itself or through a folder above (GetStatus); partly when
+        # only some files below are.
+        self.assertEqual(u().pin_state(True), state.YES)
+        self.assertEqual(u(pinned=10).pin_state(False), state.PARTLY)
+        self.assertEqual(u(pinned_missing=10).pin_state(False), state.PARTLY)
+        self.assertEqual(u().pin_state(False), state.NO)
+        self.assertEqual(u(dir=False, pinned=10).pin_state(False), state.NO)
+
+    def test_kept_text(self):
+        kept = [(f"/c/f{i}", "changed") for i in range(6)] + [("/c/g", "weird")]
+        lines = state.kept_text(kept).split("\n")
+        self.assertEqual(lines[0], "f0 has changes not uploaded yet")
+        self.assertEqual(lines[-1], "and 2 more")
+        self.assertEqual(state.kept_text([("/c/o", "open")]), "o is open in a program")
+
+    def test_last_used(self):
+        self.assertEqual(state.last_used_text(0), "unknown")
+        self.assertEqual(state.last_used_text(1000, now=1000 + 7200), "2 hours ago")
 
 
 if __name__ == "__main__":
