@@ -195,8 +195,12 @@ class Daemons(QObject):
         def err(e):
             failed(e.get_dbus_message() if isinstance(e, dbus.DBusException) else str(e))
 
-        self._obj(bus_name).GetUsage(path, dbus.Boolean(local_only), dbus_interface=IFACE, reply_handler=ok,
-                                     error_handler=err)
+        try:
+            obj = self._obj(bus_name)
+        except dbus.DBusException as e:  # the daemon has stopped
+            err(e)
+            return
+        obj.GetUsage(path, dbus.Boolean(local_only), dbus_interface=IFACE, reply_handler=ok, error_handler=err)
 
     def pinned(self, bus_name: str, paths: list[str], done: Callable[[set[str]], None]) -> None:
         """Which of paths are pinned, themselves or through a folder above
@@ -207,5 +211,9 @@ class Daemons(QObject):
         def err(e):
             log.debug("GetStatus (%s): %s", bus_name, e)
 
-        self._obj(bus_name).GetStatus(dbus.Array(paths, signature="s"), dbus_interface=IFACE, reply_handler=ok,
-                                      error_handler=err)
+        try:
+            obj = self._obj(bus_name)
+        except dbus.DBusException as e:  # the daemon has stopped
+            err(e)
+            return
+        obj.GetStatus(dbus.Array(paths, signature="s"), dbus_interface=IFACE, reply_handler=ok, error_handler=err)

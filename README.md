@@ -162,6 +162,10 @@ Each synced folder is a **profile**: a folder on a **remote** (a service and an 
 
 The app's window lists each folder with its state and any problem, with the action that fixes it. Each folder's menu syncs it now, pauses it, starts or stops it, edits its connection or removes it.
 
+*What's Using Space…*, next to a folder's space on this device, shows the folder as a tree: each file and folder with its full size, the space it takes on this device, whether it is downloaded and always kept, how much *Free Up Space* would release, and when it was last used. Unlike general disk-usage tools, it counts only what is downloaded. Its context menu has *Always Keep on This Device* and *Free Up Space*.
+
+![What's Using Space: the folder tree, largest on this device first](docs/media/usage-space.png)
+
 ### From the terminal
 
 1. Set up a remote. [docs/remotes.md](docs/remotes.md) covers each kind of service.

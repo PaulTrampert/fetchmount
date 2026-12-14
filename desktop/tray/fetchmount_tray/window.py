@@ -167,7 +167,10 @@ class FolderRow(QFrame):
                 # daemon, as GetUsage reads its database.
                 space = QPushButton("What's Using Space…")
                 space.setObjectName("space")
-                space.setFlat(True)
+                # A link, as the theme draws links: a button would make the
+                # line taller than the status line above it.
+                space.setStyleSheet("QPushButton { color: palette(link); border: none; padding: 0; }"
+                                    "QPushButton:hover { text-decoration: underline; }")
                 space.setCursor(Qt.CursorShape.PointingHandCursor)
                 space.clicked.connect(lambda: self.act("space"))
                 line.addWidget(space)
