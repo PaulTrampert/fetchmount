@@ -219,7 +219,8 @@ EOF
     took "Google Doc appears as a link file" 120 l_has "Quarterly Plan.gdoc"
     check "  ... it is a fetchmount link" test "$(head -1 "$MNT/Quarterly Plan.gdoc")" = "[fetchmount Link]"
     check "  ... that opens the document" sh -c "fetchmount open-link --print '$MNT/Quarterly Plan.gdoc' | grep -q '^https://docs.google.com/document/d/.*/edit$'"
-    check "  ... it is available offline" test "$(status_of 'Quarterly Plan.gdoc')" = local
+    check "  ... it is an online-only document" test "$(status_of 'Quarterly Plan.gdoc')" = online
+    check "  ... and readable" sh -c "cat '$MNT/Quarterly Plan.gdoc' > /dev/null"
     check "  ... and read-only" sh -c "! (echo x >> '$MNT/Quarterly Plan.gdoc') 2> /dev/null"
     check "  ... and isn't sniffed as a .desktop file" sh -c "file -b --mime-type '$MNT/Quarterly Plan.gdoc' | grep -qx text/plain"
     # The MIME types the package installs (desktop/links), for this user.

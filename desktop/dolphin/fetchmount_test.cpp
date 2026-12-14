@@ -37,6 +37,7 @@ private Q_SLOTS:
         QCOMPARE(fetchmount::emblem(QStringLiteral("cloud-only")), QStringLiteral("emblem-fetchmount-cloud-only"));
         QCOMPARE(fetchmount::emblem(QStringLiteral("pending-upload")), QStringLiteral("emblem-fetchmount-pending-upload"));
         QCOMPARE(fetchmount::emblem(QStringLiteral("pinned")), QStringLiteral("emblem-fetchmount-pinned"));
+        QCOMPARE(fetchmount::emblem(QStringLiteral("online")), QStringLiteral("emblem-fetchmount-online"));
         QCOMPARE(fetchmount::emblem(QStringLiteral("dir")), QString());
         QCOMPARE(fetchmount::emblem(QStringLiteral("dir"), true), QStringLiteral("emblem-fetchmount-pinned"));
         QCOMPARE(fetchmount::emblem(QStringLiteral("something-new")), QString());

@@ -186,3 +186,103 @@ func TestQSettingsLock(t *testing.T) {
 		t.Errorf("stale lock: %v", err)
 	}
 }
+
+func TestRemoveFromList(t *testing.T) {
+	const entry = "/home/u/Cloud/"
+	for _, tc := range []struct{ name, in, want string }{
+		{"alone", "[General]\nNfsPaths=/home/u/Cloud/\n", ""},
+		{"alone, other sections", "[General]\nNfsPaths=/home/u/Cloud/\n\n[Other]\na=1\n", "[Other]\na=1\n"},
+		{"alone, other keys", "[General]\nNfsPaths=/home/u/Cloud/\nEnableOptimizations=false\n\n[X]\nb=2\n",
+			"[General]\nEnableOptimizations=false\n\n[X]\nb=2\n"},
+		{"first of two", "[General]\nNfsPaths=/home/u/Cloud/, /mnt/nfs/\nSmbPaths=/mnt/smb/\n",
+			"[General]\nNfsPaths=/mnt/nfs/\nSmbPaths=/mnt/smb/\n"},
+		{"last of three, others' text kept", "[General]\nNfsPaths=/a/, \"/b,c/\" , /x\\x41/, /home/u/Cloud/\n",
+			"[General]\nNfsPaths=/a/, \"/b,c/\", /x\\x41/\n"},
+		{"in the middle", "[General]\nNfsPaths=/a/, /home/u/Cloud/, /b/\n", "[General]\nNfsPaths=/a/, /b/\n"},
+		{"quoted", "[General]\nNfsPaths=\"/home/u/Cloud/\" , /a/\n", "[General]\nNfsPaths=/a/\n"},
+		{"escaped", "[General]\nNfsPaths=/a/, /home/u/\\x43loud/\n", "[General]\nNfsPaths=/a/\n"},
+		{"listed twice", "[General]\nNfsPaths=/home/u/Cloud/, /a/, /home/u/Cloud/\n", "[General]\nNfsPaths=/a/\n"},
+		{"CRLF", "[General]\r\nNfsPaths = /a/, /home/u/Cloud/\r\nX=1\r\n", "[General]\r\nNfsPaths = /a/\r\nX=1\r\n"},
+		{"no header", "NfsPaths=/home/u/Cloud/\n[X]\nb=2\n", "[X]\nb=2\n"},
+		{"a comment is kept", "; mine\n[General]\nNfsPaths=/home/u/Cloud/\n", "; mine\n"},
+		{"an escaped space is kept", "[General]\nNfsPaths=/a\\ , /home/u/Cloud/\n", "[General]\nNfsPaths=/a\\ \n"},
+	} {
+		got, removed, err := removeFromList([]byte(tc.in), "NfsPaths", entry)
+		if err != nil || !removed {
+			t.Errorf("%s: %v %v", tc.name, removed, err)
+			continue
+		}
+		if string(got) != tc.want {
+			t.Errorf("%s:\n got %q\nwant %q", tc.name, got, tc.want)
+		}
+	}
+	for _, in := range []string{
+		"",
+		"[General]\nNfsPaths=/a/\n",
+		"[General]\nNfsPaths=/home/u/Cloud/sub/\n",
+		"[General]\nNfsPaths=@Invalid()\n",
+		"[General]\nNfsPaths=@Variant(\\0)\n",
+		"[General]\nSmbPaths=/home/u/Cloud/\n",
+		"[X]\nNfsPaths=/home/u/Cloud/\n",
+	} {
+		if got, removed, err := removeFromList([]byte(in), "NfsPaths", entry); err != nil || removed || got != nil {
+			t.Errorf("%q: %q %v %v", in, got, removed, err)
+		}
+	}
+	if _, _, err := removeFromList([]byte("[General]\nNfsPaths=/a/, \\\n /home/u/Cloud/\n"), "NfsPaths", entry); err == nil {
+		t.Error("a continued line: no error")
+	}
+	// What addToList adds, removeFromList takes away.
+	for _, in := range []string{"", "[Other]\na=1\n", "[General]\nEnableOptimizations=false\n\n[X]\nb=2\n",
+		"[General]\nNfsPaths=/mnt/nfs/\nSmbPaths=/mnt/smb/\n"} {
+		added, _ := addToList([]byte(in), "NfsPaths", entry, entry)
+		if got, _, _ := removeFromList(added, "NfsPaths", entry); string(got) != in {
+			t.Errorf("round trip of %q: %q", in, got)
+		}
+	}
+}
+
+func TestUnmarkSlow(t *testing.T) {
+	cfg := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", cfg)
+	file := filepath.Join(cfg, "network_mounts")
+
+	if removed, err := UnmarkSlow("/home/u/Cloud"); err != nil || removed {
+		t.Errorf("no file: %v %v", removed, err)
+	}
+	if _, err := os.Stat(file); !os.IsNotExist(err) {
+		t.Errorf("created the file: %v", err)
+	}
+	// The user's own entries, keys and sections, and the file's mode, are
+	// kept.
+	os.WriteFile(file, []byte("[General]\nNfsPaths=/mnt/nfs/, /home/u/Cloud/\nSmbPaths=/mnt/smb/\n\n[X]\na=1\n"), 0o600)
+	if removed, err := UnmarkSlow("/home/u/Cloud/"); err != nil || !removed {
+		t.Errorf("listed: %v %v", removed, err)
+	}
+	if got, _ := os.ReadFile(file); string(got) != "[General]\nNfsPaths=/mnt/nfs/\nSmbPaths=/mnt/smb/\n\n[X]\na=1\n" {
+		t.Errorf("file %q", got)
+	}
+	if st, _ := os.Stat(file); st.Mode().Perm() != 0o600 {
+		t.Errorf("mode %v", st.Mode())
+	}
+	if removed, err := UnmarkSlow("/home/u/Cloud"); err != nil || removed {
+		t.Errorf("again: %v %v", removed, err)
+	}
+	if _, err := os.Stat(file + ".lock"); !os.IsNotExist(err) {
+		t.Errorf("lock left behind: %v", err)
+	}
+	// The file goes once nothing is left in it.
+	os.Remove(file)
+	if _, err := markSlow("/home/u/Cloud"); err != nil {
+		t.Fatal(err)
+	}
+	if removed, err := UnmarkSlow("/home/u/Cloud"); err != nil || !removed {
+		t.Errorf("only entry: %v %v", removed, err)
+	}
+	if _, err := os.Stat(file); !os.IsNotExist(err) {
+		t.Errorf("empty file left behind: %v", err)
+	}
+	if _, err := UnmarkSlow("Cloud"); err == nil {
+		t.Error("a relative path was accepted")
+	}
+}

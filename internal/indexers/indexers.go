@@ -38,8 +38,10 @@ var Timeout = 10 * time.Second
 
 // Exclude makes sure every installed indexer skips dir, and that KIO
 // matches MIME types there by name only. It never fails the caller:
-// problems are logged.
-func Exclude(ctx context.Context, dir string, log *slog.Logger) {
+// problems are logged. It reports whether it added dir to KDE's
+// network_mounts, which is then fetchmount's to take out again
+// (UnmarkSlow).
+func Exclude(ctx context.Context, dir string, log *slog.Logger) (listedSlow bool) {
 	if err := excludeBaloo(ctx, dir); err != nil {
 		log.Warn("could not exclude the mount from Baloo indexing (cloud-only files are refused to it anyway)",
 			"err", err)
@@ -48,12 +50,14 @@ func Exclude(ctx context.Context, dir string, log *slog.Logger) {
 		log.Warn("could not exclude the mount from LocalSearch indexing (cloud-only files are refused to it anyway)",
 			"err", err)
 	}
-	if added, err := markSlow(dir); err != nil {
+	added, err := markSlow(dir)
+	if err != nil {
 		log.Warn("could not list the mount in KDE's network_mounts (KIO before 6.32 may download files to see their type)",
 			"err", err)
 	} else if added {
 		log.Info("listed the mount in KDE's network_mounts; file managers started before this still read files to see their type until restarted")
 	}
+	return added
 }
 
 // balooctl is KF6's Baloo control tool.

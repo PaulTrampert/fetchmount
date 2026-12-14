@@ -109,6 +109,25 @@ eventually 10 "Free Up Space makes it cloud-only" status_is $C/Photos/photo-1.jp
 pinned_is $C/Photos/photo-1.jpg 0 && pass "and unpins it" || fail "and unpins it"
 eventually 5 "Dolphin badges it cloud-only again" bash -c "grep 'repaint \".*/photo-1.jpg\"' $log | tail -1 | grep -q emblem-fetchmount-cloud-only"
 
+echo "== online-only document (#22)"
+# SFTP has no Google Docs: a link node added to the database by hand.
+# Paused, since the next listing (every 5 s here) removes it again.
+fetchmount pause > /dev/null
+eventually 5 "paused for the fake link" info_is paused true
+sleep 1   # a listing already running when paused
+$S/fake_link.sh Shared "Quarterly Plan" && pass "a Google Docs link file added" || fail "a Google Docs link file added"
+status_is "$C/Shared/Quarterly Plan.gdoc" online && pass "its status is online" || fail "its status is online"
+fetchmount status "$C/Shared/Quarterly Plan.gdoc" | grep -q '^online ' && pass "fetchmount status says online" || fail "fetchmount status says online"
+go $C/Shared
+eventually 10 "Dolphin badges it as an online-only document" logged 'overlay ".*/Quarterly Plan.gdoc" "emblem-fetchmount-online"'
+$S/context_menu.sh "Quarterly Plan.gdoc" > /tmp/menu.txt 2>&1; escape
+grep -q 'Quarterly Plan.gdoc") QList()' /tmp/menu.txt && pass "no download, keep or free actions on it" || fail "menu of a link file: $(cat /tmp/menu.txt)"
+fetchmount resume > /dev/null
+eventually 15 "resuming lists the remote, which removes it" bash -c "! $A has dolphin 'list item' 'Quarterly Plan.gdoc'"
+go $C/Photos
+eventually 10 "back in Photos" $A has dolphin "list item" photo-1.jpg
+escape
+
 echo "== tray: pause"
 eventually 5 "tray idle" icon_is idle
 $T click "Pause Syncing"
@@ -288,10 +307,15 @@ restart_daemon
 sleep 3
 no_place work && pass "an entry the user removed isn't added again" || fail "an entry the user removed isn't added again"
 # A profile set up, then removed.
+# Its daemon lists it in network_mounts too, and profile remove takes it
+# out again (#140), leaving the work profile's entry.
+nfs_paths_are() { grep -qxF "NfsPaths=$1" ~/.config/network_mounts; }
 fetchmount init places --local ~/PlacesTest --remote srv:data --no-check > /dev/null 2>&1
 eventually 15 "a new profile's folder is added" place_is places "places | $HOME/PlacesTest | folder-cloud"
+eventually 15 "a new profile's folder is listed in network_mounts" nfs_paths_are "$C/, $HOME/PlacesTest/"
 fetchmount profile remove places --delete-files --yes > /dev/null 2>&1
 no_place places && pass "removed with the profile" || fail "removed with the profile"
+nfs_paths_are "$C/" && pass "taken out of network_mounts with the profile" || fail "taken out of network_mounts with the profile: $(cat ~/.config/network_mounts 2>&1)"
 kwriteconfig6 --file kdeglobals --group Icons --key Theme --delete
 
 echo

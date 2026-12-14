@@ -232,6 +232,7 @@ inline QString emblem(const QString &status, bool isPinned = false)
         QStringLiteral("conflict"),
         QStringLiteral("error"),
         QStringLiteral("local-only"),
+        QStringLiteral("online"),
     };
     return shown.contains(status) ? QStringLiteral("emblem-fetchmount-") + status : QString();
 }

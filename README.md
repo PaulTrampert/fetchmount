@@ -181,6 +181,7 @@ Other commands. Inside a profile's folder, or with only one profile, they don't 
 fetchmount status FILE…       # the sync state of files
 fetchmount pin PATH…          # always keep on this device
 fetchmount free PATH…         # free up space
+fetchmount usage [PATH]       # what takes space on this device, by folder: downloaded, pinned, freeable
 fetchmount conflicts          # list conflicts; settle one with `fetchmount resolve`
 fetchmount stop | start       # stop or start the daemon, now and at login
 fetchmount profile remove docs

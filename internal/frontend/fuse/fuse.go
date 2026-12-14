@@ -78,6 +78,7 @@ const (
 	StatusConflict  = status.Conflict
 	StatusSyncing   = status.Syncing
 	StatusError     = status.Error
+	StatusOnline    = status.Online
 	StatusDir       = status.Dir
 )
 

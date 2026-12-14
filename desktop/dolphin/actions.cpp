@@ -177,7 +177,8 @@ public:
             if (st == QLatin1String("local") || st == QLatin1String("pinned") || st == QLatin1String("dir") || st == QLatin1String("error")) {
                 freeable = true;
             }
-            if (st.isEmpty() || st == QLatin1String("local-only") || st == QLatin1String("conflict")) {
+            // An online-only document (a link file) has nothing to keep.
+            if (st.isEmpty() || st == QLatin1String("local-only") || st == QLatin1String("conflict") || st == QLatin1String("online")) {
                 pinnable = false;
             }
             allPinned = allPinned && fetchmount::pinned(p);

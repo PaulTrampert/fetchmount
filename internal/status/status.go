@@ -20,11 +20,12 @@ const (
 	Conflict  = "conflict"       // part of an unresolved conflict (§9)
 	Syncing   = "syncing"        // being downloaded or uploaded right now
 	Error     = "error"          // its last download or upload failed
+	Online    = "online"         // a link file: the document exists only online (§11.1)
 	Dir       = "dir"
 )
 
 // All lists every file status (not Dir), for icon sets and tests.
-var All = []string{CloudOnly, Local, Pinned, Pending, LocalOnly, Conflict, Syncing, Error}
+var All = []string{CloudOnly, Local, Pinned, Pending, LocalOnly, Conflict, Syncing, Error, Online}
 
 // Flags are the facts about a node that aren't in its DB row.
 type Flags struct {
@@ -35,7 +36,11 @@ type Flags struct {
 }
 
 // Of returns n's status. A conflict hides everything else; a transfer in
-// progress hides an earlier failure (it is the retry).
+// progress hides an earlier failure (it is the retry). A link file is
+// Online whatever its state: its content is generated from the database,
+// so it is always available, but the document it opens isn't on this
+// device, and it can't be downloaded, pinned or freed. A rename or move of
+// one still shows as Syncing, Error or Conflict like any other file.
 func Of(n *store.Node, f Flags) string {
 	switch {
 	case n.IsDir():
@@ -46,6 +51,8 @@ func Of(n *store.Node, f Flags) string {
 		return Syncing
 	case f.Error:
 		return Error
+	case n.Link != nil:
+		return Online
 	case n.State == store.StateStub:
 		return CloudOnly
 	case n.LocalOnly:

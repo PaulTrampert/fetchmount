@@ -363,6 +363,47 @@ func TestProfileRemoveFolderIcon(t *testing.T) {
 	}
 }
 
+// profile remove takes the folder out of KDE's network_mounts if the
+// daemon put it there (issue #140); an entry the user added stays.
+func TestProfileRemoveNetworkMount(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		ours bool
+		want string
+	}{
+		{"ours", true, "[General]\nNfsPaths=/mnt/nfs/\n"},
+		{"the user's", false, "[General]\nNfsPaths=/mnt/nfs/, %s/\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			run, dir := setupCLI(t)
+			mounted := false
+			stubbed(t, &mounted)
+			local, state := makeProfile(t, run, dir, "work")
+			ctx := context.Background()
+			db, err := daemon.OpenDB(ctx, state, &config.Profile{Name: "work", Local: local, Remote: "srv:x"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.ours {
+				db.SetMeta(ctx, daemon.MetaNetworkMount, "1")
+			}
+			db.Close()
+			file := filepath.Join(dir, "config", "network_mounts")
+			os.WriteFile(file, fmt.Appendf(nil, "[General]\nNfsPaths=/mnt/nfs/, %s/\n", local), 0o600)
+			if out, err := run("", "profile", "remove", "work"); err != nil || strings.Contains(out, "network_mounts") {
+				t.Fatalf("remove: %v\n%s", err, out)
+			}
+			want := tc.want
+			if strings.Contains(want, "%s") {
+				want = fmt.Sprintf(want, local)
+			}
+			if got, _ := os.ReadFile(file); string(got) != want {
+				t.Errorf("network_mounts %q, want %q", got, want)
+			}
+		})
+	}
+}
+
 func TestProfileRemoveDeleteFiles(t *testing.T) {
 	run, dir := setupCLI(t)
 	mounted := false
