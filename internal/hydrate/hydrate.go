@@ -81,7 +81,7 @@ type Hydrator struct {
 }
 
 type call struct {
-	ctx     context.Context // the download's context
+	ctx     context.Context // the download's context (remote.Raisable)
 	done    chan struct{}
 	err     error
 	waiters int
@@ -192,6 +192,8 @@ func (h *Hydrator) Wait() {
 // Ensure makes sure node id's content is local, downloading it if needed.
 // It returns when the content is available, the download fails, or ctx
 // ends (the download carries on while anyone else is waiting for it).
+// With a context from remote.Foreground, the download goes ahead of
+// background calls to the remote, even if it was already queued as one.
 func (h *Hydrator) Ensure(ctx context.Context, id int64) error {
 	n, err := h.db.Get(ctx, id)
 	if err != nil {
@@ -219,7 +221,7 @@ func (h *Hydrator) Ensure(ctx context.Context, id int64) error {
 	h.mu.Lock()
 	c, ok := h.inflight[id]
 	if !ok {
-		dctx, cancel := context.WithCancelCause(context.WithoutCancel(ctx))
+		dctx, cancel := context.WithCancelCause(remote.Raisable(context.WithoutCancel(ctx)))
 		c = &call{ctx: dctx, done: make(chan struct{}), cancel: func() { cancel(context.Canceled) }}
 		h.inflight[id] = c
 		go func() {
@@ -237,6 +239,12 @@ func (h *Hydrator) Ensure(ctx context.Context, id int64) error {
 			close(c.done)
 			h.mu.Unlock()
 		}()
+	} else if remote.IsForeground(ctx) {
+		// The download may have been started in the background (a pinned
+		// file) and still be queued for a slot of the remote's limit. Now
+		// someone waits for it, so it goes ahead of other background work
+		// (#143). It isn't moved back if they give up waiting.
+		remote.Raise(c.ctx, h.r)
 	}
 	c.waiters++
 	h.mu.Unlock()
