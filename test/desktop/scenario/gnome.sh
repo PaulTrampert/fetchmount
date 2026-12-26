@@ -160,10 +160,11 @@ grep -q "Safe.glink'\] \[\]$" /tmp/menu.txt && pass "no download, pin or free ac
 # Opening it asks the daemon for its address. SFTP has none to give, so the
 # user is told; what matters is that GNOME Files doesn't go into it.
 timeout 25 busctl --user monitor org.freedesktop.Notifications > /tmp/notify.txt 2>&1 &
+monitor=$!
 sleep 1
 $A select $N "table cell" Safe.glink; sleep 0.3; ydotool key 28:1 28:0 > /dev/null   # Enter
 eventually 15 "opening it asks for its address, and says there is none" grep -q "Couldn't open Safe" /tmp/notify.txt
-kill %% 2> /dev/null
+kill $monitor 2> /dev/null
 eventually 5 "GNOME Files still shows the folder it is in" shown Safe.glink
 fetchmount resume > /dev/null
 eventually 15 "resuming lists the remote, which removes the link" bash -c "! $A has $N 'table cell' 'Quarterly Plan.gdoc'"
