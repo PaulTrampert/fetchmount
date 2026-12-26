@@ -64,7 +64,7 @@ func (c *Client) Hydrate(ctx context.Context, paths []string) error {
 	return c.call(ctx, "Hydrate", paths).Err
 }
 
-// Pin sets whether paths are always kept on this device.
+// Pin sets whether paths are pinned: downloaded, and kept on this device.
 func (c *Client) Pin(ctx context.Context, paths []string, pinned bool) error {
 	return c.call(ctx, "Pin", paths, pinned).Err
 }

@@ -42,7 +42,7 @@ import (
 // StatusXattr exposes a node's sync state (PLAN.md §10.1).
 const StatusXattr = "user.fetchmount.status"
 
-// PinnedXattr says whether a node is always kept on this device: "1" if
+// PinnedXattr says whether a node is pinned (kept on this device): "1" if
 // it is pinned, explicitly or through a folder above it, else "0"
 // (PLAN.md §8.8). File managers check their menu item with it.
 const PinnedXattr = "user.fetchmount.pinned"

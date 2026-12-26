@@ -15,7 +15,7 @@ const (
 	CloudOnly = "cloud-only"     // stub
 	Local     = "local"          // downloaded, in sync
 	Pending   = "pending-upload" // changed locally, upload queued
-	Pinned    = "pinned"         // downloaded and always kept on this device
+	Pinned    = "pinned"         // downloaded, and pinned
 	LocalOnly = "local-only"     // matches the ignore list; never synced
 	Conflict  = "conflict"       // part of an unresolved conflict (§9)
 	Syncing   = "syncing"        // being downloaded or uploaded right now
@@ -32,7 +32,7 @@ type Flags struct {
 	Conflict bool // part of an unresolved conflict
 	Syncing  bool // a transfer is in progress
 	Error    bool // its last transfer failed
-	Pinned   bool // always kept on this device (explicitly or inherited)
+	Pinned   bool // pinned (explicitly or inherited)
 }
 
 // Of returns n's status. A conflict hides everything else; a transfer in

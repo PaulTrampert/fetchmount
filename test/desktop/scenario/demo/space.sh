@@ -2,13 +2,13 @@
 # The app window's What's Using Space view (#131), for screenshots and a
 # recording. As vagrant in a desktop VM, after reset.sh:
 #   space.sh setup    more data on the remote; some of it downloaded, some
-#                     always kept; then the tray (apps.sh)
+#                     pinned; then the tray (apps.sh)
 #   space.sh open     the app window, then the work folder's space view,
 #                     with two folders opened
 #   space.sh menu     the context menu of Documents
 #   space.sh free     Free Up Space on Documents (the menu must be open)
 #   space.sh all      unchecks "Only on this device"
-#   space.sh demo     after open, for record.sh: Always Keep on Music, Free
+#   space.sh demo     after open, for record.sh: Pin on Music, Free
 #                     Up Space on Documents, then everything listed
 set -euo pipefail
 S=/vagrant/scenario
@@ -65,7 +65,7 @@ menu)
   key $MENU   # on the current row (open leaves it on Documents)
   ;;
 free)
-  key $DOWN; key $DOWN; key $ENTER   # Always Keep, then Free Up Space
+  key $DOWN; key $DOWN; key $ENTER   # Pin, then Free Up Space
   ;;
 all)
   $A do $APP "check box" "Only on this device"
@@ -74,7 +74,7 @@ demo)
   sleep 2
   key $DOWN; sleep 1                       # Music
   key $MENU; sleep 1.5
-  key $DOWN; sleep 0.8; key $ENTER         # Always Keep: its tracks download
+  key $DOWN; sleep 0.8; key $ENTER         # Pin: its tracks download
   sleep 5
   # Music, now the largest, moved up: Cloud, Music, Album, Documents.
   key $HOME_KEY; key $DOWN; key $DOWN; key $DOWN; sleep 1   # Documents

@@ -156,7 +156,7 @@ fm_package() {
     "$about
 
 This package shows fetchmount's sync state as emblems in $title and adds
-its actions (always keep on this device, free up space, download now,
+its actions (pin, free up space, download now,
 resolve conflict) to the context menu. On Plasma, each folder is also in
 the Places panel, with its icon."
 }
@@ -193,7 +193,7 @@ Enhances: dolphin" \
   "$about
 
 This package shows fetchmount's sync state as emblems in Dolphin and adds
-its actions (always keep on this device, free up space, download now,
+its actions (pin, free up space, download now,
 resolve conflict) to the context menu."
 
 ls -1 "$OUT"

@@ -1,6 +1,6 @@
 """What's using space (#131): a profile's folder tree, as QDirStat shows a
 disk, but sized by what each item takes on this device, with whether it is
-downloaded and always kept, and the actions that change that.
+downloaded and pinned, and the actions that change that.
 
 The tree loads one folder at a time (GetUsage, PLAN.md §10.1) as folders
 are opened, and loads a folder again when the daemon says something below
@@ -21,7 +21,7 @@ from . import state
 from .daemons import Daemons
 from .state import NO, PARTLY, YES, Usage
 
-COLUMNS = ["Name", "Size", "On This Device", "Downloaded", "Always Kept", "Freeable", "Last Used"]
+COLUMNS = ["Name", "Size", "On This Device", "Downloaded", "Pinned", "Freeable", "Last Used"]
 NAME, SIZE, LOCAL, IS_LOCAL, IS_PINNED, FREEABLE, LAST_USED = range(len(COLUMNS))
 
 # Item data roles, on the name column's item.
@@ -116,7 +116,7 @@ class SpaceWindow(QWidget):
         self.local_box.setChecked(True)
         self.local_box.toggled.connect(self._local_toggled)
         filters.addWidget(self.local_box)
-        self.pinned_box = QCheckBox("Only always kept")
+        self.pinned_box = QCheckBox("Only pinned")
         self.pinned_box.setObjectName("only-pinned")
         self.pinned_box.setToolTip("Leave out what can be freed up to make room")
         self.pinned_box.toggled.connect(self._pinned_toggled)
@@ -275,7 +275,7 @@ class SpaceWindow(QWidget):
         cells[LAST_USED].setToolTip(datetime.datetime.fromtimestamp(u.last_access).strftime("%Y-%m-%d %H:%M")
                                     if u.last_access else "")
         cells[IS_PINNED].setToolTip(
-            "Some files in it are always kept on this device, but new ones won't be" if pin == PARTLY else "")
+            "Some files in it are pinned, but new ones won't be" if pin == PARTLY else "")
         name.setData(u, USAGE)
         # A folder not opened yet gets a placeholder row, for its expander.
         if u.dir and not name.data(LOADED) and name.rowCount() == 0 and u.files:
@@ -338,8 +338,8 @@ class SpaceWindow(QWidget):
         return out
 
     def menu(self) -> QMenu | None:
-        """The selection's menu: as the file managers' (Free Up Space,
-        Always Keep on This Device, checked when all of it is)."""
+        """The selection's menu, as the file managers': Pin (Unpin when
+        all of it is pinned) and Free Up Space."""
         items = self.selected()
         p = self.daemons.profiles.get(self.bus_name)
         if not items or p is None:
@@ -348,13 +348,11 @@ class SpaceWindow(QWidget):
         m = QMenu(self)
         m.setObjectName("space-menu")
         all_pinned = all(it.data(PINNED) for it in items)
-        keep = m.addAction(QIcon.fromTheme("emblem-fetchmount-pinned"), "Always Keep on This Device")
-        keep.setObjectName("pin")
-        keep.setCheckable(True)
-        keep.setChecked(all_pinned)
-        keep.setToolTip("Let these files be freed up to make room" if all_pinned else
-                        "Download these files and keep them on this device")
-        keep.triggered.connect(lambda: self.pin(paths, not all_pinned))
+        pin = m.addAction(QIcon.fromTheme("emblem-fetchmount-pinned"), "Unpin" if all_pinned else "Pin")
+        pin.setObjectName("pin")
+        pin.setToolTip("Let these files be freed up to make room" if all_pinned else
+                       "Download these files and keep them on this device")
+        pin.triggered.connect(lambda: self.pin(paths, not all_pinned))
         free = m.addAction(QIcon.fromTheme("emblem-fetchmount-cloud-only"), "Free Up Space")
         free.setObjectName("free")
         free.setEnabled(any(it.data(USAGE).local for it in items))

@@ -164,7 +164,7 @@ inline QString status(const QString &path)
     return n > 0 ? QString::fromLatin1(buf, int(n)) : QString();
 }
 
-// pinned reports whether path is always kept on this device (the
+// pinned reports whether path is pinned, i.e. kept on this device (the
 // user.fetchmount.pinned xattr: pinned itself or through a folder above it).
 inline bool pinned(const QString &path)
 {

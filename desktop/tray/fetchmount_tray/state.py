@@ -36,7 +36,7 @@ class Event:
     error: str
 
 
-# Whether something is on this device, or always kept there: all of it,
+# Whether something is on this device, or pinned: all of it,
 # part of it (a folder), or none of it.
 YES, PARTLY, NO = "Yes", "Partly", "No"
 
@@ -90,7 +90,7 @@ class Usage:
 KEPT_REASONS = {
     "changed": "has changes not uploaded yet",
     "open": "is open in a program",
-    "pinned": "is always kept on this device",
+    "pinned": "is pinned",
     "local-only": "is never synced",
 }
 
@@ -125,7 +125,7 @@ class Profile:
     paused: bool = False
     quota_full: bool = False  # uploads wait: the remote's account is full
     local_size: int = 0  # bytes of downloaded content
-    pinned_size: int = 0  # of which always kept on this device
+    pinned_size: int = 0  # of which pinned
     max_size: int = 0  # cache.max_size, 0 if none
     space_warning: str = ""  # why the size limits can't be kept
     conflict_list: list[Conflict] = field(default_factory=list)
@@ -220,10 +220,10 @@ def size_text(n: int) -> str:
 
 def usage_text(local_size: int, pinned_size: int = 0, max_size: int = 0) -> str:
     """How much space a folder's downloaded files take, e.g. "1.2 GiB on
-    this device (300 MiB always kept), limit 10 GiB"."""
+    this device (300 MiB pinned), limit 10 GiB"."""
     out = f"{size_text(local_size)} on this device"
     if pinned_size:
-        out += f" ({size_text(pinned_size)} always kept)"
+        out += f" ({size_text(pinned_size)} pinned)"
     if max_size:
         out += f", limit {size_text(max_size)}"
     return out

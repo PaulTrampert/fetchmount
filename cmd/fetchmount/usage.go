@@ -30,7 +30,7 @@ func usageCmd(cfgPath *string) *cobra.Command {
 		Long: "Show how much of path (default: the current directory if it is in a profile's folder, else\n" +
 			"the profile's folder) is on this device, one row per file or folder in it, most first:\n" +
 			"  LOCAL      downloaded content\n" +
-			"  PINNED     the part of LOCAL that is always kept on this device ('fetchmount pin')\n" +
+			"  PINNED     the part of LOCAL that is pinned: kept on this device ('fetchmount pin')\n" +
 			"  FREEABLE   the part of LOCAL that 'fetchmount free' releases without --unpin; the rest\n" +
 			"             has changes not uploaded yet, is local-only, or is pinned\n" +
 			"  FILES      downloaded files, of all its files\n" +
