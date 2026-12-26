@@ -5,6 +5,7 @@ import (
 	"context"
 	"io"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/rclone/rclone/fs/hash"
@@ -42,6 +43,8 @@ import (
 // the same kind take slots in the order they asked. Background calls
 // run whenever no foreground call is waiting: they could starve only
 // under a steady stream of foreground calls, and reads come in bursts.
+// A background call that someone starts waiting on while it is queued can
+// be moved to the foreground (Raisable, Raise; issue #143).
 //
 // Change notifications and change feeds aren't limited: they run for as
 // long as the daemon does, and would keep a slot forever. Nor is the
@@ -66,6 +69,7 @@ type waiter struct {
 	ready chan struct{} // closed once the call is handed a slot
 	q     *list.List    // the queue it waits in
 	e     *list.Element
+	p     *priority // what Raise finds it by; nil if it can't be raised
 }
 
 var (
@@ -114,10 +118,69 @@ func Foreground(ctx context.Context) context.Context {
 	return context.WithValue(ctx, foregroundKey{}, true)
 }
 
-// IsForeground reports whether ctx is marked by Foreground.
+// IsForeground reports whether ctx is marked by Foreground, or was raised
+// by Raise.
 func IsForeground(ctx context.Context) bool {
-	fg, _ := ctx.Value(foregroundKey{}).(bool)
-	return fg
+	if fg, _ := ctx.Value(foregroundKey{}).(bool); fg {
+		return true
+	}
+	p := priorityOf(ctx)
+	return p != nil && p.raised.Load()
+}
+
+type priorityKey struct{}
+
+// priority is the priority of the calls made with a context from Raisable.
+type priority struct {
+	// raised is set by Raise, and never unset. For a Limited remote it is
+	// set with l.mu held, so a call being queued meanwhile either sees it
+	// or is found in the queue.
+	raised atomic.Bool
+}
+
+func priorityOf(ctx context.Context) *priority {
+	p, _ := ctx.Value(priorityKey{}).(*priority)
+	return p
+}
+
+// Raisable returns a context whose calls can be moved to the foreground
+// later, with Raise: for work that starts in the background but that
+// someone may come to wait on, such as a pinned file's download that a
+// read joins. Until then its calls have ctx's priority.
+func Raisable(ctx context.Context) context.Context {
+	p := &priority{}
+	p.raised.Store(IsForeground(ctx))
+	return context.WithValue(ctx, priorityKey{}, p)
+}
+
+// Raise makes the calls made on r with ctx (from Raisable, or derived from
+// one) foreground ones, as if ctx were marked by Foreground: those made
+// from now on, and those already waiting for a slot of r's limit. The
+// latter go behind the foreground calls already waiting, which someone has
+// waited on for longer. A call that has its slot isn't affected. Raise does
+// nothing if ctx isn't from Raisable, or is in the foreground already.
+func Raise(ctx context.Context, r Remote) {
+	p := priorityOf(ctx)
+	if p == nil || IsForeground(ctx) {
+		return
+	}
+	l, ok := r.(*Limited)
+	if !ok {
+		p.raised.Store(true)
+		return
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	p.raised.Store(true)
+	for e := l.bg.Front(); e != nil; {
+		next := e.Next() // Remove clears e's links
+		if w := e.Value.(*waiter); w.p == p {
+			l.bg.Remove(e)
+			w.q = &l.fg
+			w.e = w.q.PushBack(w)
+		}
+		e = next
+	}
 }
 
 // acquire takes a slot, waiting for one if all are taken, until ctx ends.
@@ -133,7 +196,7 @@ func (l *Limited) acquire(ctx context.Context) error {
 		l.mu.Unlock()
 		return nil
 	}
-	w := &waiter{ready: make(chan struct{}), q: &l.bg}
+	w := &waiter{ready: make(chan struct{}), q: &l.bg, p: priorityOf(ctx)}
 	if IsForeground(ctx) {
 		w.q = &l.fg
 	}
