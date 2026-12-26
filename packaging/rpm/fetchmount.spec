@@ -74,9 +74,9 @@ Supplements:    (fetchmount and dolphin)
 
 %description dolphin
 KIO plugins that show fetchmount's sync status as badges in Dolphin and add
-its actions (always keep on this device, free up space, download now, resolve
-conflict) to the context menu, and fetchmount-places, which adds each folder to
-the Places panel with its icon.
+its actions (pin, free up space, download now, resolve conflict) to the context
+menu, and fetchmount-places, which adds each folder to the Places panel with
+its icon.
 
 %package nautilus
 Summary:        GNOME Files badges and menu actions for fetchmount

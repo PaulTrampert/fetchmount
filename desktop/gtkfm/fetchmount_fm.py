@@ -13,9 +13,8 @@ InfoProvider and MenuProvider and passes everything here.
   at once, repaints the files the file manager has asked about
   (invalidate_extension_info); it names the root when the profile's state
   changes.
-- Context menu: Download Now, Always Keep on This Device (pin; GTK menu
-  items can't show a check mark, so a pinned selection gets "✓ " in front
-  of the label), Free Up Space, View Online (one item, on a service with a
+- Context menu: Download Now, Pin (Unpin when all of the
+  selection is pinned), Free Up Space, View Online (one item, on a service with a
   web view: user.fetchmount.view-online), and on a file in conflict the
   conflict's choices. A pinned folder shows the pinned emblem (its status is "dir").
 - Folder icon: the mount root gets an icon from the user's theme (a
@@ -144,7 +143,7 @@ def status(path):
 
 
 def pinned(path):
-    """Whether a path is always kept on this device (pinned itself or
+    """Whether a path is pinned, i.e. kept on this device (itself or
     through a folder above it)."""
     try:
         return os.getxattr(path, PINNED_XATTR) == b"1"
@@ -303,13 +302,12 @@ DOWNLOADABLE = ("cloud-only", "dir", "error")
 # gets only the conflict's choices.
 FREEABLE = ("local", "pinned", "dir", "error")
 
-PIN_LABEL = "Always Keep on This Device"
 
 # Why Free kept a file (node.Kept* in the daemon).
 KEPT_REASONS = {
     "changed": "has changes not uploaded yet",
     "open": "is open in a program",
-    "pinned": "is always kept on this device",
+    "pinned": "is pinned",
     "local-only": "is never synced",
 }
 
@@ -469,7 +467,7 @@ class Core:
             only = self.status(p)
             download = download or only in DOWNLOADABLE
             freeable = freeable or only in FREEABLE
-            # An online-only document (a link file) has nothing to keep.
+            # An online-only document (a link file) has nothing to pin.
             pinnable = pinnable and only not in ("", "local-only", "conflict", "online")
             all_pinned = all_pinned and self.pinned(p)
         if not paths:
@@ -480,7 +478,7 @@ class Core:
             it.connect("activate", lambda _it: self.download(profile, paths))
             items.append(it)
         if pinnable:
-            label = ("✓ " if all_pinned else "") + PIN_LABEL
+            label = "Unpin" if all_pinned else "Pin"
             tip = ("Let these files be freed up to make room" if all_pinned
                    else "Download these files and keep them on this device")
             it = self._item("pin", label, tip)
@@ -549,7 +547,7 @@ class Core:
 
     def pin(self, profile, paths, on):
         log("pin", paths, on)
-        self._call(profile, "Pin", GLib.Variant("(asb)", (paths, on)), "Changing what is kept on this device failed")
+        self._call(profile, "Pin", GLib.Variant("(asb)", (paths, on)), "Pinning failed" if on else "Unpinning failed")
 
     def free(self, profile, paths):
         log("free", paths)

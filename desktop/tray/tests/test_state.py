@@ -40,7 +40,7 @@ class StateTest(unittest.TestCase):
         self.assertEqual(state.size_text(300 << 20), "300 MiB")
         self.assertEqual(state.usage_text(5 << 20), "5 MiB on this device")
         self.assertEqual(state.usage_text(5 << 20, 1 << 20, 10 << 30),
-                         "5 MiB on this device (1 MiB always kept), limit 10 GiB")
+                         "5 MiB on this device (1 MiB pinned), limit 10 GiB")
         p = prof()
         p.update({"local_size": 2048, "space_warning": "downloaded files exceed cache.max_size (1 KiB) by 1 KiB"})
         f = state.Folder({"name": "work"}, p)

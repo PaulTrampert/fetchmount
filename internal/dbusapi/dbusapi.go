@@ -8,7 +8,7 @@
 //
 //	GetStatus(as paths) → a{s(su)}   path → (status, flags)
 //	Hydrate(as paths)                download now (directories: everything below)
-//	Pin(as paths, b pinned)          always keep on this device, or stop to
+//	Pin(as paths, b pinned)          pin (download and keep) or unpin
 //	Free(as paths, b unpin) → (ta(ss))
 //	                                 make cloud-only: bytes freed, and the
 //	                                 files kept, with why (node.Kept*)
@@ -77,7 +77,7 @@ const (
 // Flags in GetStatus results.
 const (
 	FlagConflict uint32 = 1 << iota // part of an unresolved conflict
-	FlagPinned                      // always kept on this device
+	FlagPinned                      // pinned, itself or through a folder above it
 )
 
 // BusName returns the bus name of profile's daemon. Characters a bus name
@@ -130,7 +130,8 @@ type Backend interface {
 	Status(ctx context.Context, rel string) (string, status.Flags, error)
 	// Hydrate downloads a file, or every file below a directory.
 	Hydrate(ctx context.Context, rel string) error
-	// Pin sets whether a file or directory is always kept on this device.
+	// Pin sets whether a file or directory is pinned: downloaded, and
+	// kept on this device.
 	Pin(ctx context.Context, rel string, pinned bool) error
 	// Free makes a file, or every file below a directory, cloud-only.
 	Free(ctx context.Context, rel string, unpin bool) (node.FreeResult, error)

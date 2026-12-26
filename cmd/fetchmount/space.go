@@ -12,14 +12,14 @@ import (
 // Space management (PLAN.md §8.8): pin, unpin, free.
 
 func pinCmd(cfgPath *string, pinned bool) *cobra.Command {
-	use, short, long := "pin <path>...", "Always keep files on this device",
-		"Keep files (folders: everything in them) on this device. Cloud-only files are downloaded\n"+
-			"in the background, and files added on the remote later are downloaded as they arrive.\n"+
+	use, short, long := "pin <path>...", "Pin files: download them and keep them on this device",
+		"Pin files (folders: everything in them), to keep them on this device. Cloud-only files are\n"+
+			"downloaded in the background, and files added on the remote later as they arrive.\n"+
 			"Pinned files are never freed to make room (cache.max_size). Undo with 'fetchmount unpin'."
 	if !pinned {
-		use, short, long = "unpin <path>...", "Stop always keeping files on this device",
-			"Stop always keeping files (folders: everything in them) on this device. Downloaded files\n"+
-				"stay downloaded until freed ('fetchmount free') or the size limit makes room."
+		use, short, long = "unpin <path>...", "Unpin files, so they can be freed to make room",
+			"Unpin files (folders: everything in them), so they can be freed to make room. Downloaded\n"+
+				"files stay downloaded until freed ('fetchmount free') or the size limit makes room."
 	}
 	return &cobra.Command{
 		Use:   use,
@@ -54,7 +54,7 @@ func pinCmd(cfgPath *string, pinned bool) *cobra.Command {
 var keptReasons = map[string]string{
 	node.KeptChanged:   "has changes not uploaded yet",
 	node.KeptOpen:      "is open in a program",
-	node.KeptPinned:    "is pinned (always kept on this device; free it with --unpin)",
+	node.KeptPinned:    "is pinned (free it with --unpin)",
 	node.KeptLocalOnly: "is local-only (never synced, so this is its only copy)",
 }
 
