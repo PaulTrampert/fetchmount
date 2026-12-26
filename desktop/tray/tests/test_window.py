@@ -14,14 +14,14 @@ import dbus.mainloop.glib
 dbus.mainloop.glib.DBusGMainLoop(set_as_default=True)
 
 from PySide6.QtGui import QAction, QFontDatabase, QGuiApplication  # noqa: E402
-from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QLabel, QLineEdit, QPlainTextEdit,  # noqa: E402
-                               QPushButton, QTreeWidget, QWidget)
+from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QLabel, QLineEdit, QMessageBox,  # noqa: E402
+                               QPlainTextEdit, QPushButton, QTreeWidget, QWidget)
 
 from fetchmount_tray import providers  # noqa: E402
 from fetchmount_tray.conflicts import ConflictWindow  # noqa: E402
 from fetchmount_tray.daemons import Daemons  # noqa: E402
 from fetchmount_tray.window import MainWindow  # noqa: E402
-from test_tray import Fake, until  # noqa: E402
+from test_tray import Fake, Online, until  # noqa: E402
 
 app = QApplication.instance() or QApplication(sys.argv[:1])
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -124,6 +124,32 @@ class WindowTest(unittest.TestCase):
         rec = next(c for c in self.calls() if c["args"][:2] == ["remote", "reconnect"])
         self.assertEqual(rec["settings"], {"config_is_local": "true"})
         self.assertEqual(rec["answers"], ["d1"])
+
+    def test_view_online(self):
+        # Only on the folder whose service has a web page for it.
+        web = Online(self, "/tmp/Drive")
+        drive, work = Fake("drive", "/tmp/Drive"), Fake("work", "/tmp/Work")
+        self.addCleanup(drive.stop)
+        self.addCleanup(work.stop)
+        rows = [dict(SFTP_ROW, name=n, local=f"/tmp/{n.title()}", state="running", active="active")
+                for n in ("drive", "work", "nas")]
+        self.load(rows=rows)
+        until("offered", lambda: self.row("drive").findChild(QPushButton, "view-online"))
+        until("work is read", lambda: "/tmp/Work" in web.reads and self.row("work").findChild(QPushButton, "space"))
+        for name in ("work", "nas"):
+            self.assertIsNone(self.row(name).findChild(QPushButton, "view-online"))
+        drive.do("web / https://web.example/root")
+        self.button(self.row("drive"), "view-online").click()
+        until("opened", lambda: web.opened == ["https://web.example/root"])
+
+        # A failure is shown over the window.
+        drive.do("web / file:///etc/passwd")
+        self.button(self.row("drive"), "view-online").click()
+        until("error shown", lambda: self.win.findChildren(QMessageBox))
+        box = self.win.findChildren(QMessageBox)[0]
+        self.assertEqual(box.text(), "not a web address: file:///etc/passwd")
+        self.assertEqual(len(web.opened), 1)
+        box.close()
 
     def test_conflicts(self):
         # A conflict is a line of the folder's row, with a button that opens the

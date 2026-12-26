@@ -46,6 +46,7 @@ class Tray(QObject):
         self.icon.setContextMenu(self.menu)
         self._submenus: list[QMenu] = []
         self.icon.activated.connect(self._activated)
+        self.menu.aboutToShow.connect(daemons.check_view_online)
         self._shape: object = None
         daemons.changed.connect(self.update)
         daemons.failed.connect(self._failed)
@@ -68,7 +69,8 @@ class Tray(QObject):
 
     def _menu_shape(self, profiles: list[Profile]) -> object:
         events = [(e.time, e.kind, e.path, e.to, e.error) for e in self._recent(profiles)]
-        return ([(p.bus_name, p.name, state.profile_status(p), p.paused, p.offline, p.needs_signin, p.local)
+        return ([(p.bus_name, p.name, state.profile_status(p), p.paused, p.offline, p.needs_signin, p.local,
+                  p.view_online)
                  for p in profiles],
                 sum(len(p.conflict_list) for p in profiles), events)
 
@@ -141,6 +143,9 @@ class Tray(QObject):
         if p.local:
             a = m.addAction(QIcon.fromTheme("folder-open"), "Open Folder")
             a.triggered.connect(lambda _=False, d=p.local: QDesktopServices.openUrl(QUrl.fromLocalFile(d)))
+        if p.local and p.view_online:
+            a = m.addAction(QIcon.fromTheme("internet-web-browser"), "View Online")
+            a.triggered.connect(lambda _=False, p=p: self.daemons.view_online(p))
         if not p.paused and not p.offline:
             m.addAction(QIcon.fromTheme("view-refresh"), "Sync Now").triggered.connect(
                 lambda _=False, p=p: self.daemons.sync_now(p))
