@@ -2,6 +2,7 @@ package node
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"os"
 	"path/filepath"
@@ -63,6 +64,53 @@ func TestListRefusedLocks(t *testing.T) {
 	e.apply(t, "", idDir("v", "V"), idDir("d", "D"))
 	if l, listed := e.locked(t, "v"); !l || !listed {
 		t.Errorf("after a listing: locked %v, listed %v", l, listed)
+	}
+}
+
+// A profile from before #158 already has the folder, never listed. Its
+// database is migrated, the listings that show the folder again change
+// nothing, and the first refusal locks it. It may also be stored without an
+// ID, until a listing gives it one.
+func TestListRefusedExistingProfile(t *testing.T) {
+	ctx := context.Background()
+	for _, stored := range []string{"V", ""} {
+		e, _, _ := rsetup(t)
+		e.apply(t, "", idDir("v", stored), idDir("d", "D"))
+
+		file := filepath.Join(filepath.Dir(e.root), "meta.db")
+		e.db.Close()
+		old, err := sql.Open("sqlite", "file:"+file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := old.Exec(`ALTER TABLE nodes DROP COLUMN locked; PRAGMA user_version = 6`); err != nil {
+			t.Fatal(err)
+		}
+		old.Close()
+		if e.db, err = store.Open(file); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { e.db.Close() })
+		e.m = New(e.db, e.back, quiet)
+		e.m.LockedBy = func(id string, err error) bool { return id == "V" && errors.Is(err, errLocked) }
+
+		if l, listed := e.locked(t, "v"); l || listed {
+			t.Errorf("stored as %q, migrated: locked %v, listed %v; want neither", stored, l, listed)
+		}
+		seen := idDir("v", "V")
+		seen.ETag, seen.External = "e1", true // must not matter
+		e.apply(t, "", seen, idDir("d", "D"))
+		if ids, err := e.db.UnlistedDirs(ctx); err != nil || !slices.Contains(ids, e.id(t, "v")) {
+			t.Errorf("stored as %q: directories to list: %v, %v; want v among them", stored, ids, err)
+		}
+		if ok, err := e.m.ListRefused(ctx, e.id(t, "v"), errLocked); err != nil || !ok {
+			t.Errorf("stored as %q: ListRefused = %v, %v", stored, ok, err)
+		}
+		seen.ETag = "e2"
+		e.apply(t, "", seen, idDir("d", "D"))
+		if l, listed := e.locked(t, "v"); !l || !listed {
+			t.Errorf("stored as %q, listed again: locked %v, listed %v; want both", stored, l, listed)
+		}
 	}
 }
 
