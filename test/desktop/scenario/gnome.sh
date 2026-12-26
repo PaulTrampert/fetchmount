@@ -140,8 +140,27 @@ eventually 10 "GNOME Files in Shared" shown "Quarterly Plan.gdoc"
 eventually 10 "GNOME Files badges it as an online-only document" logged 'overlay .*/Quarterly Plan.gdoc emblem-fetchmount-online'
 menu "Quarterly Plan.gdoc" > /tmp/menu.txt 2>&1; escape
 grep -q "Quarterly Plan.gdoc'\] \[\]$" /tmp/menu.txt && pass "no download, keep or free actions on it" || fail "menu of a link file: $(cat /tmp/menu.txt)"
+
+echo "== locked folder (#158)"
+# Nor OneDrive's Personal Vault: a locked folder added the same way.
+since=$(date '+%Y-%m-%d %H:%M:%S')
+$S/fake_locked.sh Shared "Safe" && pass "a locked folder added" || fail "a locked folder added"
+status_is $C/Shared/Safe locked && pass "its status is locked" || fail "its status is locked"
+fetchmount status $C/Shared/Safe | grep -q '^locked ' && pass "fetchmount status says locked" || fail "fetchmount status says locked"
+out=$(ls -A $C/Shared/Safe 2>&1) && [ -z "$out" ] && pass "it opens empty, without an error" || fail "it opens empty, without an error: $out"
+journalctl --user -u fetchmountd@work --no-pager -o cat --since "$since" | grep -q "not listed yet" && fail "opening it asks the remote nothing" || pass "opening it asks the remote nothing"
+touch $C/Shared/Safe/x 2> /dev/null && fail "nothing can be added to it" || pass "nothing can be added to it"
+rmdir $C/Shared/Safe 2> /dev/null && fail "it can't be removed" || pass "it can't be removed"
+go $C/Photos
+eventually 10 "in Photos" shown photo-1.jpg
+go $C/Shared
+eventually 10 "GNOME Files shows it" shown Safe
+eventually 10 "GNOME Files badges it as locked" logged 'overlay .*/Shared/Safe emblem-fetchmount-locked'
+menu Safe > /tmp/menu.txt 2>&1; escape
+grep -q "Safe'\] \[\]$" /tmp/menu.txt && pass "no download, keep or free actions on it" || fail "menu of a locked folder: $(cat /tmp/menu.txt)"
 fetchmount resume > /dev/null
-eventually 15 "resuming lists the remote, which removes it" bash -c "! $A has $N 'table cell' 'Quarterly Plan.gdoc'"
+eventually 15 "resuming lists the remote, which removes the link" bash -c "! $A has $N 'table cell' 'Quarterly Plan.gdoc'"
+eventually 15 "and the locked folder" bash -c "! $A has $N 'table cell' Safe"
 go $C/Photos
 eventually 10 "back in Photos" shown photo-1.jpg
 

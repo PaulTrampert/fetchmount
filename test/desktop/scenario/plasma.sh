@@ -132,8 +132,27 @@ go $C/Shared
 eventually 10 "Dolphin badges it as an online-only document" logged 'overlay ".*/Quarterly Plan.gdoc" "emblem-fetchmount-online"'
 $S/context_menu.sh "Quarterly Plan.gdoc" > /tmp/menu.txt 2>&1; escape
 grep -q 'Quarterly Plan.gdoc") QList()' /tmp/menu.txt && pass "no download, keep or free actions on it" || fail "menu of a link file: $(cat /tmp/menu.txt)"
+
+echo "== locked folder (#158)"
+# Nor OneDrive's Personal Vault: a locked folder added the same way.
+since=$(date '+%Y-%m-%d %H:%M:%S')
+$S/fake_locked.sh Shared "Safe" && pass "a locked folder added" || fail "a locked folder added"
+status_is $C/Shared/Safe locked && pass "its status is locked" || fail "its status is locked"
+fetchmount status $C/Shared/Safe | grep -q '^locked ' && pass "fetchmount status says locked" || fail "fetchmount status says locked"
+out=$(ls -A $C/Shared/Safe 2>&1) && [ -z "$out" ] && pass "it opens empty, without an error" || fail "it opens empty, without an error: $out"
+daemon_log "$since" | grep -q "not listed yet" && fail "opening it asks the remote nothing" || pass "opening it asks the remote nothing"
+touch $C/Shared/Safe/x 2> /dev/null && fail "nothing can be added to it" || pass "nothing can be added to it"
+rmdir $C/Shared/Safe 2> /dev/null && fail "it can't be removed" || pass "it can't be removed"
+go $C/Photos
+eventually 10 "in Photos" $A has dolphin "list item" photo-1.jpg
+go $C/Shared
+eventually 10 "Dolphin shows it" $A has dolphin "list item" Safe
+eventually 10 "Dolphin badges it as locked" logged 'overlay ".*/Shared/Safe" "emblem-fetchmount-locked"'
+$S/context_menu.sh Safe > /tmp/menu.txt 2>&1; escape
+grep -q 'Safe") QList()' /tmp/menu.txt && pass "no download, keep or free actions on it" || fail "menu of a locked folder: $(cat /tmp/menu.txt)"
 fetchmount resume > /dev/null
-eventually 15 "resuming lists the remote, which removes it" bash -c "! $A has dolphin 'list item' 'Quarterly Plan.gdoc'"
+eventually 15 "resuming lists the remote, which removes the link" bash -c "! $A has dolphin 'list item' 'Quarterly Plan.gdoc'"
+eventually 15 "and the locked folder" bash -c "! $A has dolphin 'list item' Safe"
 go $C/Photos
 eventually 10 "back in Photos" $A has dolphin "list item" photo-1.jpg
 escape
