@@ -44,6 +44,12 @@ escape
 $S/reset.sh || { echo "reset failed"; exit 1; }
 # Which build each component is, now that the daemon has just started.
 $S/components.sh || failed=1
+# A real PDF, for the Ghostscript thumbnailer (#174). Only here, not in the
+# fixture: the other scenarios and the README's pictures don't need it.
+sudo -u remote gs -q -dBATCH -dNOPAUSE -sDEVICE=pdfwrite -sOutputFile=/home/remote/data/Documents/brochure.pdf \
+  -c '/Helvetica 48 selectfont 72 600 moveto (Brochure) show showpage'
+fetchmount refresh > /dev/null
+eventually 10 "a cloud-only PDF" status_is $C/Documents/brochure.pdf cloud-only
 # Before Dolphin starts: its thumbnailer can run before the checks below
 # see Dolphin on the accessibility bus.
 start=$(date '+%Y-%m-%d %H:%M:%S')
@@ -65,8 +71,12 @@ go() { key 29:1 38:1 38:0 29:0; sleep 0.3; ydotool type "$1" > /dev/null; key 28
 go $C/Documents
 eventually 10 "Dolphin in Documents" $A has dolphin "list item" archive.bin
 sleep 3
-for f in archive.bin budget.csv notes.txt report.md; do status_is $C/Documents/$f cloud-only || fail "$f was downloaded by browsing"; done
+# The PDF's preview is made by gs, started by the thumbnail worker (#174).
+eventually 10 "the thumbnailer's gs refused (no_hydrate)" bash -c "journalctl --user -u fetchmountd@work -o cat --since '$start' | grep -q 'no_hydrate.*program=\"gs '"
+for f in archive.bin brochure.pdf budget.csv notes.txt report.md; do status_is $C/Documents/$f cloud-only || fail "$f was downloaded by browsing"; done
 pass "browsing Documents downloads nothing (KIO $(rpm -q --qf '%{VERSION}' kf6-kio-core 2> /dev/null))"
+gs -q -dBATCH -dNOPAUSE -sDEVICE=nullpage $C/Documents/brochure.pdf > /dev/null 2>&1
+status_is $C/Documents/brochure.pdf local && pass "gs run by the user downloads the PDF" || fail "gs run by the user downloads the PDF"
 escape
 go $C/Photos
 eventually 10 "back in Photos" $A has dolphin "list item" photo-1.jpg
