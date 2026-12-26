@@ -8,6 +8,7 @@ from __future__ import annotations
 import os
 import time
 from dataclasses import dataclass, field
+from urllib.parse import urlsplit
 
 # Tray icon names (desktop/icons/hicolor/scalable/status).
 ICON_IDLE = "fetchmount-tray-idle"
@@ -128,6 +129,7 @@ class Profile:
     pinned_size: int = 0  # of which pinned
     max_size: int = 0  # cache.max_size, 0 if none
     space_warning: str = ""  # why the size limits can't be kept
+    view_online: bool = False  # the top-level folder has a web page (daemons.py)
     conflict_list: list[Conflict] = field(default_factory=list)
     events: list[Event] = field(default_factory=list)
 
@@ -162,6 +164,16 @@ class Profile:
         """The remote refused the saved sign-in (or password): the user has
         to sign in again."""
         return self.connectivity == "auth"
+
+
+def is_web_url(url: str) -> bool:
+    """Whether url is an http(s) address with a host: nothing else a
+    service might answer is opened (as in the file managers' menus)."""
+    try:
+        u = urlsplit(url)
+        return u.scheme in ("http", "https") and bool(u.hostname)
+    except ValueError:
+        return False
 
 
 def plural(n: int, one: str, many: str | None = None) -> str:

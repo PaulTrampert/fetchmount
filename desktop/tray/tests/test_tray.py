@@ -5,8 +5,10 @@ import gc
 import os
 import subprocess
 import sys
+import threading
 import time
 import unittest
+from unittest import mock
 
 import dbus
 import dbus.mainloop.glib
@@ -16,6 +18,7 @@ dbus.mainloop.glib.DBusGMainLoop(set_as_default=True)
 from PySide6.QtCore import QCoreApplication, QEvent, QEventLoop, QTimer  # noqa: E402
 from PySide6.QtWidgets import QApplication, QMenu, QPushButton  # noqa: E402
 
+from fetchmount_tray import daemons as daemons_module  # noqa: E402
 from fetchmount_tray import state  # noqa: E402
 from fetchmount_tray.conflicts import ConflictWindow  # noqa: E402
 from fetchmount_tray.daemons import Daemons  # noqa: E402
@@ -66,6 +69,34 @@ class Fake:
         self.p.wait()
         self.p.stdin.close()
         self.p.stdout.close()
+
+
+class Online:
+    """Stands in for the mounts' view-online xattr and the browser. For the
+    paths in `on` it is "1"; reads wait while `answers` is clear."""
+
+    def __init__(self, test, *on):
+        self.on, self.opened, self.reads = set(on), [], []
+        self.answers = threading.Event()
+        self.answers.set()
+        test.addCleanup(self.answers.set)
+        for target, name, new in ((daemons_module.os, "getxattr", self.getxattr),
+                                  (daemons_module.QDesktopServices, "openUrl", self.open_url)):
+            p = mock.patch.object(target, name, new)
+            p.start()
+            test.addCleanup(p.stop)
+
+    def getxattr(self, path, name):
+        assert name == "user.fetchmount.view-online", name
+        self.reads.append(path)
+        self.answers.wait(20)
+        if path in self.on:
+            return b"1"
+        raise OSError("no such attribute")
+
+    def open_url(self, url):
+        self.opened.append(bytes(url.toEncoded()).decode())
+        return True
 
 
 class TrayTest(unittest.TestCase):
@@ -144,6 +175,59 @@ class TrayTest(unittest.TestCase):
         self.fake.do("connectivity offline")
         until("offline", lambda: "work — Offline" in self.labels())
         self.assertNotIn("Sync Now", self.labels())
+
+    def test_view_online(self):
+        web = Online(self)
+        until("info read", lambda: "Open Folder" in self.labels())
+        self.assertNotIn("View Online", self.labels())
+
+        # The top-level folder's item ID becomes known: opening the menu
+        # looks again.
+        web.on.add("/tmp/Cloud")
+        self.tray.menu.aboutToShow.emit()
+        until("offered", lambda: "View Online" in self.labels())
+        self.assertEqual(self.labels(), ["work — Up to date", "Open Folder", "View Online", "Sync Now",
+                                         "Pause Syncing", "Quit"])
+        self.fake.do("web / https://web.example/root?id=A%20B")
+        self.action("View Online").trigger()
+        until("opened", lambda: web.opened == ["https://web.example/root?id=A%20B"])
+        self.assertIn("call WebURL []", self.fake.drain_calls())
+
+        # No longer offered once the folder isn't (another remote, say).
+        web.on.clear()
+        self.fake.do("syncing 1")
+        until("gone", lambda: "View Online" not in self.labels())
+
+    def test_view_online_fails(self):
+        web = Online(self, "/tmp/Cloud")
+        self.fake.do("syncing 0")
+        until("offered", lambda: "View Online" in self.labels())
+        failures = []
+        self.daemons.failed.connect(lambda *a: failures.append(a))
+        self.action("View Online").trigger()
+        until("the daemon's error", lambda: failures)
+        self.assertEqual(failures, [("work", "Opening the online view", "/tmp/Cloud: it isn't in the cloud yet")])
+        # Not a web address: never opened.
+        self.fake.do("web / file:///etc/passwd")
+        self.action("View Online").trigger()
+        until("refused", lambda: len(failures) == 2)
+        self.assertEqual(failures[1][2], "not a web address: file:///etc/passwd")
+        self.assertEqual(web.opened, [])
+
+    def test_hung_mount_blocks_nothing(self):
+        web = Online(self, "/tmp/Cloud")
+        web.answers.clear()
+        self.fake.do("syncing 1")
+        until("a read hangs", lambda: web.reads)
+        n = len(web.reads)
+        for i in (2, 3):
+            self.fake.do(f"syncing {i}")
+            until("the menu keeps up", lambda: f"work — Syncing {i} files" in self.labels())
+            self.tray.menu.aboutToShow.emit()
+        self.assertEqual(len(web.reads), n)  # no more reads on the hung mount
+        self.assertNotIn("View Online", self.labels())
+        web.answers.set()
+        until("offered once it answers", lambda: "View Online" in self.labels())
 
     def test_activity(self):
         self.fake.do("event upload d/report.txt")

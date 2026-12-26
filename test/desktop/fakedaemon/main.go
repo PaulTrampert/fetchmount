@@ -16,7 +16,8 @@
 //	pinned <path> <0|1>             whether a path is pinned (GetStatus flags;
 //	                                paths below it are too, unless set apart)
 //	kept <path> <reason>            Free leaves path downloaded, saying why
-//	web <path> <url>                WebURL's answer for path (else an error)
+//	web <path> <url>                WebURL's answer for path ("/" for the root;
+//	                                else an error)
 //	usage <path> <dir 0|1> <size> <local> <pinned> <freeable> <pinned_missing> <files> <local_files> <last_access>
 //	                                GetUsage's entry for path (relative, "" for
 //	                                the root); a folder's children are the
@@ -285,7 +286,7 @@ func (f *fake) command(line string) error {
 		if len(w) < 3 {
 			return fmt.Errorf("web <path> <url>")
 		}
-		f.web[w[1]] = w[2]
+		f.web[strings.Trim(w[1], "/")] = w[2]
 	case "kept":
 		if len(w) < 3 {
 			return fmt.Errorf("kept <path> <reason>")

@@ -68,6 +68,10 @@ fi
 eventually 10 "$what" shows button "Add Folder…"
 eventually 10 "it lists the work folder" shows label "work"
 eventually 5 "with its account" shows label "SFTP (SSH) · remote@127.0.0.1 · /data…*"
+# SFTP has no website to show the folder on (#147).
+eventually 5 "it can be opened" shows button "Open Folder"
+shows button "View Online" && fail "no View Online on an SFTP folder" || pass "no View Online on an SFTP folder"
+grep -q "View Online" <($T labels) && fail "nor in the tray's menu" || pass "nor in the tray's menu"
 
 echo "== about"
 # The window's main menu has one entry, About fetchmount: Down and Enter.

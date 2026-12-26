@@ -99,6 +99,20 @@ class ProblemLine(QWidget):
         lay.addWidget(text, 1)
 
 
+class WrapLabel(QLabel):
+    """A line of text that wraps only when there is no room for it. A plain
+    word-wrapped QLabel asks for about half a long line's width, and wraps
+    it with room to spare."""
+
+    def __init__(self, text: str, parent: QWidget | None = None):
+        super().__init__(text, parent)
+        self.setWordWrap(True)
+
+    def sizeHint(self) -> QSize:
+        line = self.fontMetrics().size(Qt.TextFlag.TextSingleLine, self.text())
+        return QSize(line.width() + 2, line.height())
+
+
 def shown(f: Folder, busy: bool) -> dict:
     """What a folder's row shows or bases its actions on (FolderRow): the
     window rebuilds the rows only when this changes. Not the raw row: the
@@ -116,7 +130,7 @@ def shown(f: Folder, busy: bool) -> dict:
         "running": f.running, "local": local,
         "systemd": bool(f.row.get("systemd")), "at_login": bool(f.row.get("at_login")),
         "active": f.row.get("active"),
-        "live": f.live and (f.live.paused, f.live.offline, f.live.local),
+        "live": f.live and (f.live.paused, f.live.offline, f.live.local, f.live.view_online),
         "busy": busy,
     }
 
@@ -159,7 +173,9 @@ class FolderRow(QFrame):
         if f.usage():
             line = QHBoxLayout()
             text.addLayout(line)
-            usage = QLabel(f.usage())
+            # It wraps rather than make the row, with its buttons, wider
+            # than the window: with a limit set it is a long line.
+            usage = WrapLabel(f.usage())
             usage.setObjectName("usage")
             line.addWidget(usage)
             if f.live is not None and f.live.local:
@@ -196,6 +212,12 @@ class FolderRow(QFrame):
             b = QPushButton(icon("folder-open"), "Open Folder")
             b.setObjectName("open-folder")
             b.clicked.connect(lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(f.row["local"]))))
+            top.addWidget(b, 0, Qt.AlignmentFlag.AlignTop)
+        if f.live is not None and f.live.local and f.live.view_online:
+            b = QPushButton(icon("internet-web-browser"), "View Online")
+            b.setObjectName("view-online")
+            b.setToolTip("Open the folder on the service's website")
+            b.clicked.connect(lambda: self.act("view-online"))
             top.addWidget(b, 0, Qt.AlignmentFlag.AlignTop)
         more = QToolButton()
         more.setObjectName("more")
@@ -384,6 +406,7 @@ class MainWindow(QWidget):
 
     def reload(self) -> None:
         """Read the profiles again (fetchmount profile list --json)."""
+        self.daemons.check_view_online()
         if self._listing is not None:
             self._again = True
             return
@@ -491,6 +514,9 @@ class MainWindow(QWidget):
             self.open_dialog(ActivityDialog(f.live, self))
         elif what == "space" and f.live is not None and f.live.local:
             self.space(f.live)
+        elif what == "view-online" and f.live is not None:
+            self.daemons.view_online(
+                f.live, lambda msg: self.error(f"Opening the online view of {f.name} failed", msg))
         elif what == "signin":
             from .edit import sign_in_again
             sign_in_again(self, f, prov)

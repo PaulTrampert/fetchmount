@@ -120,5 +120,13 @@ class StateTest(unittest.TestCase):
         self.assertEqual(state.last_used_text(1000, now=1000 + 7200), "2 hours ago")
 
 
+class WebUrlTest(unittest.TestCase):
+    def test_only_web_addresses(self):
+        for u in ("https://onedrive.live.com/?id=1", "http://drive.example/x", "HTTPS://drive.example/"):
+            self.assertTrue(state.is_web_url(u), u)
+        for u in ("", "file:///etc/passwd", "javascript:alert(1)", "/tmp/x", "https://", "https:///x", "http://[x"):
+            self.assertFalse(state.is_web_url(u), u)
+
+
 if __name__ == "__main__":
     unittest.main()

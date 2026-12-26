@@ -9,18 +9,26 @@ daemon.
 from __future__ import annotations
 
 import logging
+import os
+import threading
 from typing import Callable
 
 import dbus
-from PySide6.QtCore import QObject, QTimer, Signal
+from PySide6.QtCore import QObject, Qt, QTimer, QUrl, Signal
+from PySide6.QtGui import QDesktopServices
 
-from .state import Conflict, Event, Profile, Usage
+from .state import Conflict, Event, Profile, Usage, is_web_url
 
 PREFIX = "org.fetchmount.Daemon."
 IFACE = "org.fetchmount.Daemon"
 PATH = "/org/fetchmount/Daemon"
 # GetStatus flags (dbusapi.FlagPinned).
 FLAG_PINNED = 2
+# "1" on an item the service can show on its website (frontend/fuse).
+VIEW_ONLINE_XATTR = "user.fetchmount.view-online"
+# WebURL's timeout. The daemon gives the service 30 s (WebURLTimeout), more
+# than D-Bus's default of 25: this one leaves the daemon time to say so.
+WEB_URL_TIMEOUT = 45
 
 log = logging.getLogger("fetchmount-tray")
 
@@ -36,6 +44,9 @@ class Daemons(QObject):
     # A daemon's StatusChanged: (bus name, paths whose status may have
     # changed).
     status_changed = Signal(str, list)
+    # A top-level folder's view-online xattr was read, in a thread:
+    # (profile, its local folder then, whether it is offered).
+    _view_online_read = Signal(object, str, bool)
 
     # How long signals are collected before a profile is read again.
     SETTLE_MS = 250
@@ -46,6 +57,10 @@ class Daemons(QObject):
         self.profiles: dict[str, Profile] = {}  # by bus name
         self._owners: dict[str, str] = {}  # unique name -> bus name
         self._timers: dict[str, QTimer] = {}
+        # Mounts whose view-online xattr is being read, and whether to read
+        # it again after that (by local folder).
+        self._reading: dict[str, bool] = {}
+        self._view_online_read.connect(self._got_view_online, Qt.ConnectionType.QueuedConnection)
         bus.add_signal_receiver(self._name_owner_changed, "NameOwnerChanged", "org.freedesktop.DBus",
                                 "org.freedesktop.DBus", "/org/freedesktop/DBus")
         bus.add_signal_receiver(self._daemon_signal, dbus_interface=IFACE, path=PATH,
@@ -117,6 +132,7 @@ class Daemons(QObject):
                 return
             p.update({str(k): v for k, v in info.items()})
             self.changed.emit()
+            self._read_view_online(p)
 
         def got_conflicts(cs):
             p = self.profiles.get(bus_name)
@@ -138,6 +154,47 @@ class Daemons(QObject):
         obj.GetProfileInfo(dbus_interface=IFACE, reply_handler=got_info, error_handler=err)
         obj.ListConflicts(dbus_interface=IFACE, reply_handler=got_conflicts, error_handler=err)
         obj.GetActivity(dbus_interface=IFACE, reply_handler=got_activity, error_handler=err)
+
+    def check_view_online(self) -> None:
+        """Look again whether the folders that have no View Online have it
+        now: no signal says that a top-level folder's item ID has become
+        known, though a first listing usually causes others."""
+        for p in self.profiles.values():
+            if not p.view_online:
+                self._read_view_online(p)
+
+    def _read_view_online(self, p: Profile) -> None:
+        """Read whether p's top-level folder can be viewed online. In a
+        thread, as reading from a mount that hangs would hang the app, and
+        one at a time for each mount, so they don't pile up on it."""
+        path = p.local
+        if not path:
+            return
+        if path in self._reading:
+            self._reading[path] = True
+            return
+        self._reading[path] = False
+
+        def read() -> None:
+            try:
+                on = os.getxattr(path, VIEW_ONLINE_XATTR) == b"1"
+            except OSError:  # not mounted, or an older daemon's mount
+                on = False
+            try:
+                self._view_online_read.emit(p, path, on)
+            except RuntimeError:  # the app is quitting
+                pass
+
+        threading.Thread(target=read, name="view-online", daemon=True).start()
+
+    def _got_view_online(self, p: Profile, path: str, on: bool) -> None:
+        again = self._reading.pop(path, False)
+        current = self.profiles.get(p.bus_name)
+        if current is p and p.view_online != on:
+            p.view_online = on
+            self.changed.emit()
+        if again and current is not None:
+            self._read_view_online(current)
 
     # -- requests ---------------------------------------------------------
 
@@ -183,6 +240,36 @@ class Daemons(QObject):
 
         self._obj(p.bus_name).Free(dbus.Array(paths, signature="s"), dbus.Boolean(True), dbus_interface=IFACE,
                                    reply_handler=ok, error_handler=err, timeout=7 * 86400)
+
+    def view_online(self, p: Profile, failed: Callable[[str], None] | None = None) -> None:
+        """Open p's top-level folder on the service's website. The daemon
+        asks the service for the address. failed gets the error message;
+        without it, the `failed` signal does."""
+        what = "Opening the online view"
+
+        def fail(msg: str) -> None:
+            log.warning("%s (%s): %s", what, p.name, msg)
+            if failed is not None:
+                failed(msg)
+            else:
+                self.failed.emit(p.name, what, msg)
+
+        def ok(url) -> None:
+            url = str(url)
+            if not is_web_url(url):
+                fail("not a web address: " + url)
+            elif not QDesktopServices.openUrl(QUrl(url)):
+                fail("no browser could be opened for " + url)
+
+        def err(e) -> None:
+            fail(e.get_dbus_message() if isinstance(e, dbus.DBusException) else str(e))
+
+        try:
+            obj = self._obj(p.bus_name)
+        except dbus.DBusException as e:  # the daemon has stopped
+            err(e)
+            return
+        obj.WebURL(p.local, dbus_interface=IFACE, reply_handler=ok, error_handler=err, timeout=WEB_URL_TIMEOUT)
 
     # -- queries for the space view ----------------------------------------
 
