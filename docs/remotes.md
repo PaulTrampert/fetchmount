@@ -111,7 +111,7 @@ This replaces the remote's own `skip_gdocs`, `show_all_gdocs` and `export_format
 
 ### View Online
 
-On OneDrive and Google Drive, the file manager's context menu has *View Online* for a file or folder that is in the cloud: it opens the item in the service's website, in your browser. `fetchmount open-online PATH` does the same (`--print` shows the address). It needs the network, since the address comes from the service. Files that aren't uploaded yet, and files that are never synced, don't have it.
+On OneDrive and Google Drive, the file manager's context menu has *View Online* for a file or folder that is in the cloud: it opens the item in the service's website, in your browser. The app window and the tray icon's menu have it too, beside *Open Folder*, for the synced folder as a whole. `fetchmount open-online PATH` does the same (`--print` shows the address). It needs the network, since the address comes from the service. Files that aren't uploaded yet, and files that are never synced, don't have it.
 
 ### On a machine without a browser
 

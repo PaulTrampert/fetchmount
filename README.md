@@ -160,7 +160,7 @@ Each synced folder is a **profile**: a folder on a **remote** (a service and an 
 
    ![Dolphin's context menu on a cloud-only file, with Download Now and Always Keep on This Device](docs/media/usage-context-menu.png)
 
-The app's window lists each folder with its state and any problem, with the action that fixes it. Each folder's menu syncs it now, pauses it, starts or stops it, edits its connection or removes it.
+The app's window lists each folder with its state and any problem, with the action that fixes it. *Open Folder* opens it in your file manager, and *View Online* (on OneDrive and Google Drive) on the service's website. Each folder's menu syncs it now, pauses it, starts or stops it, edits its connection or removes it.
 
 *What's Using Space…*, next to a folder's space on this device, shows the folder as a tree: each file and folder with its full size, the space it takes on this device, whether it is downloaded and always kept, how much *Free Up Space* would release, and when it was last used. Unlike general disk-usage tools, it counts only what is downloaded. Its context menu has *Always Keep on This Device* and *Free Up Space*.
 
