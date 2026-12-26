@@ -189,6 +189,12 @@ type Entry struct {
 	MTime     time.Time
 	RemoteID  string
 	Hash      string
+	// ETag, for a directory whose service gives one (service.Lister),
+	// changes whenever anything below the directory does. External means
+	// that can't be relied on: the directory is on storage that can change
+	// without the service noticing. Neither is kept in the database.
+	ETag     string
+	External bool
 	// Link and LinkExt describe a link file (see Node).
 	Link    []byte
 	LinkExt string
