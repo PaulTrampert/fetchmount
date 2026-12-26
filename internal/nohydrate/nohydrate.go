@@ -42,7 +42,7 @@ var Defaults = []string{
 	// KDE: thumbnails are made by a kioworker running the thumbnail
 	// plugin; kioworkers for other protocols are normal file access.
 	// Some plugins have another program read the file: gsthumbnail.so runs
-	// gs for PDFs (#174), djvuthumbnail.so ddjvu, comicbookthumbnail.so unrar.
+	// gs for PDFs, djvuthumbnail.so runs ddjvu (#174).
 	"tree:*/kio/thumbnail.so *",
 	// GNOME: LocalSearch (Tracker 3) miners and extractors.
 	"localsearch*",
