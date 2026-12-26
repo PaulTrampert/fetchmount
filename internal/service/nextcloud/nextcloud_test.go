@@ -360,6 +360,40 @@ func TestIDsAndETags(t *testing.T) {
 	}
 }
 
+// ownCloud 10 tells external storage by the M in its permissions, which on
+// Nextcloud a group folder has too. Such folders change without a new ETag.
+func TestExternalStorage(t *testing.T) {
+	mounted := func(name, extra string) item {
+		return item{name: name, dir: true, props: fileProps(0, ids(name)+`<oc:permissions>RGDNVCKM</oc:permissions>`+extra)}
+	}
+	s := newServer(t, map[string][]item{"": {
+		mounted("mounted", ""), mounted("group", "<nc:mount-type>group</nc:mount-type>"),
+		mounted("external", "<nc:mount-type>external</nc:mount-type>"),
+		{name: "plain", dir: true, props: fileProps(0, ids("plain")+`<oc:permissions>RDNVCK</oc:permissions>`)},
+	}})
+	for vendor, want := range map[string][]string{
+		"nextcloud": {"external"}, "infinitescale": {"external"}, "owncloud": {"external", "group", "mounted"},
+	} {
+		ours, _ := both(t, spec(s.URL+base, vendor, "", nil))
+		es, err := ours.List(context.Background(), "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		for _, e := range sorted(es) {
+			if e.External {
+				got = append(got, e.Name)
+			}
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("%s: external storage %v, want %v", vendor, got, want)
+		}
+		if !ours.Traits().FolderETags {
+			t.Errorf("%s: not polled by folder ETag", vendor)
+		}
+	}
+}
+
 func TestOtherSetupsAreLeftToRclone(t *testing.T) {
 	s := newServer(t, tree())
 	for name, sp := range map[string]string{

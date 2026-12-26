@@ -721,7 +721,7 @@ func (e *env) remoteChange(t *testing.T, content string) {
 	ctx := context.Background()
 	e.r.SetFile("a.txt", content, time.Unix(1800000000, 0))
 	es, _ := e.r.List(ctx, "")
-	if err := e.m.ApplyRemote(ctx, store.RootID, es, e.m.Gen(), time.Second); err != nil {
+	if _, err := e.m.ApplyRemote(ctx, store.RootID, es, e.m.Gen(), time.Second); err != nil {
 		t.Fatal(err)
 	}
 }

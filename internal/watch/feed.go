@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"path"
+	"slices"
 	"sync"
 
 	"github.com/PaulTrampert/fetchmount/internal/remote"
@@ -176,16 +177,37 @@ func (w *Watcher) applyChanges(ctx context.Context, changes []service.Change) er
 			}
 		}
 	}
+	var old []int64
+	for id := range oldDirs {
+		if !inNew[id] {
+			old = append(old, id)
+		}
+	}
+	if err := w.applyDirs(ctx, newDirs, old, moved, nil); err != nil {
+		return err
+	}
+	for p := range paths {
+		if err := w.listFrom(ctx, p); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// applyDirs lists and applies directories newDirs, then oldDirs, with the
+// new directories below them, following moves (followMoves; moved is what
+// the feed says of them). With run, the listings come from an ETag poll.
+func (w *Watcher) applyDirs(ctx context.Context, newDirs, oldDirs []int64, moved map[string]string, run *etagRun) error {
 	// While the directories items moved into are listed, the places
 	// they left keep them (hold): a folder may be listed before the new
 	// folder below it that one of its children moved into, a move the
 	// feed may not have reported yet. Those places are listed again at
 	// the end, without holding anything.
 	var held sync.Map
-	unlisted := func(c *store.Node) bool { return !c.Listed }
+	unlisted := func(c *store.Node) bool { return !c.Listed && !run.isSkipped(c.ID) }
 	pass := func(dirs []int64, hold bool) error {
 		before := func(dir int64, entries []store.Entry, gen uint64) ([]store.Entry, error) {
-			if err := w.followMoves(ctx, dir, entries, gen, moved); err != nil {
+			if err := w.followMoves(ctx, dir, entries, gen, moved, run); err != nil {
 				return nil, err
 			}
 			if !hold {
@@ -198,7 +220,10 @@ func (w *Watcher) applyChanges(ctx context.Context, changes []service.Change) er
 			return out, err
 		}
 		for _, id := range dirs {
-			if _, _, err := w.walkWith(ctx, id, unlisted, before); err != nil {
+			if _, _, err := w.walkWith(ctx, id, unlisted, before, run); err != nil {
+				if run != nil && w.refusal(ctx, err) {
+					continue // the next poll lists it again
+				}
 				return err
 			}
 		}
@@ -207,30 +232,17 @@ func (w *Watcher) applyChanges(ctx context.Context, changes []service.Change) er
 	if err := pass(newDirs, true); err != nil {
 		return err
 	}
+	if run.keepHeld() {
+		return nil
+	}
+	old := append([]int64(nil), oldDirs...)
 	held.Range(func(k, _ any) bool {
-		oldDirs[k.(int64)] = true
-		return true
-	})
-	var old []int64
-	for id := range oldDirs {
-		if !inNew[id] || isHeld(&held, id) {
+		if id := k.(int64); !slices.Contains(old, id) {
 			old = append(old, id)
 		}
-	}
-	if err := pass(old, false); err != nil {
-		return err
-	}
-	for p := range paths {
-		if err := w.listFrom(ctx, p); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func isHeld(m *sync.Map, id int64) bool {
-	_, ok := m.Load(id)
-	return ok
+		return true
+	})
+	return pass(old, false)
 }
 
 // holdMoved adds to directory dir's listing the children with an item
@@ -264,7 +276,8 @@ func (w *Watcher) holdMoved(ctx context.Context, dir int64, entries []store.Entr
 			continue // something else took its place
 		}
 		e := store.Entry{Name: name, Kind: k.Kind, Size: k.Remote.Size,
-			MTime: k.Remote.MTime, Hash: k.Remote.Hash, RemoteID: k.RemoteID, Link: k.Link, LinkExt: k.LinkExt}
+			MTime: k.Remote.MTime, Hash: k.Remote.Hash, RemoteID: k.RemoteID, Link: k.Link, LinkExt: k.LinkExt,
+			External: k.External}
 		if k.Name != name {
 			e.LocalName = k.Name
 		}
@@ -284,10 +297,36 @@ func (w *Watcher) holdMoved(ctx context.Context, dir int64, entries []store.Entr
 // yet; and an item listed in two places (through a Drive shortcut) must
 // not move back and forth. A move that can't be followed is left to the
 // listings.
-func (w *Watcher) followMoves(ctx context.Context, dir int64, entries []store.Entry, gen uint64, moved map[string]string) error {
-	d, err := w.o.DB.Get(ctx, dir)
-	if err != nil || d.RemoteID == "" {
+//
+// An ETag poll (run) has no feed: a rename shows in the listing itself, and
+// for a move it asks the old place, usually listed by the same poll.
+func (w *Watcher) followMoves(ctx context.Context, dir int64, entries []store.Entry, gen uint64, moved map[string]string, run *etagRun) error {
+	if run == nil {
+		_, _, err := w.followOnce(ctx, dir, entries, gen, moved, nil)
 		return err
+	}
+	// A name can be free only once another move is made (log.1 became
+	// log.2, and log.2 log.3), so go on while that helps.
+	for {
+		done, refused, err := w.followOnce(ctx, dir, entries, gen, moved, run)
+		if err != nil || done == 0 || refused == 0 {
+			return err
+		}
+	}
+}
+
+// followOnce goes through entries once for followMoves, and returns how
+// many moves it made and how many Manager.MoveRemote refused.
+func (w *Watcher) followOnce(ctx context.Context, dir int64, entries []store.Entry, gen uint64, moved map[string]string, run *etagRun) (done, refused int, err error) {
+	d, err := w.o.DB.Get(ctx, dir)
+	if err != nil || d.RemoteID == "" && run == nil {
+		return 0, 0, err
+	}
+	names := map[string]string{} // item ID by name
+	if run != nil {
+		for _, e := range entries {
+			names[e.Name] = e.RemoteID
+		}
 	}
 	for _, e := range entries {
 		if e.RemoteID == "" {
@@ -295,7 +334,7 @@ func (w *Watcher) followMoves(ctx context.Context, dir int64, entries []store.En
 		}
 		nodes, err := w.o.DB.ByRemoteID(ctx, e.RemoteID)
 		if err != nil {
-			return err
+			return done, refused, err
 		}
 		if len(nodes) != 1 || nodes[0].ID == store.RootID || nodes[0].ID == dir {
 			continue
@@ -308,20 +347,32 @@ func (w *Watcher) followMoves(ctx context.Context, dir int64, entries []store.En
 		if n.ParentID == dir && name == e.Name {
 			continue // where it was
 		}
-		if moved[e.RemoteID] != d.RemoteID {
-			there, err := w.stillThere(ctx, n.ParentID, e.RemoteID)
-			if err != nil {
-				return err
-			}
-			if there {
-				continue
-			}
+		there := false
+		switch {
+		case run != nil && n.ParentID == dir:
+			there = names[name] == e.RemoteID
+		case run != nil:
+			there, err = w.stillThereETag(ctx, n.ParentID, e.RemoteID, dir, run)
+		case moved[e.RemoteID] != d.RemoteID:
+			there, err = w.stillThere(ctx, n.ParentID, e.RemoteID)
 		}
-		if _, err := w.o.Nodes.MoveRemote(ctx, n.ID, dir, e.Local(), gen); err != nil {
-			return err
+		if err != nil {
+			return done, refused, err
+		}
+		if there {
+			continue
+		}
+		ok, err := w.o.Nodes.MoveRemote(ctx, n.ID, dir, e.Local(), gen)
+		if err != nil {
+			return done, refused, err
+		}
+		if ok {
+			done++
+		} else {
+			refused++
 		}
 	}
-	return nil
+	return done, refused, nil
 }
 
 // stillThere lists directory dir and reports whether it has the item

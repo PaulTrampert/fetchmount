@@ -183,7 +183,7 @@ nodes(
   id            INTEGER PRIMARY KEY,   -- also the FUSE inode number
   parent_id     INTEGER, name TEXT,    -- local name; UNIQUE(parent_id, name)
   remote_name   TEXT,                  -- if it differs (encoding/dup-suffix)
-  remote_id     TEXT,                  -- backend object ID when available (Drive/OneDrive)
+  remote_id     TEXT,                  -- backend object ID when available (Drive/OneDrive/Nextcloud)
   kind          TEXT,                  -- file | dir | symlink
   state         TEXT,                  -- see the state machine below
   pinned        INTEGER,               -- 1 pinned, -1 unpinned, 0 inherit (§8.8)
@@ -194,7 +194,9 @@ nodes(
   remote_hash, remote_etag, remote_size, remote_mtime,
   local_seq     INTEGER,               -- bumped on each local content change
   last_access   INTEGER,               -- for LRU eviction
-  locked        INTEGER                -- a folder that opens only in the service's web interface (§10.2)
+  locked        INTEGER,               -- a folder that opens only in the service's web interface (§10.2)
+  folder_etag   TEXT,                  -- folders: the ETag up to which everything below is applied (§8.7)
+  external      INTEGER                -- folders: on storage whose changes give no new ETag
 )
 outbox(id, node_id, op, args_json, attempts, next_attempt_at, created_at)
        -- op: upload | mkdir | rename | delete | setmtime
@@ -274,8 +276,11 @@ File indexers and thumbnailers will otherwise download the entire tree. Defences
 
 ### 8.7 Remote changes (R4a, R7)
 - **Backends with change notifications** (Drive, OneDrive, Dropbox, Box, …): driven **only** by `fs.ChangeNotifier`, with no interval polling. As an optional safety net, a profile can set `full_reconcile_interval` (default 24h, `0` disables) to run a full listing occasionally and catch any notifications that were missed.
-- **Backends without notifications** (SMB, SFTP, WebDAV, S3, …): polled every `poll_interval`. The default is **5 minutes**, configured **per profile** (§6), so two SMB profiles can poll at different rates. Each poll diffs a recursive listing against the DB using size/mtime/hash. `fetchmount refresh <profile>` (also on the tray menu) triggers an immediate poll.
+- **Backends without notifications** (SMB, SFTP, WebDAV, S3, …): polled every `poll_interval` (Nextcloud and ownCloud by folder ETag, below). The default is **5 minutes**, configured **per profile** (§6), so two SMB profiles can poll at different rates. Each poll diffs a recursive listing against the DB using size/mtime/hash. `fetchmount refresh <profile>` (also on the tray menu) triggers an immediate poll.
 - **Change feeds by item ID** (M7b; OneDrive, Google Drive, Box, pCloud): a service's own feed (`service.ChangeFeed`) replaces rclone's notifications, read at the check interval from a cursor stored in `meta`. A feed that can wait for changes (`service.Waiter`, by long polling) is also read as soon as a wait ends, so changes arrive in seconds; the check interval stays as the fallback, and a wait that fails isn't retried until the feed has been read again.
+- **Polling by folder ETag** (#162; Nextcloud, ownCloud 10, Infinite Scale; `internal/watch/etag.go`): these servers have no change feed, but a folder's ETag changes whenever anything below it does, at any depth, and their listings carry it (`service.FolderETagger`, the trait `folder_etags`). At every `poll_interval` the watcher lists the root, then only the folders whose ETag isn't the one recorded in `nodes.folder_etag`, and so on down: one request when nothing changed, and only the folders on the path for a change deep in the tree. The listings are all taken before any is applied, so an item missing from one folder and present in another, by item ID, is moved and keeps its content. A full listing still runs at start-up, every `full_reconcile_interval`, on `fetchmount refresh`, and when a folder that was to be listed again wasn't; an ETag poll goes before it, because a full listing alone sees a move as a delete and a create.
+  - *When an ETag is recorded:* an ETag recorded too early hides a change until the next full listing. So a folder's is recorded only at the end of a poll, and only if it was read before the folder was listed, the listing was applied with nothing left out (`ApplyRemote` reports that: queued or local changes, or a new version still to download), and every folder in that listing has the very ETag recorded that the listing gave for it. Any doubt about a folder (it couldn't be listed, it changed meanwhile, the poll stopped) thus carries up to the root, which has no recorded ETag and is listed every time. A locked folder (§10.2) is never listed, and counts as applied once it is shown as a link, so it keeps no folder above it from having its ETag recorded. An ETag is forgotten when another folder takes the node's place, and when the walker records a listing that may be older than the watcher's.
+  - *External storage* can change without a new ETag, so folders on it (Nextcloud's `nc:mount-type` `external`, ownCloud 10's `M` permission) are marked in `nodes.external` and listed in full at every poll.
 - Notification support is detected automatically when the profile starts. A `poll_interval` set on a notification-capable remote is ignored, and a warning is logged.
 - **Dropbox's change feed** (M7b, `internal/service/dropbox`): `list_folder/continue` with a recursive cursor on the profile's root, and `list_folder/longpoll` as its `service.Waiter`. Dropbox entries carry paths, not parent IDs: the feed finds each parent's ID from its path (among the folders the same read reported, else with `get_metadata`), and reports deletes by path, since a deleted entry has no ID. A leading `/` in the remote's root names the team space's root, so the feed reads from the profile's remote spec (`service.Env.Spec`), not rclone's cleaned-up root.
 - **Box's change feed** (M7b, `internal/service/box`): the user event stream (`GET /events?stream_type=changes`) from a stored stream position, and Box's long polling as its `service.Waiter`: `OPTIONS /events` gives a realtime server's URL, which is reused up to its `max_retries` within its `ttl`, and a GET on it with the stream position answers `new_change` or `reconnect`. The realtime server wakes on every kind of event, downloads included, so a wait on a cursor that has already ended one pauses first, in case the feed's position doesn't move past them. The token goes to the realtime server only over HTTPS to a Box host.

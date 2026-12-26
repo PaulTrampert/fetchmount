@@ -93,9 +93,11 @@ func TestListRefusedLocks(t *testing.T) {
 // up as a link, without anything reaching the remote.
 func TestListRefusedExistingProfile(t *testing.T) {
 	ctx := context.Background()
+	const to6 = `DROP INDEX nodes_external; ALTER TABLE nodes DROP COLUMN external;
+		ALTER TABLE nodes DROP COLUMN folder_etag; ALTER TABLE nodes DROP COLUMN locked; PRAGMA user_version = 6`
 	for _, c := range []struct{ id, downgrade string }{
-		{"V", `ALTER TABLE nodes DROP COLUMN locked; PRAGMA user_version = 6`},
-		{"", `ALTER TABLE nodes DROP COLUMN locked; PRAGMA user_version = 6`},
+		{"V", to6},
+		{"", to6},
 		{"V", `UPDATE nodes SET locked = 1, listed = 1 WHERE name = 'v'`},
 	} {
 		e, _, _ := rsetup(t)
@@ -332,5 +334,31 @@ func TestLockKeepsLocalFiles(t *testing.T) {
 	}
 	if e.read("v/mine.txt") != "x" {
 		t.Error("the file is gone")
+	}
+}
+
+// A locked folder counts as applied, although it is never listed: it must
+// not keep its parent's ETag from being recorded (#162).
+func TestApplyRemoteLockedIsComplete(t *testing.T) {
+	e, _ := lsetup(t)
+	seen, d := idDir("v", "V"), idDir("d", "D")
+	if !e.apply(t, "", seen, d) {
+		t.Error("incomplete before the link is written")
+	}
+	id := e.node(t, "v.glink").ID
+	e.writeLink(t, id)
+	if !e.apply(t, "", seen, d) {
+		t.Error("incomplete once the link is written")
+	}
+	// Something changed in it, so the link is written again with the new
+	// time. That holds up its parent for one more listing, no longer.
+	seen.MTime = mt.Add(1e10)
+	if e.apply(t, "", seen, d) {
+		t.Error("complete before the link has the new time")
+	}
+	e.isLink(t, "v.glink", "v")
+	e.writeLink(t, id)
+	if !e.apply(t, "", seen, d) {
+		t.Error("incomplete after a change in the folder")
 	}
 }

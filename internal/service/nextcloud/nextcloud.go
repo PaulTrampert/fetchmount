@@ -113,10 +113,16 @@ type Service struct {
 var (
 	_ service.Service = (*Service)(nil)
 	_ service.Lister  = (*Service)(nil)
+
+	_ service.FolderETagger = (*Service)(nil)
 )
 
 // Name implements service.Service.
 func (s *Service) Name() string { return Name }
+
+// FolderETags implements service.FolderETagger: on all three servers a
+// change gives every folder above it a new ETag (measured in #14).
+func (s *Service) FolderETags() bool { return true }
 
 // rclone's webdav backend's pacing (pacer_min_sleep is an option).
 const (
@@ -320,7 +326,10 @@ func (s *Service) item(ctx context.Context, dir string, base *url.URL, r *respon
 		// For rclone's stand-in when the server gives no time.
 		it.MTime = fs.NewDir(remote, it.MTime).ModTime(ctx)
 		it.ETag = strings.TrimSpace(r.Props.ETag)
-		it.External = strings.TrimSpace(r.Props.MountType) == mountExternal
+		// ownCloud 10 has no mount-type, but marks what is on external
+		// storage as mounted. (Nextcloud marks group folders so too.)
+		it.External = strings.TrimSpace(r.Props.MountType) == mountExternal ||
+			s.opt.Vendor == "owncloud" && strings.Contains(r.Props.Permissions, "M")
 	} else {
 		it.Size = r.Props.Size
 		it.Hashes = r.Props.Hashes()

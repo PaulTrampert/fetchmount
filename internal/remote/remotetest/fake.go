@@ -69,6 +69,11 @@ type Fake struct {
 	// Feed makes the fake have a change feed by item ID (remote.Feeder),
 	// and its listings carry item IDs. Set it before adding anything.
 	Feed bool
+	// ETags makes listings carry item IDs and folder ETags, and Traits say
+	// so, as Nextcloud does (Traits.FolderETags). A change gives every
+	// folder above it a new ETag, except on external storage: SetExternal.
+	// Set it before adding anything.
+	ETags bool
 	// Waits makes the change feed wait for changes (service.Waiter), as
 	// Dropbox's longpoll does. Waited counts the waits started, and
 	// Waiting the ones not yet returned.
@@ -94,6 +99,66 @@ type Fake struct {
 	lastID int
 	log    []service.Change
 	epoch  int // bumped to expire every cursor taken so far
+
+	etags    map[string]int // by folder ID
+	lastETag int
+	external map[string]bool // paths
+}
+
+// SetExternal puts the folder at p, and all below it, on external storage:
+// changes there leave ETags alone.
+func (f *Fake) SetExternal(p string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.external[p] = true
+}
+
+func (f *Fake) externalLocked(p string) bool {
+	for ; p != ""; p = parent(p) {
+		if f.external[p] {
+			return true
+		}
+	}
+	return false
+}
+
+// touchLocked gives the folders above p new ETags.
+func (f *Fake) touchLocked(p string) {
+	if !f.ETags || f.externalLocked(p) {
+		return
+	}
+	for p != "" {
+		p = parent(p)
+		f.lastETag++
+		f.etags[f.idLocked(p)] = f.lastETag
+	}
+}
+
+// ETag returns the ETag of the folder at p.
+func (f *Fake) ETag(p string) string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.etagLocked(p)
+}
+
+func (f *Fake) etagLocked(p string) string {
+	if !f.ETags {
+		return ""
+	}
+	return fmt.Sprintf("etag-%d", f.etags[f.idLocked(p)])
+}
+
+// Lists returns how many times any directory was listed.
+func (f *Fake) Lists() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	n := 0
+	for k, c := range f.calls {
+		if strings.HasPrefix(k, OpList+" ") {
+			n += c
+		}
+	}
+	return n
 }
 
 var (
@@ -175,6 +240,7 @@ func New() *Fake {
 		mtime:  time.Unix(1700000000, 0),
 		calls:  map[string]int{},
 		ids:    map[string]string{"": "id-root"},
+		etags:  map[string]int{}, external: map[string]bool{},
 	}
 }
 
@@ -191,6 +257,7 @@ func (f *Fake) idLocked(p string) string {
 
 // recordLocked logs a change to the item at p (in its new place).
 func (f *Fake) recordLocked(p string, dir bool) {
+	f.touchLocked(p)
 	if !f.Feed {
 		return
 	}
@@ -200,6 +267,7 @@ func (f *Fake) recordLocked(p string, dir bool) {
 // goneLocked logs the deletion of the item at p and forgets the IDs of it
 // and everything below it. Like Drive, only the item itself is reported.
 func (f *Fake) goneLocked(p string, dir bool) {
+	f.touchLocked(p)
 	if id, ok := f.ids[p]; ok && f.Feed {
 		f.log = append(f.log, service.Change{ID: id, Name: path.Base(p), Dir: dir, Deleted: true})
 	}
@@ -354,6 +422,7 @@ func (f *Fake) SetFile(p, content string, mtime time.Time) {
 	f.AddFile(p, content)
 	f.mu.Lock()
 	f.mtimes[p] = mtime
+	f.touchLocked(p)
 	f.mu.Unlock()
 }
 
@@ -384,7 +453,11 @@ func (f *Fake) ChangeNotify(ctx context.Context, notify func(p string, dir bool)
 }
 
 // Traits implements remote.Remote.
-func (f *Fake) Traits() remote.Traits { return f.T }
+func (f *Fake) Traits() remote.Traits {
+	t := f.T
+	t.FolderETags = f.ETags
+	return t
+}
 
 // Precision implements remote.Remote.
 func (f *Fake) Precision() time.Duration {
@@ -526,7 +599,8 @@ func (f *Fake) List(ctx context.Context, dir string) ([]store.Entry, error) {
 	var out []store.Entry
 	for d := range f.dirs {
 		if d != "" && parent(d) == dir {
-			out = append(out, store.Entry{Name: path.Base(d), Kind: store.KindDir, MTime: f.mtime, RemoteID: f.feedID(d)})
+			out = append(out, store.Entry{Name: path.Base(d), Kind: store.KindDir, MTime: f.mtime, RemoteID: f.feedID(d),
+				ETag: f.etagLocked(d), External: f.externalLocked(d)})
 		}
 	}
 	for p := range f.files {
@@ -572,9 +646,9 @@ func (f *Fake) entryLocked(p string) store.Entry {
 	return store.Entry{Name: path.Base(p), Kind: store.KindFile, Size: int64(len(c)), MTime: mt, Hash: MD5(string(c)), RemoteID: f.feedID(p)}
 }
 
-// feedID is the item ID listings show for p: none without a feed.
+// feedID is the item ID listings show for p: none without a feed or ETags.
 func (f *Fake) feedID(p string) string {
-	if !f.Feed {
+	if !f.Feed && !f.ETags {
 		return ""
 	}
 	return f.idLocked(p)
@@ -740,6 +814,7 @@ func (f *Fake) Delete(ctx context.Context, p string) error {
 // to to, and logs the move of the item itself (only).
 func (f *Fake) moveIDsLocked(from, to string) {
 	_, isFile := f.files[to]
+	f.touchLocked(from)
 	if old, ok := f.ids[to]; ok && from != to && old != f.ids[from] {
 		delete(f.ids, to) // an empty directory replaced
 	}

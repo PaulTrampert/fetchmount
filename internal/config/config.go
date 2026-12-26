@@ -143,8 +143,9 @@ type Profile struct {
 	Remote string `toml:"remote"`
 	// PollInterval is how often remotes without change notifications are polled.
 	PollInterval Duration `toml:"poll_interval"`
-	// FullReconcileInterval is how often remotes with change notifications
-	// are listed in full anyway, to catch missed notifications ("0": never).
+	// FullReconcileInterval is how often remotes with change notifications,
+	// or polled by folder ETag (Nextcloud, ownCloud), are listed in full
+	// anyway, to catch missed changes ("0": never).
 	FullReconcileInterval Duration `toml:"full_reconcile_interval"`
 	// HydrateTimeout aborts a download that makes no progress for this long.
 	HydrateTimeout Duration `toml:"hydrate_timeout"`
