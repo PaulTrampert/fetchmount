@@ -156,7 +156,7 @@ rmdir $C/Shared/Safe 2> /dev/null && fail "it can't be removed" || pass "it can'
 eventually 10 "GNOME Files shows it" shown Safe
 eventually 10 "GNOME Files badges it as locked" logged 'overlay .*/Shared/Safe emblem-fetchmount-locked'
 menu Safe > /tmp/menu.txt 2>&1; escape
-grep -q "Safe'\] \[\]$" /tmp/menu.txt && pass "no download, keep or free actions on it" || fail "menu of a locked folder: $(cat /tmp/menu.txt)"
+grep -q "Safe'\] \[\]$" /tmp/menu.txt && pass "no download, pin or free actions on it" || fail "menu of a locked folder: $(cat /tmp/menu.txt)"
 fetchmount resume > /dev/null
 eventually 15 "resuming lists the remote, which removes the link" bash -c "! $A has $N 'table cell' 'Quarterly Plan.gdoc'"
 eventually 15 "and the locked folder" bash -c "! $A has $N 'table cell' Safe"

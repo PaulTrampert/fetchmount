@@ -339,7 +339,7 @@ class WithDaemon(unittest.TestCase):
         self.assertEqual(self.labels(self.core.menu_items([plan])), [])
         self.assertEqual(self.labels(self.core.menu_items([plan, FileInfo(ROOT + "/b.txt")])), ["Free Up Space"])
         # A folder that opens only online has the same: nothing to download,
-        # keep or free.
+        # pin or free.
         self.set("Vault", "locked")
         vault = FileInfo(ROOT + "/Vault")
         self.core.update_file_info(vault)

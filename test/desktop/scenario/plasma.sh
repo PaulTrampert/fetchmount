@@ -148,7 +148,7 @@ rmdir $C/Shared/Safe 2> /dev/null && fail "it can't be removed" || pass "it can'
 eventually 10 "Dolphin shows it" $A has dolphin "list item" Safe
 eventually 10 "Dolphin badges it as locked" logged 'overlay ".*/Shared/Safe" "emblem-fetchmount-locked"'
 $S/context_menu.sh Safe > /tmp/menu.txt 2>&1; escape
-grep -q 'Safe") QList()' /tmp/menu.txt && pass "no download, keep or free actions on it" || fail "menu of a locked folder: $(cat /tmp/menu.txt)"
+grep -q 'Safe") QList()' /tmp/menu.txt && pass "no download, pin or free actions on it" || fail "menu of a locked folder: $(cat /tmp/menu.txt)"
 fetchmount resume > /dev/null
 eventually 15 "resuming lists the remote, which removes the link" bash -c "! $A has dolphin 'list item' 'Quarterly Plan.gdoc'"
 eventually 15 "and the locked folder" bash -c "! $A has dolphin 'list item' Safe"
