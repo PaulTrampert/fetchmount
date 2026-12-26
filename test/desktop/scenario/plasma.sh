@@ -145,6 +145,7 @@ touch $C/Shared/Safe/x 2> /dev/null && fail "nothing can be added to it" || pass
 rmdir $C/Shared/Safe 2> /dev/null && fail "it can't be removed" || pass "it can't be removed"
 go $C/Photos
 eventually 10 "in Photos" $A has dolphin "list item" photo-1.jpg
+escape
 go $C/Shared
 eventually 10 "Dolphin shows it" $A has dolphin "list item" Safe
 eventually 10 "Dolphin badges it as locked" logged 'overlay ".*/Shared/Safe" "emblem-fetchmount-locked"'

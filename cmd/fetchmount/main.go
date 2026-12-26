@@ -237,7 +237,8 @@ func statusCmd() *cobra.Command {
 				if err != nil {
 					return err
 				}
-				if !fi.IsDir() {
+				if st, err := status(a); !fi.IsDir() || (err == nil && st == fuse.StatusLocked) {
+					// A locked folder shows nothing inside to list.
 					paths = append(paths, a)
 					continue
 				}
