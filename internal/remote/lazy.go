@@ -299,6 +299,28 @@ func (l *Lazy) WebURL(ctx context.Context, id string) (string, error) {
 	return wl.WebURL(ctx, id)
 }
 
+// Locked implements LockedFolders; false until the remote is open.
+func (l *Lazy) Locked(id string, err error) bool {
+	l.mu.Lock()
+	r := l.r
+	l.mu.Unlock()
+	lf, ok := r.(LockedFolders)
+	return ok && lf.Locked(id, err)
+}
+
+// LockedURL implements LockedFolders.
+func (l *Lazy) LockedURL(ctx context.Context, p string) (string, error) {
+	r, err := l.get(ctx)
+	if err != nil {
+		return "", err
+	}
+	lf, ok := r.(LockedFolders)
+	if !ok {
+		return "", service.ErrNotSupported
+	}
+	return lf.LockedURL(ctx, p)
+}
+
 // QuotaFull implements QuotaReporter; false until the remote is open.
 func (l *Lazy) QuotaFull(err error) bool {
 	l.mu.Lock()

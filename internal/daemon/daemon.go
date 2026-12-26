@@ -160,6 +160,9 @@ func Run(ctx context.Context, o Options) error {
 	} else {
 		log.Info("remote operations at once", "max", "unlimited", "backend", backend)
 	}
+	if lf, ok := r.(remote.LockedFolders); ok {
+		nodes.LockedBy = lf.Locked
+	}
 	act := activity.New()
 	paused, err := db.GetMeta(ctx, MetaPaused)
 	if err != nil {
@@ -177,6 +180,7 @@ func Run(ctx context.Context, o Options) error {
 
 	w := walker.New(db, r, p.WalkWorkers, log)
 	w.OnListed = nodes.Materialize
+	w.OnRefused = nodes.ListRefused
 	watcher := watch.New(watch.Options{
 		DB: db, R: r, Nodes: nodes, Conn: mon, Pause: gate, Log: log,
 		PollInterval: p.PollInterval.Duration, FullInterval: p.FullReconcileInterval.Duration,

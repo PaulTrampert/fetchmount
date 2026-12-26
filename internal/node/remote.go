@@ -140,6 +140,10 @@ func (m *Manager) ApplyRemote(ctx context.Context, dir int64, entries []store.En
 			return tx.Delete(k.ID)
 		}
 
+		if d.Locked {
+			changes = append(changes, Change{ID: dir, Path: drel, Dir: true}) // not any more
+		}
+
 		seen := make(map[string]bool, len(entries))
 		for _, e := range entries {
 			if store.Reserved(dir, e.Name) {
@@ -183,6 +187,9 @@ func (m *Manager) ApplyRemote(ctx context.Context, dir int64, entries []store.En
 			case k.IsDir():
 				if err := tx.PutEntry(dir, e); err != nil {
 					return err
+				}
+				if k.Locked && k.RemoteID != e.RemoteID {
+					changes = append(changes, Change{ID: k.ID, Path: rel, Dir: true}) // another folder
 				}
 			default:
 				rv := e.Version()

@@ -96,6 +96,9 @@ func dirFor(tx *store.Tx, parent int64, name string) (string, error) {
 	if store.Reserved(parent, name) {
 		return "", syscall.EPERM
 	}
+	if p.Locked {
+		return "", syscall.EACCES // the upload would be refused
+	}
 	return tx.LocalPath(parent)
 }
 
@@ -359,6 +362,10 @@ func (m *Manager) Rmdir(ctx context.Context, parent int64, name string) error {
 		if !n.IsDir() {
 			return journal{}, syscall.ENOTDIR
 		}
+		if n.Locked {
+			// It only looks empty: what is in it can't be seen from here.
+			return journal{}, syscall.EPERM
+		}
 		kids, err := tx.Children(n.ID)
 		if err != nil {
 			return journal{}, err
@@ -457,6 +464,11 @@ func (m *Manager) Rename(ctx context.Context, parent int64, name string, newPare
 		// moving it, or over it, would act on the other one.
 		if src.Duplicate() || (dst != nil && dst.ID != src.ID && dst.Duplicate()) {
 			m.log.Warn("refused: a duplicate name can only be changed on the remote", "name", name, "to", newName)
+			return journal{}, syscall.EPERM
+		}
+		// A locked folder stays as it is on the remote. Replacing one, as
+		// if it were empty, would delete what can't be seen from here.
+		if src.Locked || (dst != nil && dst.Locked) {
 			return journal{}, syscall.EPERM
 		}
 		if dst != nil {
@@ -852,7 +864,7 @@ func (m *Manager) Chmod(ctx context.Context, id int64, mode uint32) error {
 		if err != nil {
 			return err
 		}
-		if n.Link != nil || n.Duplicate() {
+		if n.Link != nil || n.Duplicate() || n.Locked {
 			return syscall.EPERM // stays read-only
 		}
 		if n.IsDir() || n.State != store.StateStub {

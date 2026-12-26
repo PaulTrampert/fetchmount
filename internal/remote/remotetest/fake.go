@@ -36,12 +36,16 @@ const (
 	OpMove   = "move" // p is "from -> to"
 	OpDelete = "delete"
 	OpRmdir  = "rmdir"
-	OpWebURL = "weburl" // p is "id:<item ID>"
+	OpWebURL = "weburl" // p is "id:<item ID>", or a locked folder's path
 )
 
 // WebURLPrefix starts the addresses the fake's WebURL gives: the item's
 // ID follows.
 const WebURLPrefix = "https://web.example/item/"
+
+// LockedURLPrefix starts the addresses the fake's LockedURL gives: the
+// folder's path follows.
+const LockedURLPrefix = "https://web.example/locked/"
 
 // Fake is an in-memory remote. Paths use "/" and have no leading slash.
 type Fake struct {
@@ -79,6 +83,9 @@ type Fake struct {
 	// ByID is content only reachable by item ID (OpenID): a duplicate
 	// name, which the fake's paths can't hold.
 	ByID map[string]string
+	// LockedErr, if set, is the error that says a folder is locked
+	// (remote.LockedFolders); return it from Fault for its listing.
+	LockedErr error
 
 	calls    map[string]int
 	watchers []func(p string, dir bool)
@@ -99,7 +106,25 @@ var (
 	_ remote.QuotaReporter     = (*Fake)(nil)
 	_ remote.IDReader          = (*Fake)(nil)
 	_ remote.WebLinker         = (*Fake)(nil)
+	_ remote.LockedFolders     = (*Fake)(nil)
 )
+
+// Locked implements remote.LockedFolders with LockedErr.
+func (f *Fake) Locked(_ string, err error) bool {
+	return f.LockedErr != nil && errors.Is(err, f.LockedErr)
+}
+
+// LockedURL implements remote.LockedFolders when LockedErr is set:
+// LockedURLPrefix and the path.
+func (f *Fake) LockedURL(ctx context.Context, p string) (string, error) {
+	if f.LockedErr == nil {
+		return "", service.ErrNotSupported
+	}
+	if err := f.fault(ctx, OpWebURL, p); err != nil {
+		return "", err
+	}
+	return LockedURLPrefix + p, nil
+}
 
 // WebURL implements remote.WebLinker when T.WebView is set: WebURLPrefix
 // and the ID of an item the fake has.

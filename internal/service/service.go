@@ -165,6 +165,22 @@ type WebViewer interface {
 	WebURL(ctx context.Context, id string) (string, error)
 }
 
+// LockedFolders is implemented by services with folders that open only in
+// their web interface: they show in a listing, but the service refuses to
+// list them for any program (OneDrive's Personal Vault, #158).
+type LockedFolders interface {
+	// Locked reports whether err, what listing the folder with ID id (as
+	// listings give it) failed with, says the folder is such a one. It
+	// must be sure: a folder that is locked isn't listed again on its own.
+	// It must not need the network.
+	Locked(id string, err error) bool
+	// LockedURL returns the address of the page that opens the locked
+	// folder at path (below the Fs's root, in rclone's names). WebViewer
+	// can't be used: the service may refuse the folder's ID there too.
+	// It returns an error rather than an address it isn't sure of.
+	LockedURL(ctx context.Context, path string) (string, error)
+}
+
 // PathLimiter is implemented by services with a limit on path length.
 type PathLimiter interface {
 	// MaxPath is the longest path allowed below the Fs's root, in UTF-16

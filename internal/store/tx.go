@@ -88,9 +88,33 @@ func (t *Tx) PutEntry(dir int64, e Entry) error {
 	return err
 }
 
-// MarkListed records that directory id's complete listing is in the DB.
+// MarkListed records that directory id's complete listing is in the DB. A
+// directory that was listed isn't locked.
 func (t *Tx) MarkListed(id int64) error {
-	return t.exec1(`UPDATE nodes SET listed = 1 WHERE id = ? AND kind = 'dir'`, id)
+	return t.exec1(`UPDATE nodes SET listed = 1, locked = 0 WHERE id = ? AND kind = 'dir'`, id)
+}
+
+// Lock marks directory id as Locked and reports whether it did. A
+// directory that was ever listed, or that has anything in it, isn't: its
+// contents are known, whatever the remote says of it now. A listing of it
+// that succeeds (MarkListed), another item in its place (PutEntry) and
+// Unlock clear the mark.
+func (t *Tx) Lock(id int64) (bool, error) {
+	res, err := t.tx.ExecContext(t.ctx, `UPDATE nodes SET locked = 1, listed = 1
+		WHERE id = ? AND id != ? AND kind = 'dir' AND listed = 0
+		  AND NOT EXISTS (SELECT 1 FROM nodes k WHERE k.parent_id = nodes.id)`, id, RootID)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n == 1, err
+}
+
+// Unlock makes directory id an ordinary one not listed yet, if it is
+// Locked.
+func (t *Tx) Unlock(id int64) error {
+	_, err := t.tx.ExecContext(t.ctx, `UPDATE nodes SET locked = 0, listed = 0 WHERE id = ? AND locked`, id)
+	return err
 }
 
 // Subtree returns every node below directory id (not id itself).

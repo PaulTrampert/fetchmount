@@ -79,6 +79,7 @@ const (
 	StatusSyncing   = status.Syncing
 	StatusError     = status.Error
 	StatusOnline    = status.Online
+	StatusLocked    = status.Locked
 	StatusDir       = status.Dir
 )
 
@@ -485,6 +486,10 @@ func (f *FS) fillAttr(ctx context.Context, n *store.Node, a *fuse.Attr) {
 	a.Blksize = 4096
 	if n.IsDir() {
 		a.Mode = fuse.S_IFDIR | n.Mode
+		if n.Locked {
+			// Nothing can be added to it: file managers don't offer to.
+			a.Mode &^= 0o222
+		}
 		a.Nlink = 2
 		// The size local filesystems give a small directory. KIO reads
 		// a folder's .directory (its icon in Dolphin) only if the folder

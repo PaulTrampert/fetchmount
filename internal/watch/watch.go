@@ -37,6 +37,10 @@ type Applier interface {
 	ApplyRemote(ctx context.Context, dir int64, entries []store.Entry, gen uint64, precision time.Duration) error
 	// MoveRemote follows a move made on the remote, found by item ID.
 	MoveRemote(ctx context.Context, id, parent int64, name string, gen uint64) (bool, error)
+	// ListRefused is told why listing directory id failed, and reports
+	// whether the directory is locked (store.Node.Locked): that is no
+	// failure then.
+	ListRefused(ctx context.Context, id int64, cause error) (bool, error)
 }
 
 // Errors returned by Refresh.
@@ -303,7 +307,7 @@ func (w *Watcher) Run(ctx context.Context, ready <-chan struct{}) {
 		paused, pauseChanged := w.o.Pause.Watch()
 		if pending && !w.offline() && !paused {
 			pending, feedDue = false, false
-			err := w.poll(ctx)
+			err := w.poll(ctx, false)
 			if err == nil {
 				arm(w.cursor)
 			}
@@ -336,7 +340,7 @@ func (w *Watcher) Run(ctx context.Context, ready <-chan struct{}) {
 				done <- ErrPaused
 				continue
 			}
-			err := w.poll(ctx)
+			err := w.poll(ctx, true)
 			pending = false
 			if err == nil {
 				arm(w.cursor)
@@ -448,7 +452,11 @@ func (w *Watcher) isFeed() bool {
 // that changes made in a skipped folder before the cursor was taken are
 // seen only once that folder is listed again: when the feed reports a
 // later change in it, at the next full listing, or at the next start.
-func (w *Watcher) poll(ctx context.Context) error {
+//
+// A locked folder (store.Node.Locked) isn't listed, unless recheck is
+// set, when the user asked for the listing: one locked by mistake, or
+// that the service lists by now, becomes an ordinary folder again.
+func (w *Watcher) poll(ctx context.Context, recheck bool) error {
 	start := time.Now()
 	var cursor string
 	var err error
@@ -457,7 +465,7 @@ func (w *Watcher) poll(ctx context.Context) error {
 	}
 	n := 0
 	var skipped []int64
-	all := func(*store.Node) bool { return true }
+	all := func(c *store.Node) bool { return recheck || !c.Locked }
 	if err == nil {
 		n, skipped, err = w.walk(ctx, store.RootID, all)
 	}
@@ -543,6 +551,9 @@ func (w *Watcher) listFrom(ctx context.Context, dir string) error {
 		if dir = path.Dir(dir); dir == "." {
 			dir = ""
 		}
+	}
+	if n.Locked {
+		return nil // the remote would refuse
 	}
 	_, _, err := w.walk(ctx, n.ID, func(c *store.Node) bool { return !c.Listed })
 	return err
@@ -649,6 +660,11 @@ func (w *Watcher) listDir(ctx context.Context, id int64, descend func(*store.Nod
 		if err != nil {
 			if w.o.Conn != nil && ctx.Err() == nil {
 				w.o.Conn.Report(err)
+			}
+			if ctx.Err() == nil {
+				if locked, lerr := w.o.Nodes.ListRefused(ctx, id, err); lerr != nil || locked {
+					return nil, lerr
+				}
 			}
 			return nil, &listError{dir: p, err: err}
 		}

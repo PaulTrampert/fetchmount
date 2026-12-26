@@ -41,6 +41,10 @@ type Walker struct {
 	// OnListed, if set, is called after each directory's listing is in the
 	// DB (the node manager creates the new stubs in the local directory).
 	OnListed func(ctx context.Context, dir int64) error
+	// OnRefused, if set, is told why listing a directory failed, and
+	// reports whether that is as it should be: the directory is locked
+	// (node.Manager.ListRefused). It isn't tried again then.
+	OnRefused func(ctx context.Context, dir int64, err error) (bool, error)
 
 	mu       sync.Mutex
 	cond     *sync.Cond
@@ -349,6 +353,11 @@ func (w *Walker) listDir(ctx context.Context, id int64) error {
 	}
 	entries, err := w.r.List(ctx, p)
 	if err != nil {
+		if w.OnRefused != nil && ctx.Err() == nil {
+			if locked, lerr := w.OnRefused(ctx, id, err); lerr != nil || locked {
+				return lerr
+			}
+		}
 		return err
 	}
 	if err := w.db.ApplyListing(ctx, id, entries); err != nil {

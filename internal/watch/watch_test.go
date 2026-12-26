@@ -432,3 +432,55 @@ func TestStuckListingUnlimited(t *testing.T) {
 		t.Errorf("stuck listing took %v to give up", d)
 	}
 }
+
+// A locked folder (a OneDrive Personal Vault, #158) is recognised by a
+// full listing, isn't listed by the next ones, and is tried again when the
+// user asks for a listing.
+func TestPollLockedFolder(t *testing.T) {
+	locked := errors.New("opens only online")
+	var fail atomic.Bool
+	fail.Store(true)
+	e := setup(t, Options{PollInterval: 20 * time.Millisecond}, func(r *remotetest.Fake) {
+		r.Feed = true // for item IDs
+		r.LockedErr = locked
+		r.AddFile("vault/secret.txt", "s")
+		r.SetFault(func(_ context.Context, op, p string) error {
+			if op == remotetest.OpList && p == "vault" && fail.Load() {
+				return locked
+			}
+			return nil
+		})
+	})
+	e.nodes.LockedBy = e.r.Locked
+	isLocked := func() bool {
+		n, err := e.db.LookupPath(context.Background(), "vault")
+		return err == nil && n.Locked
+	}
+	calls := func() int { return e.r.Calls(remotetest.OpList, "vault") }
+	e.run(t)
+	e.firstListing(t)
+	eventually(t, "the folder is locked", isLocked)
+	if n := calls(); n != 1 {
+		t.Errorf("listed %d times, want once", n)
+	}
+	// Changes elsewhere, and in it, don't have it listed.
+	e.r.AddFile("d/new.txt", "n")
+	e.r.AddFile("vault/new.txt", "n")
+	e.w.Relist("vault")
+	e.w.Relist("d")
+	eventually(t, "changes elsewhere", func() bool { return e.has("d/new.txt") })
+	time.Sleep(50 * time.Millisecond)
+	if n := calls(); n != 1 {
+		t.Errorf("listed %d times after changes, want once", n)
+	}
+	if err := e.w.Refresh(context.Background()); err != nil {
+		t.Errorf("refresh: %v", err)
+	}
+	if n := calls(); n != 2 || !isLocked() {
+		t.Errorf("after a refresh: listed %d times (want 2), locked %v", n, isLocked())
+	}
+	fail.Store(false)
+	if err := e.w.Refresh(context.Background()); err != nil || isLocked() || !e.has("vault/secret.txt") {
+		t.Errorf("once it lists: %v, locked %v", err, isLocked())
+	}
+}

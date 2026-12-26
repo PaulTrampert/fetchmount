@@ -123,3 +123,40 @@ func TestWebURL(t *testing.T) {
 		t.Errorf("no web view: %v", err)
 	}
 }
+
+// The address of a locked folder is asked for by path, since the service
+// refuses its ID (#158).
+func TestWebURLLocked(t *testing.T) {
+	ctx := context.Background()
+	db, err := store.Open(filepath.Join(t.TempDir(), "meta.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	r := remotetest.New()
+	r.T.WebView = true
+	r.LockedErr = errors.New("opens only online")
+	mt := time.Unix(1700000000, 0)
+	db.EnsureRoot(ctx, mt)
+	db.ApplyListing(ctx, store.RootID, []store.Entry{{Name: "Vault", Kind: store.KindDir, MTime: mt, RemoteID: "V"}})
+	nodes := node.New(db, nil, quietLog())
+	nodes.Traits, nodes.LockedBy = r.Traits, r.Locked
+	d := &desktop{log: quietLog(), db: db, nodes: nodes, r: remote.NewLimited(r, 1)}
+	if u, err := d.WebURL(ctx, "Vault"); err == nil {
+		t.Errorf("not locked yet: %q; its ID should have been asked for", u)
+	}
+	n, _ := db.LookupPath(ctx, "Vault")
+	if ok, err := nodes.ListRefused(ctx, n.ID, r.LockedErr); !ok || err != nil {
+		t.Fatalf("ListRefused = %v, %v", ok, err)
+	}
+	if u, err := d.WebURL(ctx, "Vault"); err != nil || u != remotetest.LockedURLPrefix+"Vault" {
+		t.Errorf("locked: %q, %v", u, err)
+	}
+	if st, _, err := d.Status(ctx, "Vault"); err != nil || st != "locked" {
+		t.Errorf("status %q, %v", st, err)
+	}
+	r.LockedErr = nil
+	if _, err := d.WebURL(ctx, "Vault"); !errors.Is(err, node.ErrNoWebView) {
+		t.Errorf("a remote without locked folders: %v", err)
+	}
+}

@@ -161,7 +161,8 @@ func (w *Watcher) applyChanges(ctx context.Context, changes []service.Change) er
 			if err != nil {
 				return err
 			}
-			if len(ps) == 1 && ps[0].IsDir() {
+			// (A locked folder isn't listed: the remote would refuse.)
+			if len(ps) == 1 && ps[0].IsDir() && !ps[0].Locked {
 				parent = ps[0].ID
 				if !inNew[parent] {
 					inNew[parent] = true

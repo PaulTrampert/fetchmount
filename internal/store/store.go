@@ -144,6 +144,11 @@ type Node struct {
 	// (".gdoc"). Its remote name has an end of its own (".docx"): see
 	// RemoteNameFor.
 	LinkExt string
+	// Locked marks a folder the remote never lists here: it can only be
+	// opened in the service's web interface (#158). It is shown empty and
+	// takes no changes, and it counts as Listed, so nothing tries to list
+	// it. See Tx.Lock for when it is set and what clears it.
+	Locked bool
 }
 
 // Duplicate reports whether n is a file shown under a suffixed name
@@ -322,6 +327,8 @@ var migrations = []string{
 	// the end of the local name that renames keep.
 	`ALTER TABLE nodes ADD COLUMN link BLOB;
 	 ALTER TABLE nodes ADD COLUMN link_ext TEXT;`,
+	// 7: folders that open only in the service's web interface (#158).
+	`ALTER TABLE nodes ADD COLUMN locked INTEGER NOT NULL DEFAULT 0;`,
 }
 
 func (d *DB) migrate(ctx context.Context) error {
@@ -365,7 +372,7 @@ const nodeCols = `id, coalesce(parent_id, 0), name, coalesce(remote_name, ''), c
 	kind, state, pinned, size, mtime, mode,
 	coalesce(base_hash, ''), coalesce(base_etag, ''), coalesce(base_size, 0), coalesce(base_mtime, 0),
 	coalesce(remote_hash, ''), coalesce(remote_etag, ''), coalesce(remote_size, 0), coalesce(remote_mtime, 0),
-	local_seq, last_access, listed, on_remote, local_only, coalesce(local_sig, ''), link, coalesce(link_ext, '')`
+	local_seq, last_access, listed, on_remote, local_only, coalesce(local_sig, ''), link, coalesce(link_ext, ''), locked`
 
 type scanner interface{ Scan(...any) error }
 
@@ -376,7 +383,7 @@ func scanNode(s scanner) (*Node, error) {
 		&n.Kind, &n.State, &n.Pin, &n.Size, &mtime, &n.Mode,
 		&n.Base.Hash, &n.Base.ETag, &n.Base.Size, &bmtime,
 		&n.Remote.Hash, &n.Remote.ETag, &n.Remote.Size, &rmtime,
-		&n.LocalSeq, &access, &n.Listed, &n.OnRemote, &n.LocalOnly, &n.LocalSig, &n.Link, &n.LinkExt)
+		&n.LocalSeq, &access, &n.Listed, &n.OnRemote, &n.LocalOnly, &n.LocalSig, &n.Link, &n.LinkExt, &n.Locked)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -575,7 +582,7 @@ func (d *DB) ApplyListing(ctx context.Context, dir int64, entries []Entry) error
 			return fmt.Errorf("store: insert %q: %w", e.Name, err)
 		}
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE nodes SET listed = 1 WHERE id = ?`, dir); err != nil {
+	if _, err := tx.ExecContext(ctx, `UPDATE nodes SET listed = 1, locked = 0 WHERE id = ?`, dir); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -584,7 +591,8 @@ func (d *DB) ApplyListing(ctx context.Context, dir int64, entries []Entry) error
 // upsertEntry inserts a remote entry as a new stub (or unlisted directory),
 // or refreshes the remote metadata of the node already there (and its stat
 // fields, for a stub). A link file and an ordinary file never take each
-// other's place. Arguments: entryArgs.
+// other's place. A locked folder stays locked while it is the same item;
+// another in its place has yet to be listed. Arguments: entryArgs.
 const upsertEntry = `
 	INSERT INTO nodes(parent_id, name, remote_name, remote_id, kind, state, size, mtime, mode,
 	                  remote_hash, remote_etag, remote_size, remote_mtime, link, link_ext)
@@ -597,6 +605,8 @@ const upsertEntry = `
 	  remote_mtime = excluded.remote_mtime,
 	  link         = excluded.link,
 	  link_ext     = excluded.link_ext,
+	  listed = CASE WHEN nodes.locked AND nodes.remote_id IS NOT excluded.remote_id THEN 0 ELSE nodes.listed END,
+	  locked = nodes.locked AND nodes.remote_id IS excluded.remote_id,
 	  size  = CASE WHEN nodes.state = 'stub' THEN excluded.size  ELSE nodes.size  END,
 	  mtime = CASE WHEN nodes.state IN ('stub') OR nodes.kind = 'dir' THEN excluded.mtime ELSE nodes.mtime END
 	WHERE nodes.kind = excluded.kind AND (nodes.link IS NULL) = (excluded.link IS NULL)`
