@@ -186,11 +186,14 @@ func (m *Manager) ApplyRemote(ctx context.Context, dir int64, entries []store.En
 				}
 			default:
 				rv := e.Version()
-				if !rv.Same(k.Remote, precision) || k.RemoteID != e.RemoteID || !bytes.Equal(k.Link, e.Link) {
+				changed := !rv.Same(k.Remote, precision) || !bytes.Equal(k.Link, e.Link)
+				if changed || k.RemoteID != e.RemoteID {
 					if err := tx.PutEntry(dir, e); err != nil {
 						return err
 					}
-					if k.State == store.StateStub {
+					// A new ID alone isn't a change to the file: the first
+					// listing that has IDs gives every file one.
+					if changed && k.State == store.StateStub {
 						changes = append(changes, Change{ID: k.ID, Path: rel})
 					}
 				}
