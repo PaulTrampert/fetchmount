@@ -428,12 +428,13 @@ Context menu actions in every file manager: *Make available offline (pin)*, *Fre
   | `ChangeNotify` | push remote updates | polling |
   | `ListR` | fast first walk | parallel BFS |
   | Hashes (`fs.Hashes()`) | base version / verification | ETag via `fs.IDer`/`MimeTyper`, then size+mtime |
-  | Stable object IDs (`fs.IDer`) | rename detection, conditional ops | path-based (rename = delete+create) |
+  | Stable object IDs (`fs.IDer`, or a `service.Lister`) | rename detection, conditional ops | path-based (rename = delete+create) |
   | Server-side move | cheap renames | copy+delete |
   | Trash | safe deletes | `.fetchmount/trash` locally only |
 - **Backend notes**:
   - *Google Drive native documents* (Docs, Sheets, Slides, Drawings, Forms, …): handled as MIME-typed **link files** by default, like Google's own desktop client (§11.1).
   - *OneDrive / SharePoint*: case-insensitive. Creating `foo` when `Foo` exists returns `EEXIST`. Path/character limits are handled by rclone encoding.
+  - *Nextcloud / ownCloud 10 / Infinite Scale* (the `webdav` backend with one of those vendors): rclone's listings ask for neither item IDs nor folder ETags, so the service extension lists folders itself (`service.Lister`, `internal/service/nextcloud`), with one `PROPFIND` that also asks for `oc:fileid`, `getetag` and `nc:mount-type`. Names, sizes, times and hashes must be exactly rclone's: a difference would look like a change on the remote. Everything but listing stays rclone's. Other WebDAV servers don't get the extension.
   - *SMB / SFTP*: no change notifications, so use polling. Hashes on SFTP need `md5sum`/`sha1sum` on the server; otherwise use size+mtime. **Use rclone's `sftp` backend instead of sshfs.**
 
 ### 11.1 Google Drive native documents

@@ -5,6 +5,8 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -155,6 +157,51 @@ func TestApplyRemoteChangedDownloadedFile(t *testing.T) {
 	e.apply(t, "", file("a.txt", 6, later), dir("d"))
 	if len(*stale) != 2 {
 		t.Errorf("stale file not reported again: %v", *stale)
+	}
+}
+
+// A profile listed before its service's listings had item IDs gets them at
+// the next listing, and nothing else happens to its files.
+func TestApplyRemoteFillsInIDs(t *testing.T) {
+	e, changes, stale := rsetup(t)
+	hashed := func(name string, size int64) store.Entry {
+		f := file(name, size, mt)
+		f.Hash = "sha1:" + name
+		return f
+	}
+	old := []store.Entry{hashed("stub.txt", 5), hashed("kept.txt", 4), dir("d")}
+	e.apply(t, "", old...)
+	e.hydrate(t, "kept.txt", "kept")
+	before := map[string]store.Node{}
+	for _, x := range old {
+		if n := e.node(t, x.Name); n.RemoteID != "" {
+			t.Fatalf("%s has an ID already", x.Name)
+		} else {
+			before[x.Name] = *n
+		}
+	}
+	*changes, *stale = nil, nil
+
+	now := slices.Clone(old)
+	for i := range now {
+		now[i].RemoteID = "id-" + now[i].Name
+	}
+	e.apply(t, "", now...)
+	if len(*changes) != 0 || len(*stale) != 0 {
+		t.Errorf("changes %q, stale %v", paths(*changes), *stale)
+	}
+	for name, want := range before {
+		got := *e.node(t, name)
+		if got.RemoteID != "id-"+name {
+			t.Errorf("%s: ID %q", name, got.RemoteID)
+		}
+		got.RemoteID = ""
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("%s changed:\n got %+v\nwant %+v", name, got, want)
+		}
+	}
+	if e.read("kept.txt") != "kept" {
+		t.Error("content lost")
 	}
 }
 

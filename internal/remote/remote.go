@@ -304,6 +304,9 @@ func (r *Rclone) sameName(a, b string) bool {
 
 // List implements Remote.
 func (r *Rclone) List(ctx context.Context, dir string) ([]store.Entry, error) {
+	if l, ok := r.svc.(service.Lister); ok {
+		return r.listItems(ctx, l, dir)
+	}
 	entries, err := r.f.List(ctx, dir)
 	if errors.Is(err, fs.ErrorDirNotFound) {
 		return nil, fmt.Errorf("%w: %s", ErrNotFound, dir)
@@ -320,6 +323,32 @@ func (r *Rclone) List(ctx context.Context, dir string) ([]store.Entry, error) {
 		if _, ok := e.(fs.Object); ok && e.Size() < 0 && se.Link == nil {
 			fs.Debugf(e, "fetchmount: skipped, size unknown")
 			continue
+		}
+		out = append(out, se)
+	}
+	return r.duplicates(dir, out), nil
+}
+
+// listItems is List through the service's own listing (service.Lister).
+func (r *Rclone) listItems(ctx context.Context, l service.Lister, dir string) ([]store.Entry, error) {
+	items, err := l.List(ctx, dir)
+	if errors.Is(err, fs.ErrorDirNotFound) {
+		return nil, fmt.Errorf("%w: %s", ErrNotFound, dir)
+	}
+	if err != nil {
+		return nil, err
+	}
+	out := make([]store.Entry, 0, len(items))
+	for _, it := range items {
+		se := store.Entry{Name: it.Name, Kind: store.KindFile, Size: it.Size, MTime: it.MTime, RemoteID: it.ID}
+		switch {
+		case it.Dir:
+			se.Kind, se.Size = store.KindDir, 0
+			se.ETag, se.External = it.ETag, it.External
+		case it.Size < 0:
+			continue // unknown size, as in List
+		case r.fastHash && it.Hashes[r.hashType] != "":
+			se.Hash = FormatHash(r.hashType, it.Hashes[r.hashType])
 		}
 		out = append(out, se)
 	}

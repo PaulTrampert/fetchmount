@@ -28,6 +28,7 @@ import (
 
 	"github.com/rclone/rclone/fs"
 	"github.com/rclone/rclone/fs/fspath"
+	"github.com/rclone/rclone/fs/hash"
 )
 
 // Service is one cloud service's extension of an rclone backend. It
@@ -118,6 +119,33 @@ func HasNameRules(svc string) bool {
 // apart (PLAN.md §6).
 type IDOpener interface {
 	OpenID(ctx context.Context, id string) (io.ReadCloser, error)
+}
+
+// Lister is implemented by services whose listings say more than rclone's
+// (Nextcloud's item IDs and folder ETags). It takes the place of rclone's
+// listing, so knowing more costs no extra requests.
+type Lister interface {
+	// List returns the entries of dir ("" is the Fs's root), exactly as
+	// rclone lists them: the same entries, with the same names, sizes,
+	// times and hashes. It returns fs.ErrorDirNotFound if there is no dir.
+	List(ctx context.Context, dir string) ([]Item, error)
+}
+
+// Item is an entry of a Lister's listing.
+type Item struct {
+	Name   string // in rclone's names
+	Dir    bool
+	Size   int64
+	MTime  time.Time
+	Hashes map[hash.Type]string // those the listing gave, in rclone's form
+	// ID is the item's stable ID (store.Node.RemoteID), "" if unknown.
+	ID string
+	// ETag, for a folder, changes whenever anything below it does; ""
+	// for a file, or if unknown.
+	ETag string
+	// External: the folder is on storage that can change behind the
+	// service's back, without its ETag changing.
+	External bool
 }
 
 // QuotaReporter is implemented by services that can tell a full account
