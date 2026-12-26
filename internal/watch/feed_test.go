@@ -264,7 +264,7 @@ func TestFeedSameIDInTwoPlaces(t *testing.T) {
 	}
 	// s lists b.txt under its ID too, as a shortcut's target would.
 	entries := []store.Entry{{Name: "b.txt", Kind: store.KindFile, Size: 1, RemoteID: e.r.ID("d/b.txt")}}
-	if err := e.w.followMoves(ctx, s.ID, entries, e.nodes.Gen(), nil); err != nil {
+	if err := e.w.followMoves(ctx, s.ID, entries, e.nodes.Gen(), nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	if e.idOf("d/b.txt") != b {

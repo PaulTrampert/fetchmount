@@ -5,9 +5,11 @@
 // through them: each notification re-lists the directory it concerns, and
 // a full listing runs only every FullInterval as a safety net. Other
 // backends (SMB, SFTP, …) are polled with a full listing every
-// PollInterval. Either way a full listing runs at start-up, to catch up
-// with changes made while the daemon was down, and again whenever the
-// remote comes back after a poll was missed.
+// PollInterval; those whose folder ETags show changes (Nextcloud, ownCloud)
+// are polled by listing only the folders with a new ETag (etag.go), and in
+// full every FullInterval. Either way a full listing runs at start-up, to
+// catch up with changes made while the daemon was down, and a poll whenever
+// the remote comes back after one was missed.
 //
 // A full listing walks the remote tree breadth-first and applies each
 // directory as soon as it is listed. Listings never block anyone: they
@@ -21,6 +23,7 @@ import (
 	"log/slog"
 	"path"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/PaulTrampert/fetchmount/internal/conn"
@@ -34,7 +37,7 @@ import (
 // Applier applies remote listings (the node manager).
 type Applier interface {
 	Gen() uint64
-	ApplyRemote(ctx context.Context, dir int64, entries []store.Entry, gen uint64, precision time.Duration) error
+	ApplyRemote(ctx context.Context, dir int64, entries []store.Entry, gen uint64, precision time.Duration) (bool, error)
 	// MoveRemote follows a move made on the remote, found by item ID.
 	MoveRemote(ctx context.Context, id, parent int64, name string, gen uint64) (bool, error)
 	// ListRefused is told why listing directory id failed, and reports
@@ -64,10 +67,11 @@ type Options struct {
 	Pause *pause.Gate
 	Log   *slog.Logger
 	// PollInterval is how often a backend without change notifications
-	// is listed in full.
+	// is polled.
 	PollInterval time.Duration
-	// FullInterval is how often a backend with change notifications is
-	// listed in full anyway (0: never, after the first).
+	// FullInterval is how often a backend with change notifications, or
+	// one polled by folder ETag, is listed in full anyway (0: never, after
+	// the first).
 	FullInterval time.Duration
 	// NotifyInterval is how often rclone checks a backend's change feed.
 	NotifyInterval time.Duration
@@ -81,7 +85,7 @@ type Options struct {
 	// RetryDelay is the first delay before a failed full listing is tried
 	// again (default 1s); it doubles up to PollInterval (or a minute).
 	RetryDelay time.Duration
-	// AfterPoll, if set, is called after every full listing.
+	// AfterPoll, if set, is called after every poll.
 	AfterPoll func(err error)
 }
 
@@ -97,6 +101,13 @@ type Watcher struct {
 	feed   bool // the backend's change feed is in use
 
 	cursor string // the change feed's position (Run's goroutine only)
+
+	// For polling by folder ETag (etag.go); Run's goroutine only, but for
+	// lost.
+	full     bool            // the next poll must list everything
+	lastFull time.Time       // when everything was last listed
+	lost     atomic.Bool     // a Relist was dropped
+	refused  map[string]bool // folders the last ETag poll couldn't list
 }
 
 // New returns a watcher; call Run to start it.
@@ -119,7 +130,7 @@ func New(o Options) *Watcher {
 	if o.Log == nil {
 		o.Log = slog.New(slog.DiscardHandler)
 	}
-	return &Watcher{o: o, refresh: make(chan chan error), relist: make(chan string, 64)}
+	return &Watcher{o: o, refresh: make(chan chan error), relist: make(chan string, 64), full: true}
 }
 
 // Notifying reports whether the backend's change notifications are used
@@ -158,7 +169,8 @@ func (w *Watcher) Refresh(ctx context.Context) error {
 func (w *Watcher) Relist(dir string) {
 	select {
 	case w.relist <- dir:
-	default: // the queue is full: a full listing is due anyway
+	default: // the queue is full: the next poll lists everything
+		w.lost.Store(true)
 		w.o.Log.Debug("relist queue full; dropping", "dir", dir)
 	}
 }
@@ -309,7 +321,7 @@ func (w *Watcher) Run(ctx context.Context, ready <-chan struct{}) {
 		paused, pauseChanged := w.o.Pause.Watch()
 		if pending && !w.offline() && !paused {
 			pending, feedDue = false, false
-			err := w.poll(ctx, false)
+			err := w.nextPoll(ctx)
 			if err == nil {
 				arm(w.cursor)
 			}
@@ -368,14 +380,14 @@ func (w *Watcher) Run(ctx context.Context, ready <-chan struct{}) {
 		case <-settle:
 			settle = nil
 			if w.offline() || w.o.Pause.Paused() {
-				pending = true // the notifications are lost: catch up later
+				pending, w.full = true, true // the notifications are lost: catch up later
 				dirs = map[string]bool{}
 				continue
 			}
 			for d := range dirs {
 				if err := w.listFrom(ctx, d); err != nil {
 					w.o.Log.Warn("listing a changed directory failed", "dir", d, "err", err)
-					pending = true
+					pending, w.full = true, true
 				}
 			}
 			dirs = map[string]bool{}
@@ -435,6 +447,33 @@ func (w *Watcher) isFeed() bool {
 	return w.feed
 }
 
+// nextPoll polls the remote: by folder ETag if it has them and nothing asks
+// for a full listing, else in full.
+func (w *Watcher) nextPoll(ctx context.Context) error {
+	if w.o.FullInterval > 0 && time.Since(w.lastFull) >= w.o.FullInterval || w.lost.Load() {
+		w.full = true
+	}
+	if w.full || !w.hasETags() {
+		return w.poll(ctx, false)
+	}
+	start := time.Now()
+	run := w.newETagRun(true)
+	n, skipped, err := w.checkETags(ctx, run, false)
+	w.finish(ctx, run)
+	switch {
+	case err != nil:
+		w.o.Log.Warn("polling the remote failed; will try again", "dirs", n, "err", err)
+	case n > 1 || skipped > 0:
+		w.o.Log.Info("remote polled by folder ETag", "dirs", n, "skipped", skipped, "took", time.Since(start).Round(time.Millisecond))
+	default:
+		w.o.Log.Debug("remote polled by folder ETag", "dirs", n)
+	}
+	if w.o.AfterPoll != nil {
+		w.o.AfterPoll(err)
+	}
+	return err
+}
+
 // poll lists the whole remote. With a change feed, the feed's cursor is
 // taken first and stored once the listing is complete.
 //
@@ -455,6 +494,10 @@ func (w *Watcher) isFeed() bool {
 // seen only once that folder is listed again: when the feed reports a
 // later change in it, at the next full listing, or at the next start.
 //
+// With folder ETags, an ETag poll goes first, because a full listing alone
+// can't tell a move from a delete and a create; and the ETags of the
+// folders listed are recorded.
+//
 // A locked folder (store.Node.Locked) is a link file, and isn't listed. If
 // recheck is set, when the user asked for the listing, it is tried again
 // first: one locked by mistake, or that the service lists by now, becomes
@@ -466,20 +509,37 @@ func (w *Watcher) poll(ctx context.Context, recheck bool) error {
 	if w.isFeed() {
 		cursor, err = w.feedStart(ctx)
 	}
+	lost := w.lost.Swap(false)
+	w.full = true // until it is done: ETags don't show what it leaves undone
 	n := 0
-	var skipped []int64
-	all := func(*store.Node) bool { return true }
 	if err == nil && recheck {
 		err = w.recheckLocked(ctx)
 	}
+	if err == nil && w.hasETags() {
+		moves := w.newETagRun(true)
+		n, _, err = w.checkETags(ctx, moves, true)
+		w.finish(ctx, moves)
+	}
+	var run *etagRun
+	if w.hasETags() {
+		run = w.newETagRun(false)
+	}
+	var skipped []int64
+	all := func(*store.Node) bool { return true }
 	if err == nil {
-		n, skipped, err = w.walk(ctx, store.RootID, all)
+		n, skipped, err = w.walk(ctx, store.RootID, all, run)
 	}
 	if err == nil && len(skipped) > 0 {
-		n, skipped, err = w.retrySkipped(ctx, n, skipped, all)
+		n, skipped, err = w.retrySkipped(ctx, n, skipped, all, run)
 	}
+	w.finish(ctx, run)
 	if err == nil && cursor != "" {
 		err = w.storeCursor(ctx, cursor)
+	}
+	if err == nil {
+		w.full, w.lastFull = false, time.Now()
+	} else if lost {
+		w.lost.Store(true)
 	}
 	if err != nil {
 		w.o.Log.Warn("listing the remote failed; will try again", "dirs", n, "err", err)
@@ -522,10 +582,10 @@ func (w *Watcher) recheckLocked(ctx context.Context) error {
 // what is below them, and checks that the remote answers if some still
 // fail (see poll). It returns the new count of directories listed and the
 // folders still skipped.
-func (w *Watcher) retrySkipped(ctx context.Context, n int, skipped []int64, descend func(*store.Node) bool) (int, []int64, error) {
+func (w *Watcher) retrySkipped(ctx context.Context, n int, skipped []int64, descend func(*store.Node) bool, run *etagRun) (int, []int64, error) {
 	var still []int64
 	for _, id := range skipped {
-		m, s, err := w.walk(ctx, id, descend)
+		m, s, err := w.walk(ctx, id, descend, run)
 		n += m
 		var le *listError
 		switch {
@@ -584,7 +644,7 @@ func (w *Watcher) listFrom(ctx context.Context, dir string) error {
 			dir = ""
 		}
 	}
-	_, _, err := w.walk(ctx, n.ID, func(c *store.Node) bool { return !c.Listed })
+	_, _, err := w.walk(ctx, n.ID, func(c *store.Node) bool { return !c.Listed }, nil)
 	return err
 }
 
@@ -598,15 +658,26 @@ func (w *Watcher) listFrom(ctx context.Context, dir string) error {
 // known of it; if it was never listed, opening it tries again. The walk
 // stops at any other error, and at id's own listing failing, or any
 // listing once the remote is known to be offline.
-func (w *Watcher) walk(ctx context.Context, id int64, descend func(*store.Node) bool) (int, []int64, error) {
-	return w.walkWith(ctx, id, descend, nil)
+//
+// What it applies is noted in run, if not nil.
+func (w *Watcher) walk(ctx context.Context, id int64, descend func(*store.Node) bool, run *etagRun) (int, []int64, error) {
+	return w.walkWith(ctx, id, descend, nil, run)
 }
 
 // walkWith is walk, passing each directory's listing, and the outbox
 // generation it was taken under, through before (if set) before it is
 // applied.
 func (w *Watcher) walkWith(ctx context.Context, id int64, descend func(*store.Node) bool,
-	before beforeFunc) (int, []int64, error) {
+	before beforeFunc, run *etagRun) (int, []int64, error) {
+	return w.each(ctx, id, func(ctx context.Context, d int64) ([]int64, error) {
+		return w.listDir(ctx, d, descend, before, run)
+	})
+}
+
+// each calls visit for directory id and then for the directories visit
+// returns, breadth-first with Options.Workers at once. See walk for its
+// results and for how it treats errors.
+func (w *Watcher) each(ctx context.Context, id int64, visit func(context.Context, int64) ([]int64, error)) (int, []int64, error) {
 	parent := ctx
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -639,7 +710,7 @@ func (w *Watcher) walkWith(ctx context.Context, id int64, descend func(*store.No
 				active++
 				mu.Unlock()
 
-				kids, err := w.listDir(ctx, d, descend, before)
+				kids, err := visit(ctx, d)
 
 				mu.Lock()
 				active--
@@ -669,9 +740,12 @@ func (w *Watcher) walkWith(ctx context.Context, id int64, descend func(*store.No
 type beforeFunc func(dir int64, entries []store.Entry, gen uint64) ([]store.Entry, error)
 
 // listDir lists and applies directory id, and returns the subdirectories
-// to list next. before, if set, is called with the listing first.
+// to list next. before, if set, is called with the listing first. If run
+// has the listing already, that is the one applied, unless one of our own
+// changes has reached the remote since.
 func (w *Watcher) listDir(ctx context.Context, id int64, descend func(*store.Node) bool,
-	before beforeFunc) ([]int64, error) {
+	before beforeFunc, run *etagRun) ([]int64, error) {
+	run.failed(id) // until it is applied
 	p, err := w.o.DB.RemotePath(ctx, id)
 	if errors.Is(err, store.ErrNotFound) {
 		return nil, nil // deleted (its parent's listing said so)
@@ -680,31 +754,26 @@ func (w *Watcher) listDir(ctx context.Context, id int64, descend func(*store.Nod
 		return nil, err
 	}
 	var entries []store.Entry
-	for attempt := 1; ; attempt++ {
-		gen := w.o.Nodes.Gen()
-		entries, err = w.list(ctx, p)
-		if errors.Is(err, remote.ErrNotFound) {
-			return nil, nil
-		}
-		if err != nil {
-			if w.o.Conn != nil && ctx.Err() == nil {
-				w.o.Conn.Report(err)
+	var etag string
+	var complete bool
+	l, have := run.listing(p)
+	attempt := 1
+	if have {
+		attempt = 0
+	}
+	for ; ; attempt++ {
+		if attempt > 0 {
+			var none bool
+			if l, none, err = w.readDir(ctx, id, p, run); none || err != nil {
+				return nil, err
 			}
-			if ctx.Err() == nil {
-				if locked, lerr := w.o.Nodes.ListRefused(ctx, id, err); lerr != nil || locked {
-					return nil, lerr
-				}
-			}
-			return nil, &listError{dir: p, err: err}
 		}
-		if w.o.Conn != nil {
-			w.o.Conn.Report(nil)
-		}
+		entries, etag, err = l.entries, l.etag, nil
 		if before != nil {
-			entries, err = before(id, entries, gen)
+			entries, err = before(id, entries, l.gen)
 		}
 		if err == nil {
-			err = w.o.Nodes.ApplyRemote(ctx, id, entries, gen, w.o.R.Precision())
+			complete, err = w.o.Nodes.ApplyRemote(ctx, id, entries, l.gen, w.o.R.Precision())
 		}
 		if errors.Is(err, node.ErrStale) && attempt < 3 {
 			continue // one of our own changes reached the remote meanwhile
@@ -717,7 +786,11 @@ func (w *Watcher) listDir(ctx context.Context, id int64, descend func(*store.Nod
 		}
 		break
 	}
+	if len(entries) != len(l.entries) {
+		complete = false // before held some back
+	}
 	var kids []int64
+	below := map[int64]etagKid{}
 	for _, e := range entries {
 		if e.Kind != store.KindDir {
 			continue
@@ -729,11 +802,50 @@ func (w *Watcher) listDir(ctx context.Context, id int64, descend func(*store.Nod
 		if err != nil {
 			return nil, err
 		}
+		below[c.ID] = etagKid{etag: e.ETag, external: e.External, stored: c.ETag}
 		if c.IsDir() && descend(c) {
 			kids = append(kids, c.ID)
 		}
 	}
+	run.applied(id, etag, complete, below)
 	return kids, nil
+}
+
+// readDir is read for directory id, at p on the remote. It reports true, and
+// no error, if there is nothing to list: the directory is gone (its parent's
+// listing says so), or it is a locked folder, and has just become a link.
+func (w *Watcher) readDir(ctx context.Context, id int64, p string, run *etagRun) (listing, bool, error) {
+	l, err := w.read(ctx, p, run)
+	if errors.Is(err, remote.ErrNotFound) {
+		return l, true, nil
+	}
+	var le *listError
+	if errors.As(err, &le) && ctx.Err() == nil {
+		if locked, lerr := w.o.Nodes.ListRefused(ctx, id, le.err); lerr != nil || locked {
+			return l, lerr == nil, lerr
+		}
+	}
+	return l, false, err
+}
+
+// read lists remote directory p for run (which may be nil), and tells the
+// connectivity monitor how it went. It returns remote.ErrNotFound if there
+// is no p, and a listError if it can't be listed.
+func (w *Watcher) read(ctx context.Context, p string, run *etagRun) (listing, error) {
+	l := listing{etag: run.etag(p), start: run.tick(), gen: w.o.Nodes.Gen()}
+	var err error
+	l.entries, err = w.list(ctx, p)
+	if errors.Is(err, remote.ErrNotFound) {
+		return l, err
+	}
+	if w.o.Conn != nil && ctx.Err() == nil {
+		w.o.Conn.Report(err)
+	}
+	if err != nil {
+		return l, &listError{dir: p, err: err}
+	}
+	run.took(p, &l)
+	return l, nil
 }
 
 // list lists remote directory p within ListTimeout. The timeout starts

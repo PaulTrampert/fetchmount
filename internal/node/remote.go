@@ -84,12 +84,18 @@ func remoteName(n *store.Node) string {
 // those and the remote are found by the outbox, just before it sends
 // them. If an outbox op finished since gen, ErrStale is returned and
 // nothing is changed.
-func (m *Manager) ApplyRemote(ctx context.Context, dir int64, entries []store.Entry, gen uint64, precision time.Duration) error {
+//
+// It returns true if dir is now as the listing says: no entry was left out
+// for one of the reasons above, and no downloaded file still has to get
+// its new version. If false, the listing must be applied again some time,
+// even if nothing more changes on the remote.
+func (m *Manager) ApplyRemote(ctx context.Context, dir int64, entries []store.Entry, gen uint64, precision time.Duration) (bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.gen != gen {
-		return ErrStale
+		return false, ErrStale
 	}
+	complete := true
 	var changes []Change
 	var stale []int64
 	var newLinks []string // local names: written at once (OnStale)
@@ -97,6 +103,7 @@ func (m *Manager) ApplyRemote(ctx context.Context, dir int64, entries []store.En
 	noEmptyDirs := m.traits().NoEmptyDirs
 	err := m.db.Update(ctx, func(tx *store.Tx) error {
 		changes, stale, newLinks = nil, nil, nil
+		complete = true
 		d, err := tx.Get(dir)
 		if err != nil {
 			return err
@@ -151,6 +158,7 @@ func (m *Manager) ApplyRemote(ctx context.Context, dir int64, entries []store.En
 				if err != nil {
 					return err
 				}
+				complete = false
 				continue
 			}
 			k := byName[e.Name]
@@ -173,9 +181,13 @@ func (m *Manager) ApplyRemote(ctx context.Context, dir int64, entries []store.En
 			case k.LocalOnly || !k.OnRemote:
 				// Local-only, or made here and not uploaded yet: the
 				// outbox sorts out what's at the remote path.
+				complete = false
 			case k.Kind != e.Kind || (k.Link == nil) != (e.Link == nil):
-				if keep, err := m.precious(tx, k); err != nil || keep {
+				if keep, err := m.precious(tx, k); err != nil {
 					return err
+				} else if keep {
+					complete = false
+					continue
 				}
 				if err := remove(k); err != nil {
 					return err
@@ -218,12 +230,14 @@ func (m *Manager) ApplyRemote(ctx context.Context, dir int64, entries []store.En
 				if err != nil {
 					return err
 				}
+				complete = false
 				continue
 			}
 			if keep, err := m.precious(tx, k); err != nil || keep {
 				if err != nil {
 					return err
 				}
+				complete = false
 				m.log.Info("deleted on the remote, but has local changes; keeping it", "path", path.Join(drel, k.Name))
 				continue
 			}
@@ -259,7 +273,7 @@ func (m *Manager) ApplyRemote(ctx context.Context, dir int64, entries []store.En
 		return nil
 	})
 	if err != nil {
-		return err
+		return false, err
 	}
 	for _, c := range changes {
 		if c.Gone {
@@ -276,7 +290,7 @@ func (m *Manager) ApplyRemote(ctx context.Context, dir int64, entries []store.En
 	}
 	// New stubs and directories.
 	if _, err := m.reconcileDir(ctx, dir, false); err != nil {
-		return err
+		return false, err
 	}
 	for _, c := range changes {
 		if !c.Gone {
@@ -290,6 +304,9 @@ func (m *Manager) ApplyRemote(ctx context.Context, dir int64, entries []store.En
 			stale = append(stale, k.ID)
 		}
 	}
+	if len(stale) > 0 {
+		complete = false // OnStale may fail, and is only called from here
+	}
 	if m.OnStale != nil {
 		for _, id := range stale {
 			m.OnStale(id)
@@ -298,7 +315,7 @@ func (m *Manager) ApplyRemote(ctx context.Context, dir int64, entries []store.En
 	if len(changes) > 0 {
 		m.spaceChanged() // new or changed stubs may be pinned
 	}
-	return nil
+	return complete, nil
 }
 
 // hasRemoteFiles reports whether directory k has files below it that are

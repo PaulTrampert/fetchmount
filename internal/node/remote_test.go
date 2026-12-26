@@ -28,16 +28,19 @@ func rsetup(t *testing.T) (*env, *[]Change, *[]int64) {
 	return e, &changes, &stale
 }
 
-// apply applies a listing of dir p under the current generation.
-func (e *env) apply(t *testing.T, p string, entries ...store.Entry) {
+// apply applies a listing of dir p under the current generation, and
+// returns whether all of it could be.
+func (e *env) apply(t *testing.T, p string, entries ...store.Entry) bool {
 	t.Helper()
 	id := store.RootID
 	if p != "" {
 		id = e.id(t, p)
 	}
-	if err := e.m.ApplyRemote(context.Background(), id, entries, e.m.Gen(), time.Second); err != nil {
+	complete, err := e.m.ApplyRemote(context.Background(), id, entries, e.m.Gen(), time.Second)
+	if err != nil {
 		t.Fatalf("ApplyRemote(%s): %v", p, err)
 	}
+	return complete
 }
 
 func file(name string, size int64, m time.Time) store.Entry {
@@ -309,7 +312,7 @@ func TestApplyRemoteStaleGeneration(t *testing.T) {
 	if err := e.m.UploadDone(ctx, op, 1, store.Version{Size: 1, MTime: mt}); err != nil {
 		t.Fatal(err)
 	}
-	err := e.m.ApplyRemote(ctx, store.RootID, []store.Entry{file("a.txt", 5, mt), dir("d")}, gen, time.Second)
+	_, err := e.m.ApplyRemote(ctx, store.RootID, []store.Entry{file("a.txt", 5, mt), dir("d")}, gen, time.Second)
 	if !errors.Is(err, ErrStale) {
 		t.Fatalf("err = %v", err)
 	}
@@ -375,5 +378,77 @@ func TestApplyRemoteNoEmptyDirs(t *testing.T) {
 	e.apply(t, "", file("a.txt", 5, mt)) // d, with d/b.txt, is gone
 	if e.exists(t, "d") {
 		t.Error("d, whose files are gone from the remote, is still there")
+	}
+}
+
+// ApplyRemote says when part of a listing wasn't applied: polling by folder
+// ETag must then come back to the folder (#162).
+func TestApplyRemoteReportsWhatItLeavesOut(t *testing.T) {
+	ctx := context.Background()
+	later := mt.Add(time.Hour)
+	update := func(t *testing.T, e *env, f func(tx *store.Tx) error) {
+		t.Helper()
+		if err := e.db.Update(ctx, f); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dirty := func(t *testing.T, e *env, p string) {
+		e.hydrate(t, p, "hello")
+		if err := e.m.MarkDirty(ctx, e.id(t, p)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, c := range []struct {
+		name    string
+		prepare func(t *testing.T, e *env)
+		listing []store.Entry
+		want    bool
+	}{
+		{"unchanged", nil, []store.Entry{file("a.txt", 5, mt), dir("d")}, true},
+		{"new, changed and gone", nil, []store.Entry{file("a.txt", 6, later), file("n", 1, mt)}, true},
+		{"reserved name", nil, []store.Entry{file("a.txt", 5, mt), dir("d"), dir(store.ReservedName)}, true},
+		{"queued change to an entry", func(t *testing.T, e *env) {
+			update(t, e, func(tx *store.Tx) error { return tx.Enqueue(store.Op{Kind: store.OpDelete, Path: "n"}) })
+		}, []store.Entry{file("a.txt", 5, mt), dir("d"), file("n", 1, mt)}, false},
+		{"queued change to a missing entry", func(t *testing.T, e *env) {
+			update(t, e, func(tx *store.Tx) error { return tx.Enqueue(store.Op{Kind: store.OpDelete, Path: "a.txt"}) })
+		}, []store.Entry{dir("d")}, false},
+		{"local-only file of the same name", func(t *testing.T, e *env) {
+			update(t, e, func(tx *store.Tx) error { return tx.SetLocalOnly(e.id(t, "a.txt"), true) })
+		}, []store.Entry{file("a.txt", 5, mt), dir("d")}, false},
+		{"file not uploaded yet of the same name", func(t *testing.T, e *env) {
+			update(t, e, func(tx *store.Tx) error { return tx.SetOnRemote(e.id(t, "a.txt"), false) })
+		}, []store.Entry{file("a.txt", 5, mt), dir("d")}, false},
+		{"gone, but changed here", func(t *testing.T, e *env) { dirty(t, e, "a.txt") }, []store.Entry{dir("d")}, false},
+		{"now a folder, but changed here", func(t *testing.T, e *env) { dirty(t, e, "a.txt") }, []store.Entry{dir("a.txt"), dir("d")}, false},
+		{"new version still to download", func(t *testing.T, e *env) { e.hydrate(t, "a.txt", "hello") },
+			[]store.Entry{file("a.txt", 6, later), dir("d")}, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e, _, _ := rsetup(t)
+			if c.prepare != nil {
+				c.prepare(t, e)
+			}
+			if got := e.apply(t, "", c.listing...); got != c.want {
+				t.Errorf("complete = %v, want %v", got, c.want)
+			}
+		})
+	}
+}
+
+// An entry kept for its local changes doesn't keep the ones after it in the
+// listing from being applied.
+func TestApplyRemoteGoesOnAfterKeptEntry(t *testing.T) {
+	e, _, _ := rsetup(t)
+	e.hydrate(t, "a.txt", "hello")
+	if err := e.m.MarkDirty(context.Background(), e.id(t, "a.txt")); err != nil {
+		t.Fatal(err)
+	}
+	e.apply(t, "", dir("a.txt"), file("z.txt", 1, mt))
+	if !e.exists(t, "z.txt") || e.exists(t, "d") {
+		t.Error("the rest of the listing wasn't applied")
+	}
+	if e.node(t, "a.txt").IsDir() {
+		t.Error("the changed file was replaced")
 	}
 }
