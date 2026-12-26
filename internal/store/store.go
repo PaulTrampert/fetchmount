@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	_ "modernc.org/sqlite" // registers the "sqlite" driver
@@ -150,6 +151,12 @@ type Node struct {
 	// a link file (Link, LinkExt), whose RemoteName is the folder's name.
 	// It takes no changes. See Tx.Lock.
 	Locked bool
+	// ETag, for a directory, is the one its folder had on the remote when
+	// everything below it was last known to be applied here (service.Item's
+	// ETag; SetETags). "" if that isn't known.
+	ETag string
+	// External: the directory's ETag says nothing (service.Item).
+	External bool
 }
 
 // Duplicate reports whether n is a file shown under a suffixed name
@@ -198,7 +205,8 @@ type Entry struct {
 	// ETag, for a directory whose service gives one (service.Lister),
 	// changes whenever anything below the directory does. External means
 	// that can't be relied on: the directory is on storage that can change
-	// without the service noticing. Neither is kept in the database.
+	// without the service noticing. A listing records External, but not
+	// ETag: that waits until everything below is applied (SetETags).
 	ETag     string
 	External bool
 	// Link and LinkExt describe a link file (see Node).
@@ -233,6 +241,9 @@ func (e Entry) Version() Version {
 // DB is the metadata database.
 type DB struct {
 	db *sql.DB
+	// relisted counts the listings ApplyListing recorded for directories
+	// that were listed already (SetETags).
+	relisted atomic.Uint64
 }
 
 // Default permission bits (PLAN.md §8.6).
@@ -341,6 +352,11 @@ var migrations = []string{
 	 ALTER TABLE nodes ADD COLUMN link_ext TEXT;`,
 	// 7: folders that open only in the service's web interface (#158).
 	`ALTER TABLE nodes ADD COLUMN locked INTEGER NOT NULL DEFAULT 0;`,
+	// 8: polling by folder ETag (#162). Existing folders have no ETag, so
+	// the first full listing fills them in.
+	`ALTER TABLE nodes ADD COLUMN folder_etag TEXT;
+	 ALTER TABLE nodes ADD COLUMN external INTEGER NOT NULL DEFAULT 0;
+	 CREATE INDEX nodes_external ON nodes(id) WHERE external != 0;`,
 }
 
 func (d *DB) migrate(ctx context.Context) error {
@@ -384,7 +400,8 @@ const nodeCols = `id, coalesce(parent_id, 0), name, coalesce(remote_name, ''), c
 	kind, state, pinned, size, mtime, mode,
 	coalesce(base_hash, ''), coalesce(base_etag, ''), coalesce(base_size, 0), coalesce(base_mtime, 0),
 	coalesce(remote_hash, ''), coalesce(remote_etag, ''), coalesce(remote_size, 0), coalesce(remote_mtime, 0),
-	local_seq, last_access, listed, on_remote, local_only, coalesce(local_sig, ''), link, coalesce(link_ext, ''), locked`
+	local_seq, last_access, listed, on_remote, local_only, coalesce(local_sig, ''), link, coalesce(link_ext, ''), locked,
+	coalesce(folder_etag, ''), external`
 
 type scanner interface{ Scan(...any) error }
 
@@ -395,7 +412,8 @@ func scanNode(s scanner) (*Node, error) {
 		&n.Kind, &n.State, &n.Pin, &n.Size, &mtime, &n.Mode,
 		&n.Base.Hash, &n.Base.ETag, &n.Base.Size, &bmtime,
 		&n.Remote.Hash, &n.Remote.ETag, &n.Remote.Size, &rmtime,
-		&n.LocalSeq, &access, &n.Listed, &n.OnRemote, &n.LocalOnly, &n.LocalSig, &n.Link, &n.LinkExt, &n.Locked)
+		&n.LocalSeq, &access, &n.Listed, &n.OnRemote, &n.LocalOnly, &n.LocalSig, &n.Link, &n.LinkExt, &n.Locked,
+		&n.ETag, &n.External)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -571,7 +589,8 @@ func (d *DB) ApplyListing(ctx context.Context, dir int64, entries []Entry) error
 	defer tx.Rollback()
 
 	var kind string
-	if err := tx.QueryRowContext(ctx, `SELECT kind FROM nodes WHERE id = ?`, dir).Scan(&kind); err != nil {
+	var listed bool
+	if err := tx.QueryRowContext(ctx, `SELECT kind, listed FROM nodes WHERE id = ?`, dir).Scan(&kind, &listed); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrNotFound
 		}
@@ -597,6 +616,21 @@ func (d *DB) ApplyListing(ctx context.Context, dir int64, entries []Entry) error
 	if _, err := tx.ExecContext(ctx, `UPDATE nodes SET listed = 1 WHERE id = ?`, dir); err != nil {
 		return err
 	}
+	if listed {
+		// Someone else listed it meanwhile (the walker and the watcher, for
+		// a new folder being opened), and this listing may be the older
+		// one: what the ETags say was applied may just have been undone.
+		if _, err := tx.ExecContext(ctx, `
+			WITH RECURSIVE up(id) AS (
+			  SELECT ?
+			  UNION
+			  SELECT n.parent_id FROM nodes n JOIN up ON n.id = up.id WHERE n.parent_id IS NOT NULL
+			)
+			UPDATE nodes SET folder_etag = NULL WHERE id IN (SELECT id FROM up)`, dir); err != nil {
+			return err
+		}
+		d.relisted.Add(1)
+	}
 	return tx.Commit()
 }
 
@@ -606,8 +640,8 @@ func (d *DB) ApplyListing(ctx context.Context, dir int64, entries []Entry) error
 // other's place. Arguments: entryArgs.
 const upsertEntry = `
 	INSERT INTO nodes(parent_id, name, remote_name, remote_id, kind, state, size, mtime, mode,
-	                  remote_hash, remote_etag, remote_size, remote_mtime, link, link_ext)
-	VALUES(?, ?, nullif(?, ''), nullif(?, ''), ?, ?, ?, ?, ?, nullif(?, ''), nullif(?, ''), ?, ?, ?, nullif(?, ''))
+	                  remote_hash, remote_etag, remote_size, remote_mtime, link, link_ext, external)
+	VALUES(?, ?, nullif(?, ''), nullif(?, ''), ?, ?, ?, ?, ?, nullif(?, ''), nullif(?, ''), ?, ?, ?, nullif(?, ''), ?)
 	ON CONFLICT(parent_id, name) DO UPDATE SET
 	  remote_id    = excluded.remote_id,
 	  remote_hash  = excluded.remote_hash,
@@ -616,6 +650,9 @@ const upsertEntry = `
 	  remote_mtime = excluded.remote_mtime,
 	  link         = excluded.link,
 	  link_ext     = excluded.link_ext,
+	  folder_etag  = CASE WHEN nodes.remote_id IS excluded.remote_id AND nodes.external = excluded.external
+	                      THEN nodes.folder_etag END, -- else it was another folder's
+	  external     = excluded.external,
 	  size  = CASE WHEN nodes.state = 'stub' THEN excluded.size  ELSE nodes.size  END,
 	  mtime = CASE WHEN nodes.state IN ('stub') OR nodes.kind = 'dir' THEN excluded.mtime ELSE nodes.mtime END
 	WHERE nodes.kind = excluded.kind AND (nodes.link IS NULL) = (excluded.link IS NULL)`
@@ -637,7 +674,7 @@ func entryArgs(dir int64, e Entry) []any {
 		remoteName = e.Name
 	}
 	mt := timeToDB(e.MTime)
-	return []any{dir, e.Local(), remoteName, e.RemoteID, e.Kind, state, e.Size, mt, mode, e.Hash, "", e.Size, mt, e.Link, e.LinkExt}
+	return []any{dir, e.Local(), remoteName, e.RemoteID, e.Kind, state, e.Size, mt, mode, e.Hash, "", e.Size, mt, e.Link, e.LinkExt, e.External}
 }
 
 // Locked returns the locked folders (Node.Locked).

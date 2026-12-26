@@ -93,9 +93,11 @@ func TestListRefusedLocks(t *testing.T) {
 // up as a link, without anything reaching the remote.
 func TestListRefusedExistingProfile(t *testing.T) {
 	ctx := context.Background()
+	const to6 = `DROP INDEX nodes_external; ALTER TABLE nodes DROP COLUMN external;
+		ALTER TABLE nodes DROP COLUMN folder_etag; ALTER TABLE nodes DROP COLUMN locked; PRAGMA user_version = 6`
 	for _, c := range []struct{ id, downgrade string }{
-		{"V", `ALTER TABLE nodes DROP COLUMN locked; PRAGMA user_version = 6`},
-		{"", `ALTER TABLE nodes DROP COLUMN locked; PRAGMA user_version = 6`},
+		{"V", to6},
+		{"", to6},
 		{"V", `UPDATE nodes SET locked = 1, listed = 1 WHERE name = 'v'`},
 	} {
 		e, _, _ := rsetup(t)
