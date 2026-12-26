@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/PaulTrampert/fetchmount/internal/backing"
 	"github.com/PaulTrampert/fetchmount/internal/conn"
 	"github.com/PaulTrampert/fetchmount/internal/node"
 	"github.com/PaulTrampert/fetchmount/internal/remote"
@@ -121,5 +122,46 @@ func TestWebURL(t *testing.T) {
 	d.r = r
 	if _, err := d.WebURL(ctx, "a.txt"); !errors.Is(err, node.ErrNoWebView) {
 		t.Errorf("no web view: %v", err)
+	}
+}
+
+// The service says where to open a locked folder: it refuses its ID (#158).
+func TestWebURLLocked(t *testing.T) {
+	ctx := context.Background()
+	db, err := store.Open(filepath.Join(t.TempDir(), "meta.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	r := remotetest.New()
+	r.T.WebView = true
+	r.LockedErr = errors.New("opens only online")
+	mt := time.Unix(1700000000, 0)
+	db.EnsureRoot(ctx, mt)
+	db.ApplyListing(ctx, store.RootID, []store.Entry{{Name: "Vault", Kind: store.KindDir, MTime: mt, RemoteID: "V"}})
+	back, err := backing.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer back.Close()
+	nodes := node.New(db, back, quietLog())
+	nodes.Traits, nodes.LockedBy = r.Traits, r.Locked
+	d := &desktop{log: quietLog(), db: db, nodes: nodes, r: remote.NewLimited(r, 1)}
+	if u, err := d.WebURL(ctx, "Vault"); err == nil {
+		t.Errorf("not locked yet: %q; its ID should have been asked for", u)
+	}
+	n, _ := db.LookupPath(ctx, "Vault")
+	if ok, err := nodes.ListRefused(ctx, n.ID, r.LockedErr); !ok || err != nil {
+		t.Fatalf("ListRefused = %v, %v", ok, err)
+	}
+	if u, err := d.WebURL(ctx, "Vault.glink"); err != nil || u != remotetest.LockedURL {
+		t.Errorf("locked: %q, %v", u, err)
+	}
+	if st, _, err := d.Status(ctx, "Vault.glink"); err != nil || st != "locked" {
+		t.Errorf("status %q, %v", st, err)
+	}
+	r.LockedErr = nil
+	if _, err := d.WebURL(ctx, "Vault.glink"); !errors.Is(err, node.ErrNoWebView) {
+		t.Errorf("a remote without locked folders: %v", err)
 	}
 }

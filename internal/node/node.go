@@ -65,6 +65,10 @@ type Manager struct {
 	// Traits, if set, tells how the remote differs from a POSIX file
 	// system (see remote.Traits). It must not block.
 	Traits func() remote.Traits
+	// LockedBy, if set, says whether listing the directory with this
+	// remote ID failed with err because it opens only in the service's web
+	// interface (remote.LockedFolders). It must not block.
+	LockedBy func(remoteID string, err error) bool
 	// OnSpace, if set, is called when downloaded content may have grown
 	// or pinned files may need downloading (the space keeper). It must
 	// not block or call back into the manager.
@@ -211,6 +215,9 @@ func (m *Manager) Recover(ctx context.Context) error {
 		return err
 	}
 	if err := m.back.CleanTemp(); err != nil {
+		return err
+	}
+	if err := m.lockFolders(ctx); err != nil {
 		return err
 	}
 	queue := []int64{store.RootID}
@@ -365,6 +372,18 @@ func (m *Manager) adopt(ctx context.Context, dir int64, dirRel, name string) (in
 		// down, or a crash before the journal): nothing to keep.
 		log.Info("removing a stale stub")
 		return 0, m.back.Unlink(rel)
+	}
+	if !m.wo.Ignore.Match(name) {
+		// Not under the name of a locked folder, which it would end up in.
+		// It isn't hidden either: it gets a name of its own.
+		free, err := m.adoptedName(ctx, dir, rel, name, isDir)
+		if err != nil || free == "" {
+			return 0, err
+		}
+		if free != name {
+			name, rel = free, path.Join(dirRel, free)
+			log = m.log.With("path", rel)
+		}
 	}
 	var id int64
 	err = m.db.Update(ctx, func(tx *store.Tx) error {

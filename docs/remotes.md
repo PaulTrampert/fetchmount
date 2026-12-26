@@ -73,6 +73,7 @@ What's different about OneDrive:
 - **Big uploads resume.** If the connection drops during an upload, the next try carries on from where it stopped, as long as the daemon keeps running.
 - **When OneDrive is full,** the file waiting to upload shows an error and the app says *Storage full*. Uploads wait, and are tried again every 15 minutes, or at once with *Sync Now* after you've made space. Deletes, moves and new folders still go through, so deleting files to make space works while it is full.
 - **When OneDrive asks to slow down** (it does when many changes go up at once), the app says *Syncing slowed down*. Nothing is wrong; syncing goes on at the pace OneDrive allows.
+- **The Personal Vault opens only on OneDrive's website.** Only Microsoft's own apps can unlock it, so it is shown as a link with a padlock, *Personal Vault.glink*, instead of a folder. Opening it, or *View Online*, opens OneDrive's main page in your browser; click the Personal Vault there to unlock it. (OneDrive has no address that goes straight to its unlock prompt.) It can't be renamed, moved or deleted here, and nothing else can be called *Personal Vault* beside it. If a folder is shown this way although other programs can open it by now, `fetchmount refresh` checks it again.
 
 ### Google Drive
 

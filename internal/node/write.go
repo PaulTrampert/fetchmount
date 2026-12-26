@@ -103,9 +103,16 @@ func dirFor(tx *store.Tx, parent int64, name string) (string, error) {
 // differs only in case from another entry of directory parent (other than
 // the nodes in except): on the remote they would be one file, and one
 // upload would overwrite the other. Local-only names never reach the
-// remote, so they don't clash. Called with m.mu held.
+// remote, so they don't clash. A locked folder's name on the remote is
+// taken too, on any remote (lockedClash). Called with m.mu held.
 func (m *Manager) caseClash(tx *store.Tx, parent int64, name string, except ...int64) error {
-	if !m.traits().CaseInsensitive || m.wo.Ignore.Match(name) {
+	if m.wo.Ignore.Match(name) {
+		return nil
+	}
+	if err := m.lockedClash(tx, parent, name); err != nil {
+		return err
+	}
+	if !m.traits().CaseInsensitive {
 		return nil
 	}
 	kids, err := tx.Children(parent)
@@ -309,6 +316,12 @@ func (m *Manager) Unlink(ctx context.Context, parent int64, name string) error {
 			m.log.Warn("refused: a duplicate name can only be changed on the remote", "name", name)
 			return journal{}, syscall.EPERM
 		}
+		if n.Locked {
+			// It would delete the folder, and what is in it can't be seen
+			// from here.
+			m.log.Warn("refused: a locked folder can only be changed on the remote", "name", name)
+			return journal{}, syscall.EPERM
+		}
 		rel, err := tx.LocalPath(n.ID)
 		if err != nil {
 			return journal{}, err
@@ -457,6 +470,12 @@ func (m *Manager) Rename(ctx context.Context, parent int64, name string, newPare
 		// moving it, or over it, would act on the other one.
 		if src.Duplicate() || (dst != nil && dst.ID != src.ID && dst.Duplicate()) {
 			m.log.Warn("refused: a duplicate name can only be changed on the remote", "name", name, "to", newName)
+			return journal{}, syscall.EPERM
+		}
+		// A locked folder stays as it is on the remote. (Nothing replaces
+		// one either: it is a link.)
+		if src.Locked {
+			m.log.Warn("refused: a locked folder can only be changed on the remote", "name", name, "to", newName)
 			return journal{}, syscall.EPERM
 		}
 		if dst != nil {

@@ -45,6 +45,8 @@ class Pure(unittest.TestCase):
         self.assertEqual(fetchmount_fm.emblem("cloud-only"), "emblem-fetchmount-cloud-only")
         self.assertEqual(fetchmount_fm.emblem("pinned"), "emblem-fetchmount-pinned")
         self.assertEqual(fetchmount_fm.emblem("online"), "emblem-fetchmount-online")
+        self.assertEqual(fetchmount_fm.emblem("locked"), "emblem-fetchmount-locked")
+        self.assertEqual(fetchmount_fm.emblem("locked", True), "emblem-fetchmount-locked")
         self.assertEqual(fetchmount_fm.emblem("dir"), "")
         self.assertEqual(fetchmount_fm.emblem("dir", True), "emblem-fetchmount-pinned")
         self.assertEqual(fetchmount_fm.emblem(""), "")
@@ -336,6 +338,13 @@ class WithDaemon(unittest.TestCase):
         self.assertEqual(plan.emblems, ["emblem-fetchmount-online"])
         self.assertEqual(self.labels(self.core.menu_items([plan])), [])
         self.assertEqual(self.labels(self.core.menu_items([plan, FileInfo(ROOT + "/b.txt")])), ["Free Up Space"])
+        # The link of a folder that opens only online has the same: nothing to download,
+        # pin or free.
+        self.set("Vault.glink", "locked")
+        vault = FileInfo(ROOT + "/Vault.glink")
+        self.core.update_file_info(vault)
+        self.assertEqual(vault.emblems, ["emblem-fetchmount-locked"])
+        self.assertEqual(self.labels(self.core.menu_items([vault])), [])
         # Free Up Space unpins (as in other sync clients) and reports what
         # was kept.
         notes = []

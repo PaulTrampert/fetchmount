@@ -278,13 +278,26 @@ func (d *desktop) WebURL(ctx context.Context, rel string) (string, error) {
 	if d.mon != nil && d.mon.State().Down() {
 		return "", conn.ErrOffline
 	}
-	wl, ok := d.r.(remote.WebLinker)
-	if !ok {
-		return "", node.ErrNoWebView
+	ask := func(ctx context.Context) (string, error) {
+		wl, ok := d.r.(remote.WebLinker)
+		if !ok {
+			return "", service.ErrNotSupported
+		}
+		return wl.WebURL(ctx, id)
+	}
+	if n.Locked {
+		// The service refuses its ID, and says where to open it (#158).
+		ask = func(ctx context.Context) (string, error) {
+			lf, ok := d.r.(remote.LockedFolders)
+			if !ok {
+				return "", service.ErrNotSupported
+			}
+			return lf.LockedURL(ctx)
+		}
 	}
 	ctx, cancel := context.WithTimeout(remote.Foreground(ctx), WebURLTimeout)
 	defer cancel()
-	u, err := wl.WebURL(ctx, id)
+	u, err := ask(ctx)
 	if errors.Is(err, service.ErrNotSupported) {
 		return "", node.ErrNoWebView
 	}

@@ -419,6 +419,26 @@ func (l *Limited) WebURL(ctx context.Context, id string) (string, error) {
 	return wl.WebURL(ctx, id)
 }
 
+// Locked implements LockedFolders. It makes no request, so it takes no slot.
+func (l *Limited) Locked(id string, err error) bool {
+	lf, ok := l.r.(LockedFolders)
+	return ok && lf.Locked(id, err)
+}
+
+// LockedURL implements LockedFolders.
+func (l *Limited) LockedURL(ctx context.Context) (string, error) {
+	lf, ok := l.r.(LockedFolders)
+	if !ok {
+		return "", service.ErrNotSupported
+	}
+	ctx, release, err := l.hold(ctx)
+	if err != nil {
+		return "", err
+	}
+	defer release()
+	return lf.LockedURL(ctx)
+}
+
 // Put implements Remote.
 func (l *Limited) Put(ctx context.Context, p string, in io.Reader, size int64, mtime time.Time) (store.Entry, error) {
 	ctx, release, err := l.hold(ctx)

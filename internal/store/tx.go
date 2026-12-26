@@ -93,6 +93,60 @@ func (t *Tx) MarkListed(id int64) error {
 	return t.exec1(`UPDATE nodes SET listed = 1 WHERE id = ? AND kind = 'dir'`, id)
 }
 
+// Lock replaces directory id with a locked link file (Node.Locked) for the
+// same remote item, called name (ending in ext) and holding content. It
+// returns the new node's ID, or 0 and changes nothing if the directory was
+// ever listed or has anything in it: its contents are known then, whatever
+// the remote says of it now. (A directory that is itself marked locked is
+// from a build before #158 was released, and was never listed.)
+func (t *Tx) Lock(id int64, name, ext string, content []byte) (int64, error) {
+	n, err := t.Get(id)
+	if err != nil {
+		return 0, err
+	}
+	if !n.IsDir() || id == RootID || (n.Listed && !n.Locked) {
+		return 0, nil
+	}
+	if kids, err := t.Children(id); err != nil || len(kids) > 0 {
+		return 0, err
+	}
+	if err := t.Delete(id); err != nil {
+		return 0, err
+	}
+	if err := t.PutEntry(n.ParentID, n.LockedEntry(name, ext, content)); err != nil {
+		return 0, err
+	}
+	l, err := t.Lookup(n.ParentID, name)
+	if err != nil {
+		return 0, err
+	}
+	return l.ID, t.exec1(`UPDATE nodes SET locked = 1 WHERE id = ?`, l.ID)
+}
+
+// Unlock makes locked folder id an ordinary directory that has yet to be
+// listed, and returns its ID.
+func (t *Tx) Unlock(id int64) (int64, error) {
+	n, err := t.Get(id)
+	if err != nil || !n.Locked {
+		return 0, err
+	}
+	if n.IsDir() { // see Lock
+		return id, t.exec1(`UPDATE nodes SET locked = 0, listed = 0 WHERE id = ?`, id)
+	}
+	if err := t.Delete(id); err != nil {
+		return 0, err
+	}
+	name := remoteNameOf(n)
+	if err := t.PutEntry(n.ParentID, Entry{Name: name, Kind: KindDir, MTime: n.Remote.MTime, RemoteID: n.RemoteID}); err != nil {
+		return 0, err
+	}
+	d, err := t.Lookup(n.ParentID, name)
+	if err != nil {
+		return 0, err
+	}
+	return d.ID, nil
+}
+
 // Subtree returns every node below directory id (not id itself).
 func (t *Tx) Subtree(id int64) ([]*Node, error) { return subtree(t.ctx, t.tx, id) }
 

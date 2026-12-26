@@ -133,6 +133,9 @@ fetchmount pause > /dev/null
 eventually 5 "paused for the fake link" info_is paused true
 sleep 1   # a listing already running when paused
 $S/fake_link.sh Shared "Quarterly Plan" && pass "a Google Docs link file added" || fail "a Google Docs link file added"
+# For the next section: added now, as a file manager that has shown Shared
+# keeps its listing.
+$S/fake_locked.sh Shared "Safe" && pass "a locked folder added" || fail "a locked folder added"
 status_is "$C/Shared/Quarterly Plan.gdoc" online && pass "its status is online" || fail "its status is online"
 fetchmount status "$C/Shared/Quarterly Plan.gdoc" | grep -q '^online ' && pass "fetchmount status says online" || fail "fetchmount status says online"
 go $C/Shared
@@ -140,8 +143,32 @@ eventually 10 "GNOME Files in Shared" shown "Quarterly Plan.gdoc"
 eventually 10 "GNOME Files badges it as an online-only document" logged 'overlay .*/Quarterly Plan.gdoc emblem-fetchmount-online'
 menu "Quarterly Plan.gdoc" > /tmp/menu.txt 2>&1; escape
 grep -q "Quarterly Plan.gdoc'\] \[\]$" /tmp/menu.txt && pass "no download, keep or free actions on it" || fail "menu of a link file: $(cat /tmp/menu.txt)"
+
+echo "== locked folder (#158)"
+# Nor OneDrive's Personal Vault: a locked folder, shown as a link file,
+# added the same way, above.
+safe=$C/Shared/Safe.glink
+status_is $safe locked && pass "its status is locked" || fail "its status is locked"
+fetchmount status $safe | grep -q '^locked ' && pass "fetchmount status says locked" || fail "fetchmount status says locked"
+rm -f $safe 2> /dev/null; mv $safe $C/Shared/Other.glink 2> /dev/null
+[ -e $safe ] && [ ! -e $C/Shared/Other.glink ] && pass "it can't be deleted or renamed" || fail "it can't be deleted or renamed"
+mkdir $C/Shared/Safe 2> /dev/null && fail "nothing can be made with its name" || pass "nothing can be made with its name"
+eventually 10 "GNOME Files shows it" shown Safe.glink
+eventually 10 "GNOME Files badges it as locked" logged 'overlay .*/Shared/Safe.glink emblem-fetchmount-locked'
+menu Safe.glink > /tmp/menu.txt 2>&1; escape
+grep -q "Safe.glink'\] \[\]$" /tmp/menu.txt && pass "no download, pin or free actions on it" || fail "menu of a locked folder: $(cat /tmp/menu.txt)"
+# Opening it asks the daemon for its address. SFTP has none to give, so the
+# user is told; what matters is that GNOME Files doesn't go into it.
+timeout 25 busctl --user monitor org.freedesktop.Notifications > /tmp/notify.txt 2>&1 &
+monitor=$!
+sleep 1
+$A select $N "table cell" Safe.glink; sleep 0.3; ydotool key 28:1 28:0 > /dev/null   # Enter
+eventually 15 "opening it asks for its address, and says there is none" grep -q "Couldn't open Safe" /tmp/notify.txt
+kill $monitor 2> /dev/null
+eventually 5 "GNOME Files still shows the folder it is in" shown Safe.glink
 fetchmount resume > /dev/null
-eventually 15 "resuming lists the remote, which removes it" bash -c "! $A has $N 'table cell' 'Quarterly Plan.gdoc'"
+eventually 15 "resuming lists the remote, which removes the link" bash -c "! $A has $N 'table cell' 'Quarterly Plan.gdoc'"
+eventually 15 "and the locked folder" bash -c "! $A has $N 'table cell' Safe.glink"
 go $C/Photos
 eventually 10 "back in Photos" shown photo-1.jpg
 

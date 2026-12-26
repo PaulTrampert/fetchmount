@@ -1,9 +1,9 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!-- fetchmount link files (PLAN.md §11.1): Google Docs, Sheets, … have no
-     content to download, so they appear as small files with these
-     extensions. Each has its own type, so file managers hand it to
+     content to download, and a locked folder can't be opened here, so they
+     appear as small files with these extensions. Each has its own type, so file managers hand it to
      fetchmount-open-link.desktop (`fetchmount open-link`) rather than a text
-     editor, and show a document icon. They are text underneath. -->
+     editor, and show a fitting icon. They are text underneath. -->
 <mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
   <mime-type type="application/x-fetchmount-gdoc">
     <comment>Online document (Google Docs)</comment>
@@ -28,5 +28,13 @@
     <sub-class-of type="text/plain"/>
     <generic-icon name="x-office-drawing"/>
     <glob pattern="*.gdraw"/>
+  </mime-type>
+  <!-- A folder that opens only on the service's website (OneDrive's
+       Personal Vault), so it looks like a folder. -->
+  <mime-type type="application/x-fetchmount-link">
+    <comment>Online folder</comment>
+    <sub-class-of type="text/plain"/>
+    <generic-icon name="folder-remote"/>
+    <glob pattern="*.glink"/>
   </mime-type>
 </mime-info>

@@ -21,11 +21,13 @@ const (
 	Syncing   = "syncing"        // being downloaded or uploaded right now
 	Error     = "error"          // its last download or upload failed
 	Online    = "online"         // a link file: the document exists only online (§11.1)
+	Locked    = "locked"         // the link file of a folder that opens only in the service's web interface (§10.2)
 	Dir       = "dir"
 )
 
-// All lists every file status (not Dir), for icon sets and tests.
-var All = []string{CloudOnly, Local, Pinned, Pending, LocalOnly, Conflict, Syncing, Error, Online}
+// All lists every status with an emblem (all but Dir), for icon sets and
+// tests.
+var All = []string{CloudOnly, Local, Pinned, Pending, LocalOnly, Conflict, Syncing, Error, Online, Locked}
 
 // Flags are the facts about a node that aren't in its DB row.
 type Flags struct {
@@ -40,7 +42,8 @@ type Flags struct {
 // Online whatever its state: its content is generated from the database,
 // so it is always available, but the document it opens isn't on this
 // device, and it can't be downloaded, pinned or freed. A rename or move of
-// one still shows as Syncing, Error or Conflict like any other file.
+// one still shows as Syncing, Error or Conflict like any other file. A
+// locked folder is a link file too, but Locked.
 func Of(n *store.Node, f Flags) string {
 	switch {
 	case n.IsDir():
@@ -51,6 +54,8 @@ func Of(n *store.Node, f Flags) string {
 		return Syncing
 	case f.Error:
 		return Error
+	case n.Locked:
+		return Locked
 	case n.Link != nil:
 		return Online
 	case n.State == store.StateStub:

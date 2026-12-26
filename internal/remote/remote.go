@@ -152,6 +152,17 @@ type WebLinker interface {
 	WebURL(ctx context.Context, id string) (string, error)
 }
 
+// LockedFolders is implemented by remotes that may have folders that open
+// only in the service's web interface (service.LockedFolders).
+type LockedFolders interface {
+	// Locked reports whether listing folder id failed with err because
+	// the folder is such a one; false if the service has none.
+	Locked(id string, err error) bool
+	// LockedURL returns the address of the page to open such a folder
+	// from; ErrNotSupported (service's) if the service has none.
+	LockedURL(ctx context.Context) (string, error)
+}
+
 // QuotaReporter is implemented by remotes that can tell a full account
 // apart (service.QuotaReporter).
 type QuotaReporter interface {
@@ -175,7 +186,23 @@ var (
 	_ QuotaReporter     = (*Rclone)(nil)
 	_ IDReader          = (*Rclone)(nil)
 	_ WebLinker         = (*Rclone)(nil)
+	_ LockedFolders     = (*Rclone)(nil)
 )
+
+// Locked implements LockedFolders.
+func (r *Rclone) Locked(id string, err error) bool {
+	l, ok := r.svc.(service.LockedFolders)
+	return ok && err != nil && l.Locked(id, err)
+}
+
+// LockedURL implements LockedFolders.
+func (r *Rclone) LockedURL(ctx context.Context) (string, error) {
+	l, ok := r.svc.(service.LockedFolders)
+	if !ok {
+		return "", service.ErrNotSupported
+	}
+	return l.LockedURL(ctx)
+}
 
 // WebURL implements WebLinker.
 func (r *Rclone) WebURL(ctx context.Context, id string) (string, error) {

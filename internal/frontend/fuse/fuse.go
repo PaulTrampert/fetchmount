@@ -79,6 +79,7 @@ const (
 	StatusSyncing   = status.Syncing
 	StatusError     = status.Error
 	StatusOnline    = status.Online
+	StatusLocked    = status.Locked
 	StatusDir       = status.Dir
 )
 

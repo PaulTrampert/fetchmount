@@ -1564,3 +1564,55 @@ func TestViewOnlineXattr(t *testing.T) {
 		t.Errorf("listxattr = %q, %v", buf[:l], err)
 	}
 }
+
+// A locked folder (#158) is a read-only link file, and neither it nor the
+// folder's own name, which isn't shown, takes any change.
+func TestLockedFolder(t *testing.T) {
+	e := mountWith(t, true, func(o *Options) {})
+	ctx := context.Background()
+	e.r.AddDir("vault") // or a listing of the root would remove it
+	content := "[fetchmount Link]\nName=vault\nOpen=online\n"
+	err := e.db.Update(ctx, func(tx *store.Tx) error {
+		if err := tx.PutEntry(store.RootID, store.Entry{Name: "vault", Kind: store.KindDir, MTime: time.Now()}); err != nil {
+			return err
+		}
+		n, err := tx.Lookup(store.RootID, "vault")
+		if err != nil {
+			return err
+		}
+		_, err = tx.Lock(n.ID, "vault.glink", ".glink", []byte(content))
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	link := e.p("vault.glink")
+	if st, err := os.Stat(link); err != nil || st.Mode() != 0o444 || st.Size() != int64(len(content)) {
+		t.Errorf("stat: %v, %v", st, err)
+	}
+	if b, err := os.ReadFile(link); err != nil || string(b) != content {
+		t.Errorf("content %q, %v", b, err)
+	}
+	buf := make([]byte, 32)
+	if n, err := getxattr(link, StatusXattr, buf); err != nil || string(buf[:n]) != StatusLocked {
+		t.Errorf("status = %q, %v", buf[:max(n, 0)], err)
+	}
+	if err := os.WriteFile(link, []byte("x"), 0o644); !errors.Is(err, os.ErrPermission) {
+		t.Errorf("write: %v", err)
+	}
+	if err := os.Remove(link); !errors.Is(err, os.ErrPermission) {
+		t.Errorf("remove: %v", err)
+	}
+	if err := os.Rename(link, e.p("other.glink")); !errors.Is(err, os.ErrPermission) {
+		t.Errorf("rename: %v", err)
+	}
+	if err := os.Mkdir(e.p("vault"), 0o755); !errors.Is(err, os.ErrExist) {
+		t.Errorf("mkdir under its name: %v", err)
+	}
+	if err := os.WriteFile(e.p("vault"), []byte("x"), 0o644); !errors.Is(err, os.ErrExist) {
+		t.Errorf("create under its name: %v", err)
+	}
+	if n, err := e.db.OutboxLen(ctx); err != nil || n != 0 {
+		t.Errorf("%d ops queued, %v", n, err)
+	}
+}

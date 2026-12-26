@@ -515,3 +515,41 @@ func TestRetryAfterSeveralOutages(t *testing.T) {
 		t.Errorf("failed = %d", w.Failed())
 	}
 }
+
+// A directory that is locked (OnRefused) counts as listed: one try, and
+// neither a retry nor a failure. Another kind of failure is retried.
+func TestLockedDirectory(t *testing.T) {
+	db, r := setup(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	locked := errors.New("locked")
+	r.SetFault(func(_ context.Context, op, p string) error {
+		if op == remotetest.OpList && p == "empty" {
+			return locked
+		}
+		return nil
+	})
+	w := New(db, r, 4, quiet)
+	w.OnRefused = func(ctx context.Context, id int64, err error) (bool, error) {
+		if !errors.Is(err, locked) {
+			return false, nil
+		}
+		var link int64
+		err = db.Update(ctx, func(tx *store.Tx) (err error) { link, err = tx.Lock(id, "empty.glink", ".glink", []byte("x")); return })
+		return link != 0, err
+	}
+	if err := w.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	waitDone(t, w)
+	n := lookupPath(t, db, "empty.glink")
+	if !n.Locked || w.Failed() != 0 {
+		t.Errorf("locked %v, %d failed", n.Locked, w.Failed())
+	}
+	// A new connection doesn't list it again.
+	w.Retry()
+	time.Sleep(50 * time.Millisecond)
+	if c := r.Calls(remotetest.OpList, "empty"); c != 1 {
+		t.Errorf("listed %d times, want once", c)
+	}
+}

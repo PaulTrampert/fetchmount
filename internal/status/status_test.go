@@ -19,6 +19,8 @@ func TestOf(t *testing.T) {
 		want string
 	}{
 		{store.Node{Kind: store.KindDir}, Flags{Conflict: true, Syncing: true}, Dir},
+		{store.Node{Kind: store.KindFile, State: store.StateClean, Link: []byte("x"), Locked: true}, Flags{}, Locked},
+		{store.Node{Kind: store.KindFile, State: store.StateStub, Link: []byte("x"), Locked: true}, Flags{Pinned: true}, Locked},
 		{stub, Flags{}, CloudOnly},
 		{stub, Flags{Conflict: true}, Conflict},
 		{clean, Flags{}, Local},

@@ -37,6 +37,12 @@ type Applier interface {
 	ApplyRemote(ctx context.Context, dir int64, entries []store.Entry, gen uint64, precision time.Duration) error
 	// MoveRemote follows a move made on the remote, found by item ID.
 	MoveRemote(ctx context.Context, id, parent int64, name string, gen uint64) (bool, error)
+	// ListRefused is told why listing directory id failed, and reports
+	// whether the directory is now a locked folder's link
+	// (store.Node.Locked): that is no failure then.
+	ListRefused(ctx context.Context, id int64, cause error) (bool, error)
+	// Unlock makes a locked folder an ordinary one, to be listed.
+	Unlock(ctx context.Context, id int64) error
 }
 
 // Errors returned by Refresh.
@@ -303,7 +309,7 @@ func (w *Watcher) Run(ctx context.Context, ready <-chan struct{}) {
 		paused, pauseChanged := w.o.Pause.Watch()
 		if pending && !w.offline() && !paused {
 			pending, feedDue = false, false
-			err := w.poll(ctx)
+			err := w.poll(ctx, false)
 			if err == nil {
 				arm(w.cursor)
 			}
@@ -336,7 +342,7 @@ func (w *Watcher) Run(ctx context.Context, ready <-chan struct{}) {
 				done <- ErrPaused
 				continue
 			}
-			err := w.poll(ctx)
+			err := w.poll(ctx, true)
 			pending = false
 			if err == nil {
 				arm(w.cursor)
@@ -448,7 +454,12 @@ func (w *Watcher) isFeed() bool {
 // that changes made in a skipped folder before the cursor was taken are
 // seen only once that folder is listed again: when the feed reports a
 // later change in it, at the next full listing, or at the next start.
-func (w *Watcher) poll(ctx context.Context) error {
+//
+// A locked folder (store.Node.Locked) is a link file, and isn't listed. If
+// recheck is set, when the user asked for the listing, it is tried again
+// first: one locked by mistake, or that the service lists by now, becomes
+// an ordinary folder.
+func (w *Watcher) poll(ctx context.Context, recheck bool) error {
 	start := time.Now()
 	var cursor string
 	var err error
@@ -458,6 +469,9 @@ func (w *Watcher) poll(ctx context.Context) error {
 	n := 0
 	var skipped []int64
 	all := func(*store.Node) bool { return true }
+	if err == nil && recheck {
+		err = w.recheckLocked(ctx)
+	}
 	if err == nil {
 		n, skipped, err = w.walk(ctx, store.RootID, all)
 	}
@@ -476,6 +490,32 @@ func (w *Watcher) poll(ctx context.Context) error {
 		w.o.AfterPoll(err)
 	}
 	return err
+}
+
+// recheckLocked tries to list each locked folder, and makes those that
+// list ordinary ones. Why one doesn't is of no interest here: it stays as
+// it is.
+func (w *Watcher) recheckLocked(ctx context.Context) error {
+	locked, err := w.o.DB.Locked(ctx)
+	if err != nil {
+		return err
+	}
+	for _, n := range locked {
+		p, err := w.o.DB.RemotePath(ctx, n.ID)
+		if errors.Is(err, store.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if _, err := w.list(ctx, p); err != nil {
+			continue
+		}
+		if err := w.o.Nodes.Unlock(ctx, n.ID); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // retrySkipped lists the folders a full listing skipped once more, with
@@ -649,6 +689,11 @@ func (w *Watcher) listDir(ctx context.Context, id int64, descend func(*store.Nod
 		if err != nil {
 			if w.o.Conn != nil && ctx.Err() == nil {
 				w.o.Conn.Report(err)
+			}
+			if ctx.Err() == nil {
+				if locked, lerr := w.o.Nodes.ListRefused(ctx, id, err); lerr != nil || locked {
+					return nil, lerr
+				}
 			}
 			return nil, &listError{dir: p, err: err}
 		}

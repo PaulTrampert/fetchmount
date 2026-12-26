@@ -161,6 +161,7 @@ func (w *Watcher) applyChanges(ctx context.Context, changes []service.Change) er
 			if err != nil {
 				return err
 			}
+			// (A locked folder is a link, and isn't listed.)
 			if len(ps) == 1 && ps[0].IsDir() {
 				parent = ps[0].ID
 				if !inNew[parent] {
