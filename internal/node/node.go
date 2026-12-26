@@ -217,6 +217,9 @@ func (m *Manager) Recover(ctx context.Context) error {
 	if err := m.back.CleanTemp(); err != nil {
 		return err
 	}
+	if err := m.lockFolders(ctx); err != nil {
+		return err
+	}
 	queue := []int64{store.RootID}
 	for len(queue) > 0 {
 		id := queue[0]
@@ -370,6 +373,18 @@ func (m *Manager) adopt(ctx context.Context, dir int64, dirRel, name string) (in
 		log.Info("removing a stale stub")
 		return 0, m.back.Unlink(rel)
 	}
+	if !m.wo.Ignore.Match(name) {
+		// Not under the name of a locked folder, which it would end up in.
+		// It isn't hidden either: it gets a name of its own.
+		free, err := m.adoptedName(ctx, dir, rel, name, isDir)
+		if err != nil || free == "" {
+			return 0, err
+		}
+		if free != name {
+			name, rel = free, path.Join(dirRel, free)
+			log = m.log.With("path", rel)
+		}
+	}
 	var id int64
 	err = m.db.Update(ctx, func(tx *store.Tx) error {
 		nn := store.NewNode{Parent: dir, Name: name, Mode: st.Mode & 0o7777, MTime: time.Unix(0, st.Mtim.Nano())}
@@ -382,11 +397,6 @@ func (m *Manager) adopt(ctx context.Context, dir int64, dirRel, name string) (in
 			}
 		}
 		if id, err = tx.Insert(nn); err != nil {
-			return err
-		}
-		// Shown as an ordinary folder again if it was locked (shown
-		// empty), so the new entry can be seen and moved out.
-		if err := tx.Unlock(dir); err != nil {
 			return err
 		}
 		if nn.LocalOnly {

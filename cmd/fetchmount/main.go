@@ -76,7 +76,7 @@ func rootCmd() *cobra.Command {
 		infoCmd(&cfgPath), pauseCmd(&cfgPath, true), pauseCmd(&cfgPath, false),
 		unitCmd(&cfgPath, "start"), unitCmd(&cfgPath, "stop"), unitCmd(&cfgPath, "restart"),
 		loginCmd(&cfgPath, true), loginCmd(&cfgPath, false),
-		logCmd(&cfgPath), usageCmd(&cfgPath), folderIconCmd(&cfgPath), openLinkCmd(), openOnlineCmd(&cfgPath), componentsCmd(), aboutCmd(rf), diagnosticsCmd())
+		logCmd(&cfgPath), usageCmd(&cfgPath), folderIconCmd(&cfgPath), openLinkCmd(&cfgPath), openOnlineCmd(&cfgPath), componentsCmd(), aboutCmd(rf), diagnosticsCmd())
 	return root
 }
 
@@ -237,8 +237,7 @@ func statusCmd() *cobra.Command {
 				if err != nil {
 					return err
 				}
-				if st, err := status(a); !fi.IsDir() || (err == nil && st == fuse.StatusLocked) {
-					// A locked folder shows nothing inside to list.
+				if !fi.IsDir() {
 					paths = append(paths, a)
 					continue
 				}

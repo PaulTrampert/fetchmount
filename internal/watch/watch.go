@@ -38,9 +38,11 @@ type Applier interface {
 	// MoveRemote follows a move made on the remote, found by item ID.
 	MoveRemote(ctx context.Context, id, parent int64, name string, gen uint64) (bool, error)
 	// ListRefused is told why listing directory id failed, and reports
-	// whether the directory is locked (store.Node.Locked): that is no
-	// failure then.
+	// whether the directory is now a locked folder's link
+	// (store.Node.Locked): that is no failure then.
 	ListRefused(ctx context.Context, id int64, cause error) (bool, error)
+	// Unlock makes a locked folder an ordinary one, to be listed.
+	Unlock(ctx context.Context, id int64) error
 }
 
 // Errors returned by Refresh.
@@ -453,9 +455,10 @@ func (w *Watcher) isFeed() bool {
 // seen only once that folder is listed again: when the feed reports a
 // later change in it, at the next full listing, or at the next start.
 //
-// A locked folder (store.Node.Locked) isn't listed, unless recheck is
-// set, when the user asked for the listing: one locked by mistake, or
-// that the service lists by now, becomes an ordinary folder again.
+// A locked folder (store.Node.Locked) is a link file, and isn't listed. If
+// recheck is set, when the user asked for the listing, it is tried again
+// first: one locked by mistake, or that the service lists by now, becomes
+// an ordinary folder.
 func (w *Watcher) poll(ctx context.Context, recheck bool) error {
 	start := time.Now()
 	var cursor string
@@ -465,7 +468,10 @@ func (w *Watcher) poll(ctx context.Context, recheck bool) error {
 	}
 	n := 0
 	var skipped []int64
-	all := func(c *store.Node) bool { return recheck || !c.Locked }
+	all := func(*store.Node) bool { return true }
+	if err == nil && recheck {
+		err = w.recheckLocked(ctx)
+	}
 	if err == nil {
 		n, skipped, err = w.walk(ctx, store.RootID, all)
 	}
@@ -484,6 +490,32 @@ func (w *Watcher) poll(ctx context.Context, recheck bool) error {
 		w.o.AfterPoll(err)
 	}
 	return err
+}
+
+// recheckLocked tries to list each locked folder, and makes those that
+// list ordinary ones. Why one doesn't is of no interest here: it stays as
+// it is.
+func (w *Watcher) recheckLocked(ctx context.Context) error {
+	locked, err := w.o.DB.Locked(ctx)
+	if err != nil {
+		return err
+	}
+	for _, n := range locked {
+		p, err := w.o.DB.RemotePath(ctx, n.ID)
+		if errors.Is(err, store.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if _, err := w.list(ctx, p); err != nil {
+			continue
+		}
+		if err := w.o.Nodes.Unlock(ctx, n.ID); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // retrySkipped lists the folders a full listing skipped once more, with
@@ -551,9 +583,6 @@ func (w *Watcher) listFrom(ctx context.Context, dir string) error {
 		if dir = path.Dir(dir); dir == "." {
 			dir = ""
 		}
-	}
-	if n.Locked {
-		return nil // the remote would refuse
 	}
 	_, _, err := w.walk(ctx, n.ID, func(c *store.Node) bool { return !c.Listed })
 	return err

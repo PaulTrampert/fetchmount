@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/PaulTrampert/fetchmount/internal/backing"
 	"github.com/PaulTrampert/fetchmount/internal/conn"
 	"github.com/PaulTrampert/fetchmount/internal/node"
 	"github.com/PaulTrampert/fetchmount/internal/remote"
@@ -139,7 +140,12 @@ func TestWebURLLocked(t *testing.T) {
 	mt := time.Unix(1700000000, 0)
 	db.EnsureRoot(ctx, mt)
 	db.ApplyListing(ctx, store.RootID, []store.Entry{{Name: "Vault", Kind: store.KindDir, MTime: mt, RemoteID: "V"}})
-	nodes := node.New(db, nil, quietLog())
+	back, err := backing.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer back.Close()
+	nodes := node.New(db, back, quietLog())
 	nodes.Traits, nodes.LockedBy = r.Traits, r.Locked
 	d := &desktop{log: quietLog(), db: db, nodes: nodes, r: remote.NewLimited(r, 1)}
 	if u, err := d.WebURL(ctx, "Vault"); err == nil {
@@ -149,14 +155,14 @@ func TestWebURLLocked(t *testing.T) {
 	if ok, err := nodes.ListRefused(ctx, n.ID, r.LockedErr); !ok || err != nil {
 		t.Fatalf("ListRefused = %v, %v", ok, err)
 	}
-	if u, err := d.WebURL(ctx, "Vault"); err != nil || u != remotetest.LockedURLPrefix+"Vault" {
+	if u, err := d.WebURL(ctx, "Vault.glink"); err != nil || u != remotetest.LockedURLPrefix+"Vault" {
 		t.Errorf("locked: %q, %v", u, err)
 	}
-	if st, _, err := d.Status(ctx, "Vault"); err != nil || st != "locked" {
+	if st, _, err := d.Status(ctx, "Vault.glink"); err != nil || st != "locked" {
 		t.Errorf("status %q, %v", st, err)
 	}
 	r.LockedErr = nil
-	if _, err := d.WebURL(ctx, "Vault"); !errors.Is(err, node.ErrNoWebView) {
+	if _, err := d.WebURL(ctx, "Vault.glink"); !errors.Is(err, node.ErrNoWebView) {
 		t.Errorf("a remote without locked folders: %v", err)
 	}
 }

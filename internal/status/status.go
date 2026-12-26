@@ -21,7 +21,7 @@ const (
 	Syncing   = "syncing"        // being downloaded or uploaded right now
 	Error     = "error"          // its last download or upload failed
 	Online    = "online"         // a link file: the document exists only online (§11.1)
-	Locked    = "locked"         // a folder that opens only in the service's web interface (§10.2)
+	Locked    = "locked"         // the link file of a folder that opens only in the service's web interface (§10.2)
 	Dir       = "dir"
 )
 
@@ -42,17 +42,20 @@ type Flags struct {
 // Online whatever its state: its content is generated from the database,
 // so it is always available, but the document it opens isn't on this
 // device, and it can't be downloaded, pinned or freed. A rename or move of
-// one still shows as Syncing, Error or Conflict like any other file.
+// one still shows as Syncing, Error or Conflict like any other file. A
+// locked folder is a link file too, but Locked.
 func Of(n *store.Node, f Flags) string {
 	switch {
 	case n.IsDir():
-		return ofDir(n)
+		return Dir
 	case f.Conflict:
 		return Conflict
 	case f.Syncing:
 		return Syncing
 	case f.Error:
 		return Error
+	case n.Locked:
+		return Locked
 	case n.Link != nil:
 		return Online
 	case n.State == store.StateStub:
@@ -68,14 +71,6 @@ func Of(n *store.Node, f Flags) string {
 	}
 }
 
-// ofDir returns directory n's status.
-func ofDir(n *store.Node) string {
-	if n.Locked {
-		return Locked
-	}
-	return Dir
-}
-
 // Lookup returns n's status and flags, finding them in db and act (which
 // may be nil). Only Pinned is looked up for a directory.
 func Lookup(ctx context.Context, db *store.DB, act *activity.Tracker, n *store.Node) (string, Flags, error) {
@@ -85,7 +80,7 @@ func Lookup(ctx context.Context, db *store.DB, act *activity.Tracker, n *store.N
 		return "", f, err
 	}
 	if n.IsDir() {
-		return ofDir(n), f, nil
+		return Dir, f, nil
 	}
 	if f.Conflict, err = db.InConflict(ctx, n.ID); err != nil {
 		return "", f, err

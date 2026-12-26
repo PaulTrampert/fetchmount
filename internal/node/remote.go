@@ -128,7 +128,8 @@ func (m *Manager) ApplyRemote(ctx context.Context, dir int64, entries []store.En
 		var trash, unlink []string
 		remove := func(k *store.Node) error {
 			rel := path.Join(drel, k.Name)
-			if k.IsDir() || k.State != store.StateStub {
+			// (A locked folder's link is generated: nothing to keep.)
+			if k.IsDir() || (k.State != store.StateStub && !k.Locked) {
 				trash = append(trash, rel)
 			} else {
 				unlink = append(unlink, rel)
@@ -138,10 +139,6 @@ func (m *Manager) ApplyRemote(ctx context.Context, dir int64, entries []store.En
 			}
 			changes = append(changes, Change{ID: k.ID, Path: rel, Gone: true, Dir: k.IsDir(), Parent: dir, Name: k.Name})
 			return tx.Delete(k.ID)
-		}
-
-		if d.Locked {
-			changes = append(changes, Change{ID: dir, Path: drel, Dir: true}) // not any more
 		}
 
 		seen := make(map[string]bool, len(entries))
@@ -157,6 +154,12 @@ func (m *Manager) ApplyRemote(ctx context.Context, dir int64, entries []store.En
 				continue
 			}
 			k := byName[e.Name]
+			if k != nil && k.Locked && e.Kind == store.KindDir && e.RemoteID == k.RemoteID {
+				// Still the same folder, shown as a link (ListRefused).
+				l := k.LockedEntry(k.Name, k.LinkExt, k.Link)
+				l.MTime = e.MTime
+				e = l
+			}
 			rel := path.Join(drel, e.Local())
 			switch {
 			case k == nil:
@@ -187,9 +190,6 @@ func (m *Manager) ApplyRemote(ctx context.Context, dir int64, entries []store.En
 			case k.IsDir():
 				if err := tx.PutEntry(dir, e); err != nil {
 					return err
-				}
-				if k.Locked && k.RemoteID != e.RemoteID {
-					changes = append(changes, Change{ID: k.ID, Path: rel, Dir: true}) // another folder
 				}
 			default:
 				rv := e.Version()
@@ -376,7 +376,9 @@ func (m *Manager) MoveRemote(ctx context.Context, id, parent int64, name string,
 		if err != nil {
 			return journal{}, err
 		}
-		if !p.IsDir() || n.LocalOnly || !n.OnRemote {
+		if !p.IsDir() || n.LocalOnly || !n.OnRemote || n.Locked {
+			// (A locked folder has nothing to keep: the listings show it
+			// under its new name, and it is found to be locked again.)
 			return journal{}, nil
 		}
 		// A directory can't go below itself (the feed and the tree

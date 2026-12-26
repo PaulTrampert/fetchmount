@@ -453,8 +453,8 @@ func TestPollLockedFolder(t *testing.T) {
 	})
 	e.nodes.LockedBy = e.r.Locked
 	isLocked := func() bool {
-		n, err := e.db.LookupPath(context.Background(), "vault")
-		return err == nil && n.Locked
+		n, err := e.db.LookupPath(context.Background(), "vault.glink")
+		return err == nil && n.Locked && !e.has("vault")
 	}
 	calls := func() int { return e.r.Calls(remotetest.OpList, "vault") }
 	e.run(t)

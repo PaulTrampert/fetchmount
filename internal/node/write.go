@@ -96,9 +96,6 @@ func dirFor(tx *store.Tx, parent int64, name string) (string, error) {
 	if store.Reserved(parent, name) {
 		return "", syscall.EPERM
 	}
-	if p.Locked {
-		return "", syscall.EACCES // the upload would be refused
-	}
 	return tx.LocalPath(parent)
 }
 
@@ -106,9 +103,16 @@ func dirFor(tx *store.Tx, parent int64, name string) (string, error) {
 // differs only in case from another entry of directory parent (other than
 // the nodes in except): on the remote they would be one file, and one
 // upload would overwrite the other. Local-only names never reach the
-// remote, so they don't clash. Called with m.mu held.
+// remote, so they don't clash. A locked folder's name on the remote is
+// taken too, on any remote (lockedClash). Called with m.mu held.
 func (m *Manager) caseClash(tx *store.Tx, parent int64, name string, except ...int64) error {
-	if !m.traits().CaseInsensitive || m.wo.Ignore.Match(name) {
+	if m.wo.Ignore.Match(name) {
+		return nil
+	}
+	if err := m.lockedClash(tx, parent, name); err != nil {
+		return err
+	}
+	if !m.traits().CaseInsensitive {
 		return nil
 	}
 	kids, err := tx.Children(parent)
@@ -312,6 +316,12 @@ func (m *Manager) Unlink(ctx context.Context, parent int64, name string) error {
 			m.log.Warn("refused: a duplicate name can only be changed on the remote", "name", name)
 			return journal{}, syscall.EPERM
 		}
+		if n.Locked {
+			// It would delete the folder, and what is in it can't be seen
+			// from here.
+			m.log.Warn("refused: a locked folder can only be changed on the remote", "name", name)
+			return journal{}, syscall.EPERM
+		}
 		rel, err := tx.LocalPath(n.ID)
 		if err != nil {
 			return journal{}, err
@@ -361,10 +371,6 @@ func (m *Manager) Rmdir(ctx context.Context, parent int64, name string) error {
 		}
 		if !n.IsDir() {
 			return journal{}, syscall.ENOTDIR
-		}
-		if n.Locked {
-			// It only looks empty: what is in it can't be seen from here.
-			return journal{}, syscall.EPERM
 		}
 		kids, err := tx.Children(n.ID)
 		if err != nil {
@@ -466,9 +472,10 @@ func (m *Manager) Rename(ctx context.Context, parent int64, name string, newPare
 			m.log.Warn("refused: a duplicate name can only be changed on the remote", "name", name, "to", newName)
 			return journal{}, syscall.EPERM
 		}
-		// A locked folder stays as it is on the remote. Replacing one, as
-		// if it were empty, would delete what can't be seen from here.
-		if src.Locked || (dst != nil && dst.Locked) {
+		// A locked folder stays as it is on the remote. (Nothing replaces
+		// one either: it is a link.)
+		if src.Locked {
+			m.log.Warn("refused: a locked folder can only be changed on the remote", "name", name, "to", newName)
 			return journal{}, syscall.EPERM
 		}
 		if dst != nil {
@@ -864,7 +871,7 @@ func (m *Manager) Chmod(ctx context.Context, id int64, mode uint32) error {
 		if err != nil {
 			return err
 		}
-		if n.Link != nil || n.Duplicate() || n.Locked {
+		if n.Link != nil || n.Duplicate() {
 			return syscall.EPERM // stays read-only
 		}
 		if n.IsDir() || n.State != store.StateStub {

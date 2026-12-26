@@ -88,33 +88,63 @@ func (t *Tx) PutEntry(dir int64, e Entry) error {
 	return err
 }
 
-// MarkListed records that directory id's complete listing is in the DB. A
-// directory that was listed isn't locked.
+// MarkListed records that directory id's complete listing is in the DB.
 func (t *Tx) MarkListed(id int64) error {
-	return t.exec1(`UPDATE nodes SET listed = 1, locked = 0 WHERE id = ? AND kind = 'dir'`, id)
+	return t.exec1(`UPDATE nodes SET listed = 1 WHERE id = ? AND kind = 'dir'`, id)
 }
 
-// Lock marks directory id as Locked and reports whether it did. A
-// directory that was ever listed, or that has anything in it, isn't: its
-// contents are known, whatever the remote says of it now. A listing of it
-// that succeeds (MarkListed), another item in its place (PutEntry) and
-// Unlock clear the mark.
-func (t *Tx) Lock(id int64) (bool, error) {
-	res, err := t.tx.ExecContext(t.ctx, `UPDATE nodes SET locked = 1, listed = 1
-		WHERE id = ? AND id != ? AND kind = 'dir' AND listed = 0
-		  AND NOT EXISTS (SELECT 1 FROM nodes k WHERE k.parent_id = nodes.id)`, id, RootID)
+// Lock replaces directory id with a locked link file (Node.Locked) for the
+// same remote item, called name (ending in ext) and holding content. It
+// returns the new node's ID, or 0 and changes nothing if the directory was
+// ever listed or has anything in it: its contents are known then, whatever
+// the remote says of it now. (A directory that is itself marked locked is
+// from a build before #158 was released, and was never listed.)
+func (t *Tx) Lock(id int64, name, ext string, content []byte) (int64, error) {
+	n, err := t.Get(id)
 	if err != nil {
-		return false, err
+		return 0, err
 	}
-	n, err := res.RowsAffected()
-	return n == 1, err
+	if !n.IsDir() || id == RootID || (n.Listed && !n.Locked) {
+		return 0, nil
+	}
+	if kids, err := t.Children(id); err != nil || len(kids) > 0 {
+		return 0, err
+	}
+	if err := t.Delete(id); err != nil {
+		return 0, err
+	}
+	if err := t.PutEntry(n.ParentID, n.LockedEntry(name, ext, content)); err != nil {
+		return 0, err
+	}
+	l, err := t.Lookup(n.ParentID, name)
+	if err != nil {
+		return 0, err
+	}
+	return l.ID, t.exec1(`UPDATE nodes SET locked = 1 WHERE id = ?`, l.ID)
 }
 
-// Unlock makes directory id an ordinary one not listed yet, if it is
-// Locked.
-func (t *Tx) Unlock(id int64) error {
-	_, err := t.tx.ExecContext(t.ctx, `UPDATE nodes SET locked = 0, listed = 0 WHERE id = ? AND locked`, id)
-	return err
+// Unlock makes locked folder id an ordinary directory that has yet to be
+// listed, and returns its ID.
+func (t *Tx) Unlock(id int64) (int64, error) {
+	n, err := t.Get(id)
+	if err != nil || !n.Locked {
+		return 0, err
+	}
+	if n.IsDir() { // see Lock
+		return id, t.exec1(`UPDATE nodes SET locked = 0, listed = 0 WHERE id = ?`, id)
+	}
+	if err := t.Delete(id); err != nil {
+		return 0, err
+	}
+	name := remoteNameOf(n)
+	if err := t.PutEntry(n.ParentID, Entry{Name: name, Kind: KindDir, MTime: n.Remote.MTime, RemoteID: n.RemoteID}); err != nil {
+		return 0, err
+	}
+	d, err := t.Lookup(n.ParentID, name)
+	if err != nil {
+		return 0, err
+	}
+	return d.ID, nil
 }
 
 // Subtree returns every node below directory id (not id itself).

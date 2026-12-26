@@ -144,10 +144,11 @@ type Node struct {
 	// (".gdoc"). Its remote name has an end of its own (".docx"): see
 	// RemoteNameFor.
 	LinkExt string
-	// Locked marks a folder the remote never lists here: it can only be
-	// opened in the service's web interface (#158). It is shown empty and
-	// takes no changes, and it counts as Listed, so nothing tries to list
-	// it. See Tx.Lock for when it is set and what clears it.
+	// Locked marks a folder of the remote that never lists here: it can
+	// only be opened in the service's web interface (#158). A file manager
+	// would open a folder, which could only be shown empty, so the node is
+	// a link file (Link, LinkExt), whose RemoteName is the folder's name.
+	// It takes no changes. See Tx.Lock.
 	Locked bool
 }
 
@@ -211,6 +212,17 @@ func (e Entry) Local() string {
 		return e.LocalName
 	}
 	return e.Name
+}
+
+// LockedEntry is the entry of folder n, on the remote, as the locked link
+// file that stands for it (Node.Locked).
+func (n *Node) LockedEntry(name, ext string, content []byte) Entry {
+	mt := n.Remote.MTime
+	if mt.IsZero() {
+		mt = n.MTime
+	}
+	return Entry{Name: remoteNameOf(n), LocalName: name, Kind: KindFile, Size: int64(len(content)),
+		MTime: mt, RemoteID: n.RemoteID, Link: content, LinkExt: ext}
 }
 
 // Version returns the content version the entry describes.
@@ -582,7 +594,7 @@ func (d *DB) ApplyListing(ctx context.Context, dir int64, entries []Entry) error
 			return fmt.Errorf("store: insert %q: %w", e.Name, err)
 		}
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE nodes SET listed = 1, locked = 0 WHERE id = ?`, dir); err != nil {
+	if _, err := tx.ExecContext(ctx, `UPDATE nodes SET listed = 1 WHERE id = ?`, dir); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -591,8 +603,7 @@ func (d *DB) ApplyListing(ctx context.Context, dir int64, entries []Entry) error
 // upsertEntry inserts a remote entry as a new stub (or unlisted directory),
 // or refreshes the remote metadata of the node already there (and its stat
 // fields, for a stub). A link file and an ordinary file never take each
-// other's place. A locked folder stays locked while it is the same item;
-// another in its place has yet to be listed. Arguments: entryArgs.
+// other's place. Arguments: entryArgs.
 const upsertEntry = `
 	INSERT INTO nodes(parent_id, name, remote_name, remote_id, kind, state, size, mtime, mode,
 	                  remote_hash, remote_etag, remote_size, remote_mtime, link, link_ext)
@@ -605,8 +616,6 @@ const upsertEntry = `
 	  remote_mtime = excluded.remote_mtime,
 	  link         = excluded.link,
 	  link_ext     = excluded.link_ext,
-	  listed = CASE WHEN nodes.locked AND nodes.remote_id IS NOT excluded.remote_id THEN 0 ELSE nodes.listed END,
-	  locked = nodes.locked AND nodes.remote_id IS excluded.remote_id,
 	  size  = CASE WHEN nodes.state = 'stub' THEN excluded.size  ELSE nodes.size  END,
 	  mtime = CASE WHEN nodes.state IN ('stub') OR nodes.kind = 'dir' THEN excluded.mtime ELSE nodes.mtime END
 	WHERE nodes.kind = excluded.kind AND (nodes.link IS NULL) = (excluded.link IS NULL)`
@@ -629,6 +638,24 @@ func entryArgs(dir int64, e Entry) []any {
 	}
 	mt := timeToDB(e.MTime)
 	return []any{dir, e.Local(), remoteName, e.RemoteID, e.Kind, state, e.Size, mt, mode, e.Hash, "", e.Size, mt, e.Link, e.LinkExt}
+}
+
+// Locked returns the locked folders (Node.Locked).
+func (d *DB) Locked(ctx context.Context) ([]*Node, error) {
+	rows, err := d.db.QueryContext(ctx, `SELECT `+nodeCols+` FROM nodes WHERE locked ORDER BY id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []*Node
+	for rows.Next() {
+		n, err := scanNode(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, n)
+	}
+	return out, rows.Err()
 }
 
 // UnlistedDirs returns the IDs of directories whose listing is not yet in the DB.

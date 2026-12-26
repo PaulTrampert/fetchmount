@@ -145,21 +145,29 @@ menu "Quarterly Plan.gdoc" > /tmp/menu.txt 2>&1; escape
 grep -q "Quarterly Plan.gdoc'\] \[\]$" /tmp/menu.txt && pass "no download, keep or free actions on it" || fail "menu of a link file: $(cat /tmp/menu.txt)"
 
 echo "== locked folder (#158)"
-# Nor OneDrive's Personal Vault: a locked folder added the same way, above.
-since=$(date '+%Y-%m-%d %H:%M:%S')
-status_is $C/Shared/Safe locked && pass "its status is locked" || fail "its status is locked"
-fetchmount status $C/Shared/Safe | grep -q '^locked ' && pass "fetchmount status says locked" || fail "fetchmount status says locked"
-out=$(ls -A $C/Shared/Safe 2>&1) && [ -z "$out" ] && pass "it opens empty, without an error" || fail "it opens empty, without an error: $out"
-journalctl --user -u fetchmountd@work --no-pager -o cat --since "$since" | grep -q "not listed yet" && fail "opening it asks the remote nothing" || pass "opening it asks the remote nothing"
-touch $C/Shared/Safe/x 2> /dev/null && fail "nothing can be added to it" || pass "nothing can be added to it"
-rmdir $C/Shared/Safe 2> /dev/null && fail "it can't be removed" || pass "it can't be removed"
-eventually 10 "GNOME Files shows it" shown Safe
-eventually 10 "GNOME Files badges it as locked" logged 'overlay .*/Shared/Safe emblem-fetchmount-locked'
-menu Safe > /tmp/menu.txt 2>&1; escape
-grep -q "Safe'\] \[\]$" /tmp/menu.txt && pass "no download, pin or free actions on it" || fail "menu of a locked folder: $(cat /tmp/menu.txt)"
+# Nor OneDrive's Personal Vault: a locked folder, shown as a link file,
+# added the same way, above.
+safe=$C/Shared/Safe.glink
+status_is $safe locked && pass "its status is locked" || fail "its status is locked"
+fetchmount status $safe | grep -q '^locked ' && pass "fetchmount status says locked" || fail "fetchmount status says locked"
+rm -f $safe 2> /dev/null; mv $safe $C/Shared/Other.glink 2> /dev/null
+[ -e $safe ] && [ ! -e $C/Shared/Other.glink ] && pass "it can't be deleted or renamed" || fail "it can't be deleted or renamed"
+mkdir $C/Shared/Safe 2> /dev/null && fail "nothing can be made with its name" || pass "nothing can be made with its name"
+eventually 10 "GNOME Files shows it" shown Safe.glink
+eventually 10 "GNOME Files badges it as locked" logged 'overlay .*/Shared/Safe.glink emblem-fetchmount-locked'
+menu Safe.glink > /tmp/menu.txt 2>&1; escape
+grep -q "Safe.glink'\] \[\]$" /tmp/menu.txt && pass "no download, pin or free actions on it" || fail "menu of a locked folder: $(cat /tmp/menu.txt)"
+# Opening it asks the daemon for its address. SFTP has none to give, so the
+# user is told; what matters is that GNOME Files doesn't go into it.
+timeout 25 busctl --user monitor org.freedesktop.Notifications > /tmp/notify.txt 2>&1 &
+sleep 1
+$A select $N "table cell" Safe.glink; sleep 0.3; ydotool key 28:1 28:0 > /dev/null   # Enter
+eventually 15 "opening it asks for its address, and says there is none" grep -q "Couldn't open Safe" /tmp/notify.txt
+kill %% 2> /dev/null
+eventually 5 "GNOME Files still shows the folder it is in" shown Safe.glink
 fetchmount resume > /dev/null
 eventually 15 "resuming lists the remote, which removes the link" bash -c "! $A has $N 'table cell' 'Quarterly Plan.gdoc'"
-eventually 15 "and the locked folder" bash -c "! $A has $N 'table cell' Safe"
+eventually 15 "and the locked folder" bash -c "! $A has $N 'table cell' Safe.glink"
 go $C/Photos
 eventually 10 "back in Photos" shown photo-1.jpg
 
