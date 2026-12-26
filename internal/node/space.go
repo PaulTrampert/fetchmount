@@ -9,7 +9,7 @@ import (
 	"github.com/PaulTrampert/fetchmount/internal/store"
 )
 
-// Space management (PLAN.md §8.8): pinning ("always keep on this device"),
+// Space management (PLAN.md §8.8): pinning (download, and keep on this device),
 // freeing downloaded files, and what the size limit needs to know about
 // open and recently opened files.
 
@@ -17,7 +17,7 @@ import (
 const (
 	KeptChanged   = "changed"    // changes not uploaded yet, or never uploaded
 	KeptOpen      = "open"       // open in some program
-	KeptPinned    = "pinned"     // always kept on this device
+	KeptPinned    = "pinned"     // it is pinned
 	KeptLocalOnly = "local-only" // never synced, so there is no copy elsewhere
 	KeptRecent    = "recent"     // opened too recently (the size limit only)
 )
@@ -119,7 +119,7 @@ func (m *Manager) spaceChanged() {
 }
 
 // Pin sets whether node id (a file, or a directory and everything in
-// it) is always kept on this device (PLAN.md §8.8). Pinning is
+// it) is pinned, so kept on this device (PLAN.md §8.8). Pinning is
 // inherited, so the node's mark is the one that makes it differ from its
 // parent, and marks below a directory are cleared: all of it follows.
 // Downloading what is pinned is left to whoever listens to OnSpace.

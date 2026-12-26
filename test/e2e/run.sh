@@ -95,7 +95,7 @@ phase crash
 phase crash-upload
 phase final-tree
 phase remote-changes    # M2: someone else changes the remote
-phase pin               # M7a: always keep on this device
+phase pin               # M7a: pinned files and folders are kept on this device
 phase free              # M7a: free up space
 phase lru               # M7a: the size limit
 peer setup              # M2: a second machine on the same remote

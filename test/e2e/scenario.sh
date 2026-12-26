@@ -536,7 +536,7 @@ remote-changes)
   ;;
 
 pin)
-  # M7a: "Always keep on this device".
+  # M7a: pinned files and folders are kept on this device.
   S=$MNT/Space/Pinned
   check "fetchmount pin a folder" fetchmount pin "$S"
   check "pinning is inherited (xattr)" is_pinned Space/Pinned/sub/c.bin

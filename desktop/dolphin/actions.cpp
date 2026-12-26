@@ -1,8 +1,8 @@
 // Dolphin context menu actions for fetchmount mounts (PLAN.md §10.2).
 //
-// Download Now (Hydrate), Always Keep on This Device (Pin, checkable),
-// Free Up Space (Free), View Online (WebURL; one item, on a service with a
-// web view) and, on a file in conflict, the conflict's choices (Resolve).
+// Download Now (Hydrate), Pin or, when all of the selection is pinned, Unpin
+// (Pin), Free Up Space (Free), View Online (WebURL; one item, on a service
+// with a web view) and, on a file in conflict, the conflict's choices (Resolve).
 #include "fetchmount.h"
 
 #include <KAbstractFileItemActionPlugin>
@@ -85,7 +85,7 @@ QString keptText(const QList<Kept> &kept)
         } else if (k.reason == QLatin1String("open")) {
             lines << i18n("%1 is open in a program", name);
         } else if (k.reason == QLatin1String("pinned")) {
-            lines << i18n("%1 is always kept on this device", name);
+            lines << i18n("%1 is pinned", name);
         } else if (k.reason == QLatin1String("local-only")) {
             lines << i18n("%1 is never synced", name);
         } else {
@@ -177,7 +177,7 @@ public:
             if (st == QLatin1String("local") || st == QLatin1String("pinned") || st == QLatin1String("dir") || st == QLatin1String("error")) {
                 freeable = true;
             }
-            // An online-only document (a link file) has nothing to keep.
+            // An online-only document (a link file) has nothing to pin.
             if (st.isEmpty() || st == QLatin1String("local-only") || st == QLatin1String("conflict") || st == QLatin1String("online")) {
                 pinnable = false;
             }
@@ -200,14 +200,12 @@ public:
             out << a;
         }
         if (pinnable) {
-            auto *a = new QAction(QIcon::fromTheme(QStringLiteral("emblem-fetchmount-pinned")), i18n("Always Keep on This Device"), parentWidget);
-            a->setCheckable(true);
-            a->setChecked(allPinned);
+            auto *a = new QAction(QIcon::fromTheme(QStringLiteral("emblem-fetchmount-pinned")), allPinned ? i18n("Unpin") : i18n("Pin"), parentWidget);
             connect(a, &QAction::triggered, this, [this, profile, paths, allPinned] {
                 qCDebug(fetchmountLog) << "pin" << paths << !allPinned;
                 QDBusMessage m = fetchmount::call(profile, QStringLiteral("Pin"));
                 m << paths << !allPinned;
-                send(m, i18n("Changing what is kept on this device failed"));
+                send(m, allPinned ? i18n("Unpinning failed") : i18n("Pinning failed"));
             });
             out << a;
         }
@@ -261,7 +259,7 @@ public:
         if (fetchmountLog().isDebugEnabled()) {
             QStringList names;
             for (const QAction *a : std::as_const(out)) {
-                names << a->text() + (a->isChecked() ? QStringLiteral(" (checked)") : QString());
+                names << a->text();
                 if (a->menu()) {
                     for (const QAction *sub : a->menu()->actions()) {
                         names << a->text() + QStringLiteral(" > ") + sub->text();

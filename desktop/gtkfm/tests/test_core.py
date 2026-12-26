@@ -292,11 +292,11 @@ class WithDaemon(unittest.TestCase):
         self.set("b.txt", "local")
         self.set("d", "dir")
         self.assertEqual(self.labels(self.core.menu_items([FileInfo(ROOT + "/b.txt")])),
-                         ["Always Keep on This Device", "Free Up Space"])
+                         ["Pin", "Free Up Space"])
         self.assertEqual(self.core.menu_items([FileInfo("/tmp/x")]), [])
         self.assertEqual(self.core.menu_items([FileInfo(ROOT + "/a.txt"), FileInfo("/tmp/x")]), [])
         items = self.core.menu_items([FileInfo(ROOT + "/a.txt"), FileInfo(ROOT + "/b.txt"), FileInfo(ROOT + "/d")])
-        self.assertEqual(self.labels(items), ["Download Now", "Always Keep on This Device", "Free Up Space"])
+        self.assertEqual(self.labels(items), ["Download Now", "Pin", "Free Up Space"])
         self.assertEqual(items[0].props.name, "Test::download")
         items[0].activate()
         spin(lambda: len(self.calls("call Hydrate")) == 3)
@@ -314,14 +314,14 @@ class WithDaemon(unittest.TestCase):
         self.assertEqual(d.emblems, ["emblem-fetchmount-pinned"])
         # Cloud-only: nothing to free yet.
         items = self.core.menu_items([FileInfo(ROOT + "/a.txt")])
-        self.assertEqual(self.labels(items), ["Download Now", "Always Keep on This Device"])
+        self.assertEqual(self.labels(items), ["Download Now", "Pin"])
         self.assertEqual(items[1].props.name, "Test::pin")
         items[1].activate()
         spin(lambda: self.calls("call Pin"))
         self.assertEqual(self.calls("call Pin"), ["call Pin [a.txt true]"])
-        # All pinned: checked, and choosing it unpins.
+        # All pinned: Unpin instead.
         items = self.core.menu_items([FileInfo(ROOT + "/b.txt"), FileInfo(ROOT + "/d")])
-        self.assertEqual(self.labels(items), ["Download Now", "✓ Always Keep on This Device", "Free Up Space"])
+        self.assertEqual(self.labels(items), ["Download Now", "Unpin", "Free Up Space"])
         items[1].activate()
         spin(lambda: len(self.calls("call Pin")) == 3)
         self.assertEqual(sorted(self.calls("call Pin"))[1:], ["call Pin [b.txt false]", "call Pin [d false]"])
@@ -371,7 +371,7 @@ class WithDaemon(unittest.TestCase):
         self.core.open_uri = opened.append
         self.core._failed = lambda what, why: failed.append((what, why))
         items = self.core.menu_items([FileInfo(ROOT + "/a.txt")])
-        self.assertEqual(self.labels(items), ["Always Keep on This Device", "Free Up Space", "View Online"])
+        self.assertEqual(self.labels(items), ["Pin", "Free Up Space", "View Online"])
         self.assertEqual(items[-1].props.name, "Test::view-online")
         # Not for a file the service can't show, nor for several.
         self.assertNotIn("View Online", self.labels(self.core.menu_items([FileInfo(ROOT + "/new.txt")])))

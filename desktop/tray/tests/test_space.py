@@ -120,11 +120,11 @@ class SpaceTest(unittest.TestCase):
         until("pins", lambda: self.item("Photos") is not None and self.item("Photos").data(space.PINNED))
         self.select("Photos")
         m = self.win.menu()
-        keep, free = m.actions()
-        self.assertTrue(keep.isChecked())
+        pin, free = m.actions()
+        self.assertEqual(pin.text(), "Unpin")
         self.assertTrue(free.isEnabled())
         self.fake.drain_calls()
-        keep.trigger()
+        pin.trigger()
         until("unpinned", lambda: any(c.startswith("call Pin [Photos false]") for c in self.fake.drain_calls()))
         # The daemon's StatusChanged loads the folder again, and asks what
         # is pinned now.
@@ -132,9 +132,9 @@ class SpaceTest(unittest.TestCase):
         self.assertEqual(self.cells("Photos")[4], "Partly")  # its pinned bytes, as the fake doesn't change them
 
         self.select("docs", "Photos")
-        keep, free = self.win.menu().actions()
-        self.assertFalse(keep.isChecked())
-        keep.trigger()
+        pin, free = self.win.menu().actions()
+        self.assertEqual(pin.text(), "Pin")  # not all of it is pinned
+        pin.trigger()
         until("pinned", lambda: any(c.startswith("call Pin [docs true]") for c in self.fake.drain_calls()))
 
         self.fake.do("kept docs/notes.txt changed")

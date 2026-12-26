@@ -223,7 +223,7 @@ class Daemons(QObject):
         self._call(p, "Resolving the conflict", "Resolve", path, keep)
 
     def pin(self, p: Profile, paths: list[str], on: bool) -> None:
-        self._call(p, "Changing what is kept on this device", "Pin", dbus.Array(paths, signature="s"),
+        self._call(p, "Pinning" if on else "Unpinning", "Pin", dbus.Array(paths, signature="s"),
                    dbus.Boolean(on))
 
     def free(self, p: Profile, paths: list[str], done: Callable[[list[tuple[str, str]]], None]) -> None:
