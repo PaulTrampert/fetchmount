@@ -354,9 +354,9 @@ func TestPathRootHeader(t *testing.T) {
 	if want := `{".tag": "namespace_id", "namespace_id": "100"}`; d.pathRoot != want {
 		t.Errorf("Dropbox-API-Path-Root = %q, want %q", d.pathRoot, want)
 	}
-	root, home, err := s.namespaces(context.Background())
-	if err != nil || root != "100" || home != "200" {
-		t.Errorf("namespaces = %q, %q, %v", root, home, err)
+	ns, err := s.namespaces(context.Background())
+	if err != nil || ns.Root != "100" || ns.Home != "200" {
+		t.Errorf("namespaces = %+v, %v", ns, err)
 	}
 }
 

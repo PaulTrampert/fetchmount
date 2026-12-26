@@ -156,11 +156,11 @@ Each synced folder is a **profile**: a folder on a **remote** (a service and an 
 6. Name the folder on this computer, and click *Add Folder*. It must be new or empty.
 
    ![Add a Synced Folder: the name and the local folder](docs/media/usage-add-local-folder.png)
-7. Open the folder in your file manager. Emblems show each file's state, and the context menu has *Download Now*, *Always Keep on This Device*, *Free Up Space*, *View Online* (on OneDrive and Google Drive) and, for a file in conflict, *Resolve Conflict*.
+7. Open the folder in your file manager. Emblems show each file's state, and the context menu has *Download Now*, *Always Keep on This Device*, *Free Up Space*, *View Online* (on OneDrive, Google Drive, Dropbox, Box and pCloud) and, for a file in conflict, *Resolve Conflict*.
 
    ![Dolphin's context menu on a cloud-only file, with Download Now and Always Keep on This Device](docs/media/usage-context-menu.png)
 
-The app's window lists each folder with its state and any problem, with the action that fixes it. *Open Folder* opens it in your file manager, and *View Online* (on OneDrive and Google Drive) on the service's website. Each folder's menu syncs it now, pauses it, starts or stops it, edits its connection or removes it.
+The app's window lists each folder with its state and any problem, with the action that fixes it. *Open Folder* opens it in your file manager, and *View Online*, on services that have it, opens it on the service's website. Each folder's menu syncs it now, pauses it, starts or stops it, edits its connection or removes it.
 
 *What's Using Space…*, next to a folder's space on this device, shows the folder as a tree: each file and folder with its full size, the space it takes on this device, whether it is downloaded and always kept, how much *Free Up Space* would release, and when it was last used. Unlike general disk-usage tools, it counts only what is downloaded. Its context menu has *Always Keep on This Device* and *Free Up Space*.
 
