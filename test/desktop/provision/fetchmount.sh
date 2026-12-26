@@ -31,7 +31,10 @@ if [ "$desktop" = gnome ]; then
   # Nemo and Caja too: the extension's core is shared (PLAN.md §10.2).
   dnf -y -q install --setopt=install_weak_deps=False nemo caja meld
 else
-  dnf -y -q install --setopt=install_weak_deps=False kompare gwenview
+  # The last two make Dolphin's PDF previews (#174): the KDE group brings
+  # them too, but only as long as it lists them.
+  dnf -y -q install --setopt=install_weak_deps=False kompare gwenview \
+    kdegraphics-thumbnailers ghostscript
 fi
 
 case $install in

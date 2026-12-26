@@ -15,6 +15,12 @@
 // program: a download there freezes the window until it completes, so a
 // file manager's main thread never downloads, while its worker threads
 // (copies, KIO's in-process file worker) still do.
+//
+// A pattern starting with "tree:" also matches the programs a matching
+// process starts, and those they start: a thumbnailer can leave the reading
+// to a helper whose name says nothing (gs, which the user runs too). It is
+// only for programs that never start one for the user: a file manager's
+// children include every document's editor.
 package nohydrate
 
 import (
@@ -23,6 +29,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 )
 
@@ -34,7 +41,9 @@ var Defaults = []string{
 	"baloo_file*",
 	// KDE: thumbnails are made by a kioworker running the thumbnail
 	// plugin; kioworkers for other protocols are normal file access.
-	"*/kio/thumbnail.so *",
+	// Some plugins have another program read the file: gsthumbnail.so runs
+	// gs for PDFs, djvuthumbnail.so runs ddjvu (#174).
+	"tree:*/kio/thumbnail.so *",
 	// GNOME: LocalSearch (Tracker 3) miners and extractors.
 	"localsearch*",
 	"tracker-miner-fs*",
@@ -53,6 +62,7 @@ type Filter struct {
 	pats []string
 	cmd  []bool // matched against the command line
 	main []bool // only a process's main thread
+	tree []bool // the programs it starts too
 	// Proc is the proc filesystem's root (tests).
 	Proc string
 }
@@ -65,6 +75,10 @@ func New(extra []string) (*Filter, error) {
 			return nil, fmt.Errorf("empty no-hydrate pattern")
 		}
 		glob, main := strings.CutPrefix(p, "main:")
+		tree := false
+		if !main {
+			glob, tree = strings.CutPrefix(p, "tree:")
+		}
 		if strings.TrimSpace(glob) == "" {
 			return nil, fmt.Errorf("empty no-hydrate pattern %q", p)
 		}
@@ -72,6 +86,7 @@ func New(extra []string) (*Filter, error) {
 		f.pats = append(f.pats, p)
 		f.cmd = append(f.cmd, strings.ContainsAny(glob, "/ "))
 		f.main = append(f.main, main)
+		f.tree = append(f.tree, tree)
 	}
 	return f, nil
 }
@@ -99,6 +114,7 @@ type Process struct {
 	Argv0   string // base name of argv[0]
 	Cmdline string // argv joined by spaces
 	Main    bool   // the process's main thread
+	Parent  uint32 // the parent's process ID; 0 if none or unknown
 }
 
 func (p Process) String() string {
@@ -117,7 +133,10 @@ func (f *Filter) Read(pid uint32) Process {
 		for _, line := range strings.Split(string(b), "\n") {
 			if v, ok := strings.CutPrefix(line, "Tgid:"); ok {
 				p.Main = strings.TrimSpace(v) == fmt.Sprint(pid)
-				break
+			} else if v, ok := strings.CutPrefix(line, "PPid:"); ok {
+				n, _ := strconv.ParseUint(strings.TrimSpace(v), 10, 32)
+				p.Parent = uint32(n)
+				break // the kernel writes it after Tgid
 			}
 		}
 	}
@@ -134,8 +153,14 @@ func (f *Filter) Read(pid uint32) Process {
 
 // Match returns the first pattern p matches.
 func (f *Filter) Match(p Process) (string, bool) {
+	return f.match(p, false)
+}
+
+// match is Match; with started, only for the patterns that cover the
+// programs p starts.
+func (f *Filter) match(p Process, started bool) (string, bool) {
 	for i, re := range f.res {
-		if f.main[i] && !p.Main {
+		if f.main[i] && !p.Main || started && !f.tree[i] {
 			continue
 		}
 		targets := []string{p.Comm, p.Argv0}
@@ -151,13 +176,29 @@ func (f *Filter) Match(p Process) (string, bool) {
 	return "", false
 }
 
+// maxParents limits how far up Refused looks. A thumbnailer's helper is its
+// child, or a grandchild when a shell script wraps it.
+const maxParents = 2
+
 // Refused reports whether process pid may not download, and describes it.
-// pid 0 (the kernel, or unknown) is never refused.
+// pid 0 (the kernel, or unknown) is never refused. Nor is a program for its
+// parents' sake when they can't be read: a parent can exit at any time, and
+// its child then belongs to init or the systemd user manager.
 func (f *Filter) Refused(pid uint32) (Process, string, bool) {
 	if f == nil || pid == 0 {
 		return Process{}, "", false
 	}
 	p := f.Read(pid)
-	pat, ok := f.Match(p)
-	return p, pat, ok
+	if pat, ok := f.Match(p); ok {
+		return p, pat, true
+	}
+	parent := p.Parent
+	for i := 0; i < maxParents && parent > 1; i++ {
+		pp := f.Read(parent)
+		if pat, ok := f.match(pp, true); ok {
+			return p, pat, true
+		}
+		parent = pp.Parent
+	}
+	return p, "", false
 }
