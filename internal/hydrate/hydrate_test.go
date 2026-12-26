@@ -387,6 +387,61 @@ func TestReadDownloadGoesFirst(t *testing.T) {
 	waitSlotsFree(t, lim)
 }
 
+// A pin's download queued for the remote's only slot, joined by a read,
+// goes ahead of a background download queued before it (#143).
+func TestReadRaisesQueuedDownload(t *testing.T) {
+	e := setup(t, 10*time.Second)
+	lim := remote.NewLimited(e.r, 1)
+	e.h.r = lim
+	ctx := context.Background()
+	_, release, err := remote.Hold(ctx, lim)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var mu sync.Mutex
+	var opens []string
+	e.r.SetFault(func(ctx context.Context, op, p string) error {
+		if op == remotetest.OpOpen {
+			mu.Lock()
+			opens = append(opens, p)
+			mu.Unlock()
+		}
+		return nil
+	})
+	waitUntil := func(what string, cond func() bool) {
+		t.Helper()
+		for deadline := time.Now().Add(5 * time.Second); !cond(); time.Sleep(time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatalf("timed out waiting for %s", what)
+			}
+		}
+	}
+	aID, bID := e.id(t, "a.txt"), e.id(t, "d/b.bin")
+	errs := make(chan error, 3)
+	go func() { errs <- e.h.Ensure(ctx, bID) }()
+	waitUntil("the first download to queue", func() bool { return lim.Waiting() == 1 })
+	go func() { errs <- e.h.Ensure(ctx, aID) }() // the pin
+	waitUntil("the pin's download to queue", func() bool { return lim.Waiting() == 2 })
+	go func() { errs <- e.h.Ensure(remote.Foreground(ctx), aID) }() // the read
+	waitUntil("the read to join the pin's download", func() bool {
+		e.h.mu.Lock()
+		defer e.h.mu.Unlock()
+		return e.h.inflight[aID].waiters == 2
+	})
+	release()
+	for range 3 {
+		if err := <-errs; err != nil {
+			t.Error(err)
+		}
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(opens) != 2 || opens[0] != "a.txt" || opens[1] != "d/b.bin" {
+		t.Errorf("downloads = %v, want a.txt (joined by a read), then d/b.bin", opens)
+	}
+	waitSlotsFree(t, lim)
+}
+
 func waitSlotsFree(t *testing.T, lim *remote.Limited) {
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)

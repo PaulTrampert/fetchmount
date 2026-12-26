@@ -494,6 +494,114 @@ func TestLimitedForegroundFirst(t *testing.T) {
 	}
 }
 
+// A background call raised while it waits gets the slot ahead of the other
+// background calls, behind the foreground ones already waiting (#143).
+func TestRaiseWaiting(t *testing.T) {
+	l := remote.NewLimited(remotetest.New(), 1)
+	bg := context.Background()
+	_, release, err := remote.Hold(bg, l)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raisable := remote.Raisable(bg)
+	if remote.IsForeground(raisable) {
+		t.Fatal("Raisable put the context in the foreground")
+	}
+	// Raise finds the call by a context derived from the raisable one too.
+	derived, cancel := context.WithCancel(raisable)
+	defer cancel()
+	names := []string{"background 1", "raised", "background 2", "never raised", "foreground"}
+	qs := []<-chan func(){
+		queueHold(t, bg, l),
+		queueHold(t, derived, l),
+		queueHold(t, bg, l),
+		queueHold(t, remote.Raisable(bg), l),
+		queueHold(t, remote.Foreground(bg), l),
+	}
+	remote.Raise(raisable, l)
+	remote.Raise(raisable, l) // a second time changes nothing
+	if !remote.IsForeground(derived) {
+		t.Error("the raised context isn't in the foreground")
+	}
+	if w := l.Waiting(); w != len(qs) {
+		t.Fatalf("%d calls waiting after Raise, want %d", w, len(qs))
+	}
+	for _, w := range []string{"foreground", "raised", "background 1", "background 2", "never raised"} {
+		release()
+		var name string
+		name, release = next(t, names, qs...)
+		if name != w {
+			t.Fatalf("%s got the slot, want %s", name, w)
+		}
+	}
+	release()
+	if n, w := l.InFlight(), l.Waiting(); n != 0 || w != 0 {
+		t.Fatalf("%d slots taken, %d waiting; want 0 and 0", n, w)
+	}
+}
+
+// A context raised before its call asks for a slot queues in the
+// foreground, whether or not the remote it was raised for is limited.
+func TestRaiseBeforeWaiting(t *testing.T) {
+	bg := context.Background()
+	l := remote.NewLimited(remotetest.New(), 1)
+	for _, r := range []remote.Remote{l, remotetest.New()} {
+		_, release, err := remote.Hold(bg, l)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx := remote.Raisable(bg)
+		remote.Raise(ctx, r)
+		b := queueHold(t, bg, l)
+		f := queueHold(t, ctx, l)
+		release()
+		name, release := next(t, []string{"background", "raised"}, b, f)
+		if name != "raised" {
+			t.Fatalf("%s got the slot, want raised", name)
+		}
+		release()
+		(<-b)()
+	}
+	remote.Raise(bg, l) // not raisable: nothing happens
+	if remote.IsForeground(bg) {
+		t.Error("Raise put a context that isn't raisable in the foreground")
+	}
+	if !remote.IsForeground(remote.Raisable(remote.Foreground(bg))) {
+		t.Error("Raisable took a context out of the foreground")
+	}
+}
+
+// A raised call that gives up waiting leaves the queue it was moved to.
+func TestRaisedCallGivesUp(t *testing.T) {
+	l := remote.NewLimited(remotetest.New(), 1)
+	bg := context.Background()
+	_, release, err := remote.Hold(bg, l)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(remote.Raisable(bg))
+	gaveUp := make(chan error, 1)
+	go func() {
+		_, _, err := remote.Hold(ctx, l)
+		gaveUp <- err
+	}()
+	waitFor(t, "the call to wait", func() bool { return l.Waiting() == 1 })
+	b := queueHold(t, bg, l)
+	remote.Raise(ctx, l)
+	cancel()
+	if err := <-gaveUp; !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled Hold: %v", err)
+	}
+	if w := l.Waiting(); w != 1 {
+		t.Fatalf("%d calls waiting, want 1", w)
+	}
+	release()
+	(<-b)()
+	if n, w := l.InFlight(), l.Waiting(); n != 0 || w != 0 {
+		t.Fatalf("%d slots taken, %d waiting; want 0 and 0", n, w)
+	}
+}
+
 // Background calls run when no foreground call is waiting, including
 // when the only foreground call gave up waiting.
 func TestLimitedBackgroundRunsWithoutForeground(t *testing.T) {
@@ -531,8 +639,8 @@ func TestLimitedBackgroundRunsWithoutForeground(t *testing.T) {
 	}
 }
 
-// Many callers of both kinds, some giving up, never take more than the
-// limit and leave no slot taken (run with -race).
+// Many callers of both kinds, some giving up or raised at any moment,
+// never take more than the limit and leave no slot taken (run with -race).
 func TestLimitedPriorityStress(t *testing.T) {
 	f := remotetest.New()
 	f.AddDir("d")
@@ -553,6 +661,10 @@ func TestLimitedPriorityStress(t *testing.T) {
 				var cancel context.CancelFunc
 				ctx, cancel = context.WithTimeout(ctx, time.Duration(i%3)*time.Microsecond)
 				defer cancel()
+			}
+			if i%3 == 0 {
+				ctx = remote.Raisable(ctx)
+				wg.Go(func() { remote.Raise(ctx, l) })
 			}
 			l.List(ctx, "d")
 		}()
