@@ -148,6 +148,16 @@ type Item struct {
 	External bool
 }
 
+// FolderETagger is implemented by a Lister whose folder ETags can be relied
+// on to find changes: any change below a folder, at any depth, gives it a
+// new ETag, no sooner than listings show the change; except on external
+// storage (Item.External). The watcher then polls by listing only the
+// folders whose ETag is new (PLAN.md §8.7).
+type FolderETagger interface {
+	Lister
+	FolderETags() bool
+}
+
 // QuotaReporter is implemented by services that can tell a full account
 // apart from other failures (PLAN.md M7b): an upload refused for it waits
 // for space instead of being retried and given up.

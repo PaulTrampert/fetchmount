@@ -78,6 +78,9 @@ type Traits struct {
 	// ID (WebLinker, service.WebViewer). Kept with the others so file
 	// managers offer View Online while the daemon isn't connected yet.
 	WebView bool `json:"web_view,omitempty"`
+	// FolderETags: a listing's folder ETags (store.Entry.ETag) show
+	// whether anything below the folder changed (service.FolderETagger).
+	FolderETags bool `json:"folder_etags,omitempty"`
 }
 
 // CheckPath says whether the remote takes rel (a path below the profile's
@@ -321,6 +324,9 @@ func (r *Rclone) Traits() Traits {
 		t.MaxPath = pl.MaxPath()
 	}
 	_, t.WebView = r.svc.(service.WebViewer)
+	if fe, ok := r.svc.(service.FolderETagger); ok {
+		t.FolderETags = fe.FolderETags()
+	}
 	return t
 }
 
