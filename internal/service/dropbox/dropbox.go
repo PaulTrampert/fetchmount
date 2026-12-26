@@ -97,14 +97,14 @@ func open(ctx context.Context, env service.Env) (service.Service, error) {
 	if known && !slash {
 		return s, nil
 	}
-	root, home, err := s.namespaces(ctx)
+	ns, err := s.namespaces(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("dropbox: the account's namespaces: %w", err)
 	}
 	switch {
-	case root == home:
+	case ns.Root == ns.Home:
 	case known:
-		s.ns = root
+		s.ns = ns.Root
 	default:
 		// Opened through another remote (an alias): which namespace
 		// rclone uses isn't known.
@@ -199,6 +199,16 @@ func notFound(err error) bool {
 // call posts arg (JSON) to endpoint (below base) and reads the reply into
 // out. With auth, the request carries rclone's token and the namespace.
 func (s *Service) call(ctx context.Context, auth bool, endpoint string, arg, out any) error {
+	return s.post(ctx, auth, s.ns, endpoint, arg, out)
+}
+
+// callIn is call with rclone's token, with paths read from the namespace
+// ns instead of the profile's.
+func (s *Service) callIn(ctx context.Context, ns, endpoint string, arg, out any) error {
+	return s.post(ctx, true, ns, endpoint, arg, out)
+}
+
+func (s *Service) post(ctx context.Context, auth bool, ns, endpoint string, arg, out any) error {
 	data, err := json.Marshal(arg)
 	if err != nil {
 		return err
@@ -213,8 +223,8 @@ func (s *Service) call(ctx context.Context, auth bool, endpoint string, arg, out
 			return err
 		}
 		req.Header.Set("Content-Type", "application/json")
-		if auth && s.ns != "" {
-			req.Header.Set("Dropbox-API-Path-Root", `{".tag": "namespace_id", "namespace_id": "`+s.ns+`"}`)
+		if auth && ns != "" {
+			req.Header.Set("Dropbox-API-Path-Root", `{".tag": "namespace_id", "namespace_id": "`+ns+`"}`)
 		}
 		resp, err := client.Do(req)
 		if err != nil {
@@ -264,21 +274,26 @@ func retryAfter(v string) time.Duration {
 	return time.Duration(n) * time.Second
 }
 
-// namespaces returns the account's root and home namespace IDs.
-func (s *Service) namespaces(ctx context.Context) (root, home string, err error) {
+// namespaces is an account's root_info.
+type namespaces struct {
+	Root string `json:"root_namespace_id"` // the team space's root, if there is one
+	Home string `json:"home_namespace_id"` // the member's own folder
+	// HomePath is Home's path in Root ("/Sarah"), if they differ.
+	HomePath string `json:"home_path"`
+}
+
+// namespaces returns the account's namespaces.
+func (s *Service) namespaces(ctx context.Context) (*namespaces, error) {
 	var acc struct {
-		RootInfo struct {
-			Root string `json:"root_namespace_id"`
-			Home string `json:"home_namespace_id"`
-		} `json:"root_info"`
+		RootInfo namespaces `json:"root_info"`
 	}
 	if err := s.call(ctx, true, "/users/get_current_account", nil, &acc); err != nil {
-		return "", "", err
+		return nil, err
 	}
 	if acc.RootInfo.Root == "" {
-		return "", "", errors.New("dropbox: the account has no root namespace")
+		return nil, errors.New("dropbox: the account has no root namespace")
 	}
-	return acc.RootInfo.Root, acc.RootInfo.Home, nil
+	return &acc.RootInfo, nil
 }
 
 // metadata is a file's, folder's or deleted item's metadata.

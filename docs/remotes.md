@@ -111,7 +111,12 @@ This replaces the remote's own `skip_gdocs`, `show_all_gdocs` and `export_format
 
 ### View Online
 
-On OneDrive and Google Drive, the file manager's context menu has *View Online* for a file or folder that is in the cloud: it opens the item in the service's website, in your browser. `fetchmount open-online PATH` does the same (`--print` shows the address). It needs the network, since the address comes from the service. Files that aren't uploaded yet, and files that are never synced, don't have it.
+On OneDrive, Google Drive, Dropbox, Box and pCloud, the file manager's context menu has *View Online* for a file or folder that is in the cloud: it opens the item in the service's website, in your browser. `fetchmount open-online PATH` does the same (`--print` shows the address). It needs the network, since the address comes from the service. Files that aren't uploaded yet, and files that are never synced, don't have it.
+
+- The website shows the item only if the browser is signed in to the same account as the remote.
+- On Dropbox and pCloud, a file opens in its folder: with its preview on Dropbox, selected on pCloud.
+- On Dropbox, it needs a remote with access to the whole Dropbox, as fetchmount's own setup gives. With your own Dropbox app limited to an *App folder*, the address is wrong: Dropbox gives such an app paths inside its folder only.
+- A Dropbox remote that impersonates a team member, or shows only shared files or folders, doesn't have it, and nor does a Box remote with a fixed access token.
 
 ### On a machine without a browser
 
