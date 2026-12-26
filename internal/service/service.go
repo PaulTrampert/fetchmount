@@ -174,11 +174,11 @@ type LockedFolders interface {
 	// must be sure: a folder that is locked isn't listed again on its own.
 	// It must not need the network.
 	Locked(id string, err error) bool
-	// LockedURL returns the address of the page that opens the locked
-	// folder at path (below the Fs's root, in rclone's names). WebViewer
-	// can't be used: the service may refuse the folder's ID there too.
-	// It returns an error rather than an address it isn't sure of.
-	LockedURL(ctx context.Context, path string) (string, error)
+	// LockedURL returns the address of the page to open such a folder
+	// from. It may be the one that shows the folder (OneDrive's top), if
+	// the folder has no address of its own that works. WebViewer can't be
+	// used: the service may refuse the folder's ID there too.
+	LockedURL(ctx context.Context) (string, error)
 }
 
 // PathLimiter is implemented by services with a limit on path length.

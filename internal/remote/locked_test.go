@@ -16,8 +16,8 @@ func (lockedFolders) Name() string { return "lockedtest" }
 func (lockedFolders) Locked(id string, err error) bool {
 	return id == "V" && errors.Is(err, errLockedTest)
 }
-func (lockedFolders) LockedURL(_ context.Context, p string) (string, error) {
-	return "https://web.example/" + p, nil
+func (lockedFolders) LockedURL(context.Context) (string, error) {
+	return "https://web.example/", nil
 }
 
 // Locked folders (#158) go through to the service, and through Limited and
@@ -42,7 +42,7 @@ func TestLockedFolders(t *testing.T) {
 	for name, r := range map[string]LockedFolders{
 		"rclone": svc, "limited": NewLimited(svc, 1), "lazy": lazy, "limited lazy": NewLimited(lazy, 1),
 	} {
-		if u, err := r.LockedURL(ctx, "Vault"); err != nil || u != "https://web.example/Vault" {
+		if u, err := r.LockedURL(ctx); err != nil || u != "https://web.example/" {
 			t.Errorf("%s: %q, %v", name, u, err)
 		}
 		if !r.Locked("V", errLockedTest) || r.Locked("W", errLockedTest) || r.Locked("V", errors.New("other")) {
@@ -50,7 +50,7 @@ func TestLockedFolders(t *testing.T) {
 		}
 	}
 	none := NewLimited(lazyOf(mem), 1)
-	if _, err := none.LockedURL(ctx, "x"); !errors.Is(err, service.ErrNotSupported) {
+	if _, err := none.LockedURL(ctx); !errors.Is(err, service.ErrNotSupported) {
 		t.Errorf("without a service: %v", err)
 	}
 	if none.Locked("V", errLockedTest) {

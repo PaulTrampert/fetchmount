@@ -426,7 +426,7 @@ func (l *Limited) Locked(id string, err error) bool {
 }
 
 // LockedURL implements LockedFolders.
-func (l *Limited) LockedURL(ctx context.Context, p string) (string, error) {
+func (l *Limited) LockedURL(ctx context.Context) (string, error) {
 	lf, ok := l.r.(LockedFolders)
 	if !ok {
 		return "", service.ErrNotSupported
@@ -436,7 +436,7 @@ func (l *Limited) LockedURL(ctx context.Context, p string) (string, error) {
 		return "", err
 	}
 	defer release()
-	return lf.LockedURL(ctx, p)
+	return lf.LockedURL(ctx)
 }
 
 // Put implements Remote.

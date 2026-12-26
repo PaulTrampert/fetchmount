@@ -309,7 +309,7 @@ func (l *Lazy) Locked(id string, err error) bool {
 }
 
 // LockedURL implements LockedFolders.
-func (l *Lazy) LockedURL(ctx context.Context, p string) (string, error) {
+func (l *Lazy) LockedURL(ctx context.Context) (string, error) {
 	r, err := l.get(ctx)
 	if err != nil {
 		return "", err
@@ -318,7 +318,7 @@ func (l *Lazy) LockedURL(ctx context.Context, p string) (string, error) {
 	if !ok {
 		return "", service.ErrNotSupported
 	}
-	return lf.LockedURL(ctx, p)
+	return lf.LockedURL(ctx)
 }
 
 // QuotaFull implements QuotaReporter; false until the remote is open.

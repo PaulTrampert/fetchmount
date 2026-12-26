@@ -158,9 +158,9 @@ type LockedFolders interface {
 	// Locked reports whether listing folder id failed with err because
 	// the folder is such a one; false if the service has none.
 	Locked(id string, err error) bool
-	// LockedURL returns the address that opens the locked folder at p;
-	// ErrNotSupported (service's) if the service has none.
-	LockedURL(ctx context.Context, p string) (string, error)
+	// LockedURL returns the address of the page to open such a folder
+	// from; ErrNotSupported (service's) if the service has none.
+	LockedURL(ctx context.Context) (string, error)
 }
 
 // QuotaReporter is implemented by remotes that can tell a full account
@@ -196,12 +196,12 @@ func (r *Rclone) Locked(id string, err error) bool {
 }
 
 // LockedURL implements LockedFolders.
-func (r *Rclone) LockedURL(ctx context.Context, p string) (string, error) {
+func (r *Rclone) LockedURL(ctx context.Context) (string, error) {
 	l, ok := r.svc.(service.LockedFolders)
 	if !ok {
 		return "", service.ErrNotSupported
 	}
-	return l.LockedURL(ctx, p)
+	return l.LockedURL(ctx)
 }
 
 // WebURL implements WebLinker.

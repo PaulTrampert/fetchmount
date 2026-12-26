@@ -125,8 +125,7 @@ func TestWebURL(t *testing.T) {
 	}
 }
 
-// The address of a locked folder is asked for by path, since the service
-// refuses its ID (#158).
+// The service says where to open a locked folder: it refuses its ID (#158).
 func TestWebURLLocked(t *testing.T) {
 	ctx := context.Background()
 	db, err := store.Open(filepath.Join(t.TempDir(), "meta.db"))
@@ -155,7 +154,7 @@ func TestWebURLLocked(t *testing.T) {
 	if ok, err := nodes.ListRefused(ctx, n.ID, r.LockedErr); !ok || err != nil {
 		t.Fatalf("ListRefused = %v, %v", ok, err)
 	}
-	if u, err := d.WebURL(ctx, "Vault.glink"); err != nil || u != remotetest.LockedURLPrefix+"Vault" {
+	if u, err := d.WebURL(ctx, "Vault.glink"); err != nil || u != remotetest.LockedURL {
 		t.Errorf("locked: %q, %v", u, err)
 	}
 	if st, _, err := d.Status(ctx, "Vault.glink"); err != nil || st != "locked" {

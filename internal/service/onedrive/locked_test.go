@@ -7,20 +7,15 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"strings"
 	"testing"
 
 	"github.com/rclone/rclone/backend/onedrive/api"
-	"github.com/rclone/rclone/lib/encoder"
 )
 
 const (
-	testCID   = "0A1B2C3D4E5F6071"
-	vaultID   = "b!vaultdrive#01VAULT"
-	listID    = "11111111-2222-3333-4444-555555555555"
-	uniqueID  = "66666666-7777-8888-9999-aaaaaaaaaaaa"
-	vaultSite = "https://my.microsoftpersonalcontent.com/personal/0a1b2c3d4e5f6071"
+	testCID = "0A1B2C3D4E5F6071"
+	vaultID = "b!vaultdrive#01VAULT"
 )
 
 // graphErr is the error rclone's listing gives for a Graph error reply.
@@ -64,88 +59,26 @@ func TestLocked(t *testing.T) {
 	}
 }
 
-func vaultItem(name, list, unique, site string) string {
-	return fmt.Sprintf(`{"id":"%s!s0123","name":%q,"webUrl":"https://onedrive.live.com/?placeholder",
-		"createdBy":{"application":{"displayName":"SharePoint App"}},
-		"remoteItem":{"id":"01VAULT","folder":{"childCount":0},"parentReference":{"driveId":"b!vaultdrive","driveType":"personal"},
-		"sharepointIds":{"listId":%q,"listItemUniqueId":%q,"siteId":"s","siteUrl":%q,"webId":"w"}}}`, testCID, name, list, unique, site)
-}
-
+// A locked folder is opened from the page of the drive's top, also when the
+// profile syncs a folder below it.
 func TestLockedURL(t *testing.T) {
-	answers := map[string]string{
-		"Personal Vault":  vaultItem("Personal Vault", listID, uniqueID, vaultSite),
-		"Coffre-fort & é": vaultItem("Coffre-fort & é", listID, uniqueID, vaultSite+"/"),
-		"Shared":          vaultItem("Shared", listID, uniqueID, "https://my.microsoftpersonalcontent.com/personal/fedcba9876543210"),
-		"No site":         vaultItem("No site", listID, uniqueID, ""),
-		"No list":         vaultItem("No list", "", uniqueID, vaultSite),
-		"Odd ID":          vaultItem("Odd ID", listID, "x\",\"y", vaultSite),
-		"No IDs":          `{"name":"No IDs","remoteItem":{"id":"01VAULT"}}`,
-		"Plain":           `{"name":"Plain","webUrl":"https://onedrive.live.com/?id=1","folder":{}}`,
-		"Empty":           `{}`,
-	}
-	var asked []string
+	answer := `{"webUrl":"https://onedrive.live.com/?id=root"}`
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		asked = append(asked, r.URL.Path)
-		name, ok := strings.CutPrefix(r.URL.Path, "/v1.0/drives/"+testCID+"/root:/")
-		if a := answers[name]; ok && a != "" {
-			w.Write([]byte(a))
-			return
+		if r.URL.Path != "/v1.0/drives/"+testCID+"/root" {
+			t.Errorf("asked for %s", r.URL.Path)
 		}
-		w.WriteHeader(http.StatusNotFound)
-		w.Write([]byte(`{"error":{"code":"itemNotFound","message":"The resource could not be found."}}`))
+		w.Write([]byte(answer))
 	}))
 	defer srv.Close()
-	svc := func(root, rootFolder string) *Service {
-		return &Service{client: srv.Client(), invalidate: func() {}, api: srv.URL + "/v1.0",
-			drive: srv.URL + "/v1.0/drives/" + testCID, driveID: testCID, driveType: "personal",
-			rootPath: root, rootFolder: rootFolder, enc: encoder.MultiEncoder(encoder.Standard)}
-	}
-	ctx := context.Background()
-
-	for _, name := range []string{"Personal Vault", "Coffre-fort & é"} {
-		got, err := svc("", "").LockedURL(ctx, name)
-		if err != nil {
-			t.Errorf("%s: %v", name, err)
-			continue
-		}
-		if strings.ContainsAny(got, "+ ") {
-			t.Errorf("%s: a space isn't %%20 in %s", name, got)
-		}
-		u, err := url.Parse(got)
-		if err != nil || u.Scheme+"://"+u.Host+u.Path != "https://onedrive.live.com/my" || u.Fragment != "" {
-			t.Errorf("%s: address %s, %v", name, got, err)
-			continue
-		}
-		// The address #51 found to work.
-		const home = "https://onedrive.live.com/personal/0a1b2c3d4e5f6071"
-		want := `{"mp":{"webAbsoluteUrl":"` + home + `","listFullUrl":"` + home + `/Documents",` +
-			`"rootFolder":"/personal/0a1b2c3d4e5f6071/Documents/` + name + `"},` +
-			`"rsf":{"listId":"` + listID + `","siteUrl":"` + home + `","uniqueId":"` + uniqueID + `"}}`
-		if q := u.Query(); len(q) != 1 || q.Get("remoteItem") != want {
-			t.Errorf("%s: remoteItem =\n%s, want\n%s", name, q.Get("remoteItem"), want)
+	for _, s := range []*Service{{}, {rootPath: "Documents/Work"}, {rootFolder: "FOLDER"}} {
+		s.client, s.invalidate, s.drive = srv.Client(), func() {}, srv.URL+"/v1.0/drives/"+testCID
+		if u, err := s.LockedURL(context.Background()); err != nil || u != "https://onedrive.live.com/?id=root" {
+			t.Errorf("root %q %q: %q, %v", s.rootPath, s.rootFolder, u, err)
 		}
 	}
-
-	// Anything but the answer #51 saw gives an error, never an address.
-	for _, name := range []string{"Shared", "No site", "No list", "Odd ID", "No IDs", "Plain", "Empty", "Gone"} {
-		if u, err := svc("", "").LockedURL(ctx, name); err == nil {
-			t.Errorf("%s: %s, no error", name, u)
-		}
-	}
-	// The Vault is at the top of the drive: elsewhere, nothing is asked.
-	asked = nil
-	for _, s := range []*Service{svc("Documents", ""), svc("", "FOLDER")} {
-		if u, err := s.LockedURL(ctx, "Personal Vault"); !errors.Is(err, errNoLockedURL) {
-			t.Errorf("not at the top: %q, %v", u, err)
-		}
-	}
-	if u, err := svc("", "").LockedURL(ctx, "a/Personal Vault"); !errors.Is(err, errNoLockedURL) {
-		t.Errorf("in a subfolder: %q, %v", u, err)
-	}
-	if len(asked) != 0 {
-		t.Errorf("asked %v", asked)
-	}
-	if _, err := lockedURL("b!own", &lockedItem{Name: "x"}); !errors.Is(err, errNoLockedURL) {
-		t.Errorf("not a personal drive: %v", err)
+	answer = `{}`
+	s := &Service{client: srv.Client(), invalidate: func() {}, drive: srv.URL + "/v1.0/drives/" + testCID}
+	if u, err := s.LockedURL(context.Background()); err == nil {
+		t.Errorf("no address: %q, no error", u)
 	}
 }

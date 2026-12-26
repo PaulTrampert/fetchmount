@@ -43,9 +43,8 @@ const (
 // ID follows.
 const WebURLPrefix = "https://web.example/item/"
 
-// LockedURLPrefix starts the addresses the fake's LockedURL gives: the
-// folder's path follows.
-const LockedURLPrefix = "https://web.example/locked/"
+// LockedURL is the address the fake's LockedURL gives.
+const LockedURL = "https://web.example/locked/"
 
 // Fake is an in-memory remote. Paths use "/" and have no leading slash.
 type Fake struct {
@@ -114,16 +113,16 @@ func (f *Fake) Locked(_ string, err error) bool {
 	return f.LockedErr != nil && errors.Is(err, f.LockedErr)
 }
 
-// LockedURL implements remote.LockedFolders when LockedErr is set:
-// LockedURLPrefix and the path.
-func (f *Fake) LockedURL(ctx context.Context, p string) (string, error) {
+// LockedURL implements remote.LockedFolders when LockedErr is set: it is
+// the LockedURL constant.
+func (f *Fake) LockedURL(ctx context.Context) (string, error) {
 	if f.LockedErr == nil {
 		return "", service.ErrNotSupported
 	}
-	if err := f.fault(ctx, OpWebURL, p); err != nil {
+	if err := f.fault(ctx, OpWebURL, ""); err != nil {
 		return "", err
 	}
-	return LockedURLPrefix + p, nil
+	return LockedURL, nil
 }
 
 // WebURL implements remote.WebLinker when T.WebView is set: WebURLPrefix

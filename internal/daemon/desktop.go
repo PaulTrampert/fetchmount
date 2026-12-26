@@ -286,17 +286,13 @@ func (d *desktop) WebURL(ctx context.Context, rel string) (string, error) {
 		return wl.WebURL(ctx, id)
 	}
 	if n.Locked {
-		// The service refuses its ID; it is asked for by path (#158).
-		p, err := d.db.RemotePath(ctx, n.ID)
-		if err != nil {
-			return "", err
-		}
+		// The service refuses its ID, and says where to open it (#158).
 		ask = func(ctx context.Context) (string, error) {
 			lf, ok := d.r.(remote.LockedFolders)
 			if !ok {
 				return "", service.ErrNotSupported
 			}
-			return lf.LockedURL(ctx, p)
+			return lf.LockedURL(ctx)
 		}
 	}
 	ctx, cancel := context.WithTimeout(remote.Foreground(ctx), WebURLTimeout)
