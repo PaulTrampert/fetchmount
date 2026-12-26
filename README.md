@@ -17,7 +17,7 @@ fetchmount is a virtual filesystem for remote storage on Linux, in the spirit of
 - **Two-way sync.** Local changes are queued and uploaded. Remote changes come from the service's change feed where it has one, or by polling every 5 minutes.
 - **Works offline.** Downloaded files keep working, and changes wait until the remote is back. Only opening a cloud-only file needs the network.
 - **Conflict handling.** If a file changed on both sides, you get a notification and choose which version to keep, or keep both.
-- **Free up space or keep on device.** *Free Up Space* makes downloaded files cloud-only again, and *Always Keep on This Device* downloads them and keeps them.
+- **Free up space, or pin.** *Free Up Space* makes downloaded files cloud-only again, and *Pin* downloads files and keeps them on this device.
 - **File manager integration.** Emblems show whether each file is cloud-only, downloaded, syncing or in conflict, and the context menu downloads files, frees up space and resolves conflicts.
 - **Tray app.** It shows whether everything is in sync, pauses and resumes syncing, and adds and manages folders without a terminal.
 
@@ -156,13 +156,13 @@ Each synced folder is a **profile**: a folder on a **remote** (a service and an 
 6. Name the folder on this computer, and click *Add Folder*. It must be new or empty.
 
    ![Add a Synced Folder: the name and the local folder](docs/media/usage-add-local-folder.png)
-7. Open the folder in your file manager. Emblems show each file's state, and the context menu has *Download Now*, *Always Keep on This Device*, *Free Up Space*, *View Online* (on OneDrive and Google Drive) and, for a file in conflict, *Resolve Conflict*.
+7. Open the folder in your file manager. Emblems show each file's state, and the context menu has *Download Now*, *Pin* (download it and keep it on this device; *Unpin* undoes it), *Free Up Space*, *View Online* (on OneDrive and Google Drive) and, for a file in conflict, *Resolve Conflict*.
 
-   ![Dolphin's context menu on a cloud-only file, with Download Now and Always Keep on This Device](docs/media/usage-context-menu.png)
+   ![Dolphin's context menu on a cloud-only file, with Download Now and Pin](docs/media/usage-context-menu.png)
 
 The app's window lists each folder with its state and any problem, with the action that fixes it. Each folder's menu syncs it now, pauses it, starts or stops it, edits its connection or removes it.
 
-*What's Using Space…*, next to a folder's space on this device, shows the folder as a tree: each file and folder with its full size, the space it takes on this device, whether it is downloaded and always kept, how much *Free Up Space* would release, and when it was last used. Unlike general disk-usage tools, it counts only what is downloaded. Its context menu has *Always Keep on This Device* and *Free Up Space*.
+*What's Using Space…*, next to a folder's space on this device, shows the folder as a tree: each file and folder with its full size, the space it takes on this device, whether it is downloaded and pinned, how much *Free Up Space* would release, and when it was last used. Unlike general disk-usage tools, it counts only what is downloaded. Its context menu has *Pin* (or *Unpin*) and *Free Up Space*.
 
 ![What's Using Space: the folder tree, largest on this device first](docs/media/usage-space.png)
 
@@ -183,7 +183,7 @@ Other commands. Inside a profile's folder, or with only one profile, they don't 
 
 ```sh
 fetchmount status FILE…       # the sync state of files
-fetchmount pin PATH…          # always keep on this device
+fetchmount pin PATH…          # download, and keep on this device; undo with `fetchmount unpin`
 fetchmount free PATH…         # free up space
 fetchmount usage [PATH]       # what takes space on this device, by folder: downloaded, pinned, freeable
 fetchmount conflicts          # list conflicts; settle one with `fetchmount resolve`
