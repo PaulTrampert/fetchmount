@@ -40,6 +40,17 @@ func setup(t *testing.T) (*store.DB, *remotetest.Fake) {
 	return db, r
 }
 
+// newWalker returns a walker that has stopped using the DB before setup's
+// cleanup closes it: a connection still in use is closed later, and could
+// leave files in the test's directory as it is removed (#170). The test
+// must cancel the context it starts the walker with as it returns (defer).
+func newWalker(t *testing.T, db *store.DB, r remote.Remote, workers int) *Walker {
+	t.Helper()
+	w := New(db, r, workers, quiet)
+	t.Cleanup(w.Wait)
+	return w
+}
+
 func waitDone(t *testing.T, w *Walker) {
 	t.Helper()
 	select {
@@ -71,7 +82,7 @@ func TestFullWalk(t *testing.T) {
 	db, r := setup(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	w := New(db, r, 4, quiet)
+	w := newWalker(t, db, r, 4)
 	if err := w.Start(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -88,17 +99,11 @@ func TestFullWalk(t *testing.T) {
 	if w.Failed() != 0 {
 		t.Errorf("failed = %d", w.Failed())
 	}
-	// Completion is recorded asynchronously.
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		v, _ := db.GetMeta(ctx, MetaWalkDone)
-		if v != "" {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("walk completion not recorded")
-		}
-		time.Sleep(10 * time.Millisecond)
+	// Completion is recorded in the background; Wait waits for that.
+	cancel()
+	w.Wait()
+	if v, err := db.GetMeta(context.Background(), MetaWalkDone); v == "" {
+		t.Errorf("walk completion not recorded (%v)", err)
 	}
 	// Each directory is listed exactly once.
 	for _, d := range []string{"", "d1", "d1/d2", "empty", "many"} {
@@ -117,7 +122,7 @@ func TestResumeListsOnlyUnlisted(t *testing.T) {
 	if err := db.ApplyListing(ctx, store.RootID, es); err != nil {
 		t.Fatal(err)
 	}
-	w := New(db, r, 2, quiet)
+	w := newWalker(t, db, r, 2)
 	w.Start(ctx)
 	waitDone(t, w)
 	if n := r.Calls(remotetest.OpList, ""); n != 1 {
@@ -153,7 +158,7 @@ func TestPriorityBump(t *testing.T) {
 		mu.Unlock()
 		return nil
 	}
-	w := New(db, r, 1, quiet)
+	w := newWalker(t, db, r, 1)
 	w.Start(ctx)
 
 	// Wait until the worker is blocked on "d1" (first in BFS order), then
@@ -223,7 +228,7 @@ func TestWaitedListingIsForeground(t *testing.T) {
 		}
 		return nil
 	}
-	w := New(db, r, 1, quiet)
+	w := newWalker(t, db, r, 1)
 	w.Start(ctx)
 
 	<-blocked
@@ -340,7 +345,7 @@ func TestRetryThenSucceed(t *testing.T) {
 		}
 		return nil
 	}
-	w := New(db, r, 2, quiet)
+	w := newWalker(t, db, r, 2)
 	w.Backoff = func(int) time.Duration { return time.Millisecond }
 	w.Start(ctx)
 	waitDone(t, w)
@@ -367,7 +372,7 @@ func TestGiveUpThenOnDemand(t *testing.T) {
 		}
 		return nil
 	}
-	w := New(db, r, 2, quiet)
+	w := newWalker(t, db, r, 2)
 	w.MaxAttempts = 2
 	w.Backoff = func(int) time.Duration { return time.Millisecond }
 	w.Start(ctx)
@@ -413,7 +418,7 @@ func TestWaitListedTimeout(t *testing.T) {
 		}
 		return nil
 	}
-	w := New(db, r, 1, quiet)
+	w := newWalker(t, db, r, 1)
 	w.Start(ctx)
 	var d1 *store.Node
 	for d1 == nil {
@@ -441,7 +446,7 @@ func TestRetryAfterGivingUp(t *testing.T) {
 	db, r := setup(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	w := New(db, r, 2, quiet)
+	w := newWalker(t, db, r, 2)
 	w.Retry() // before Start: no-op
 	var mu sync.Mutex
 	offline := true
@@ -511,7 +516,7 @@ func TestUnlistableDirBoundedAcrossReconnects(t *testing.T) {
 		}
 		return nil
 	}
-	w := New(db, r, 2, quiet)
+	w := newWalker(t, db, r, 2)
 	w.MaxAttempts = 2
 	w.MaxRetries = 3
 	w.Backoff = func(int) time.Duration { return time.Millisecond }
@@ -559,7 +564,7 @@ func TestRetryAfterSeveralOutages(t *testing.T) {
 		}
 		return nil
 	}
-	w := New(db, r, 2, quiet)
+	w := newWalker(t, db, r, 2)
 	w.MaxAttempts = 2
 	w.Backoff = func(int) time.Duration { return time.Millisecond }
 	w.Start(ctx)
@@ -598,7 +603,7 @@ func TestLockedDirectory(t *testing.T) {
 		}
 		return nil
 	})
-	w := New(db, r, 4, quiet)
+	w := newWalker(t, db, r, 4)
 	w.OnRefused = func(ctx context.Context, id int64, err error) (bool, error) {
 		if !errors.Is(err, locked) {
 			return false, nil

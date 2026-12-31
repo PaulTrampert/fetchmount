@@ -62,6 +62,7 @@ type Walker struct {
 	doneSet  bool
 	stopped  bool
 	ctx      context.Context
+	wg       sync.WaitGroup // every goroutine started (Wait)
 }
 
 // New returns a walker; call Start to begin.
@@ -105,9 +106,9 @@ func (w *Walker) Start(ctx context.Context) error {
 	w.log.Info("walk starting", "unlisted_dirs", len(ids))
 
 	for range w.workers {
-		go w.worker(ctx)
+		w.wg.Go(func() { w.worker(ctx) })
 	}
-	go func() {
+	w.wg.Go(func() {
 		<-ctx.Done()
 		w.mu.Lock()
 		w.stopped = true
@@ -119,9 +120,15 @@ func (w *Walker) Start(ctx context.Context) error {
 		}
 		w.cond.Broadcast()
 		w.mu.Unlock()
-	}()
+	})
 	return nil
 }
+
+// Wait waits until the walker has stopped using the DB, after the context
+// given to Start was cancelled (tests). Done isn't enough for that: it is
+// closed before the walk's completion is recorded. A listing that ignores
+// cancellation holds Wait up.
+func (w *Walker) Wait() { w.wg.Wait() }
 
 // Retry queues again every directory that is still unlisted, e.g. those
 // that were given up on while the remote was offline. A directory that was
@@ -344,15 +351,19 @@ func (w *Walker) checkDoneLocked(ctx context.Context) {
 		return
 	}
 	w.doneSet = true
-	close(w.done)
-	if w.failed == 0 && ctx.Err() == nil {
+	// Not once stopped: a retry's timer can get here after the last
+	// goroutine has ended, when Wait may have returned.
+	if w.failed == 0 && ctx.Err() == nil && !w.stopped {
 		// Recorded for status reporting; M2 stores the change token here too.
-		go func() {
+		w.wg.Go(func() {
 			if err := w.db.SetMeta(context.WithoutCancel(ctx), MetaWalkDone, time.Now().UTC().Format(time.RFC3339)); err != nil {
 				w.log.Error("recording walk completion", "err", err)
 			}
-		}()
+		})
 	}
+	// After the above, so that a caller who cancels ctx once the walk is
+	// done, and then calls Wait, finds its completion recorded.
+	close(w.done)
 	w.log.Info("walk finished", "failed_dirs", w.failed)
 }
 
