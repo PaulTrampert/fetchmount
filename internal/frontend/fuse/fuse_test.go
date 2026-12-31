@@ -198,6 +198,7 @@ func mountTimeout(t *testing.T, walk bool, opt func(*Options), timeout time.Dura
 		// in the test's directory as it is removed (#86).
 		cancel()
 		e.run.Wait()
+		e.w.Wait()
 		h.Wait()
 		back.Close()
 		db.Close()

@@ -181,6 +181,7 @@ func newMachine(t *testing.T, name string, r remote.Remote, busAddr string) *mac
 	go m.watch.Run(ctx, w.Done())
 	t.Cleanup(func() {
 		cancel()
+		w.Wait()
 		m.h.Wait()
 		desk.close()
 		back.Close()
