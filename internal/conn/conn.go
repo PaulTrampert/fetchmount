@@ -426,10 +426,10 @@ func (m *Monitor) probe(ctx context.Context) {
 		// returned.
 		//
 		// It is also abandoned if the network changed or the user asked to
-		// sync (Retry): its dial may have started while the network was
-		// away, and TCP waits longer between tries the longer it has been
-		// trying (issue #167). Not while Throttled: then it is most likely
-		// waiting as it was asked to, and requests aren't held up by it.
+		// sync (Retry): it may be waiting on a connection, or a dial, from
+		// the outage, and TCP waits longer between tries the longer it has
+		// been trying (issue #167). Not while Throttled: then it is most
+		// likely waiting as it was asked to, and requests aren't held up.
 		// At maxProbes, m.retry is kept, so a scheduled probe goes ahead
 		// once an old one has returned.
 		switch {

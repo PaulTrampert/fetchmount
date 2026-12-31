@@ -288,7 +288,7 @@ func testStaleStuckProbeStillHanging(t *testing.T) {
 }
 
 // A network change or the user asking to sync doesn't wait for a probe stuck
-// in a dial from the outage: a new one is started, on a new connection
+// since the outage: a new one is started, on a new connection
 // (#167). The old one's result, when it comes, changes nothing.
 func TestRetryAbandonsStuckProbe(t *testing.T) {
 	for name, retry := range map[string]func(*Monitor){
