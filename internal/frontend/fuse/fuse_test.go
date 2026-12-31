@@ -282,6 +282,21 @@ func listxattr(path string, buf []byte) (int, error) {
 	return noEINTR(func() (int, error) { return syscall.Listxattr(path, buf) })
 }
 
+// stat is stat(2), for what os.Stat doesn't show (st_blocks). A failure
+// ends the test: an ignored one leaves a zero Stat_t, which looks like a
+// file with no blocks (#166).
+func stat(t *testing.T, path string) syscall.Stat_t {
+	t.Helper()
+	st, err := noEINTR(func() (st syscall.Stat_t, err error) {
+		err = syscall.Stat(path, &st)
+		return st, err
+	})
+	if err != nil {
+		t.Fatalf("stat %s: %v", path, err)
+	}
+	return st
+}
+
 func xattr(t *testing.T, path string) string {
 	t.Helper()
 	buf := make([]byte, 64)
@@ -320,10 +335,7 @@ func TestTreeAndStat(t *testing.T) {
 	if got := tree(t, e.mnt); strings.Join(got, " ") != strings.Join(wantTree, " ") {
 		t.Errorf("tree = %v", got)
 	}
-	var st syscall.Stat_t
-	if err := syscall.Stat(e.p("docs/deep/er/file.bin"), &st); err != nil {
-		t.Fatal(err)
-	}
+	st := stat(t, e.p("docs/deep/er/file.bin"))
 	if st.Size != 1000000 || st.Blocks != 0 || st.Mode&0o777 != 0o644 || st.Uid != uint32(os.Getuid()) {
 		t.Errorf("stat = size %d blocks %d mode %o uid %d", st.Size, st.Blocks, st.Mode, st.Uid)
 	}
@@ -368,8 +380,7 @@ func TestReadHydrates(t *testing.T) {
 	if errno := ns.sent(t, "content", hello.ID, ""); errno != 0 {
 		t.Errorf("invalidation: %v", errno)
 	}
-	var st syscall.Stat_t
-	if syscall.Stat(e.p("hello.txt"), &st); st.Blocks == 0 {
+	if st := stat(t, e.p("hello.txt")); st.Blocks == 0 {
 		t.Error("hydrated file still reports 0 blocks")
 	}
 	// Large file, read at an offset; and via mmap.
@@ -582,8 +593,7 @@ func TestWriteNewFile(t *testing.T) {
 	if b, err := os.ReadFile(e.p("docs/new.txt")); err != nil || string(b) != "brand new\n" {
 		t.Errorf("read back = %q, %v", b, err)
 	}
-	var st syscall.Stat_t
-	syscall.Stat(e.p("docs/new.txt"), &st)
+	st := stat(t, e.p("docs/new.txt"))
 	if st.Size != 10 || st.Blocks == 0 || st.Mode&0o777 != 0o644 {
 		t.Errorf("stat = %+v", st)
 	}
@@ -1169,9 +1179,8 @@ func TestFreeAndPinThroughMount(t *testing.T) {
 	if st := xattr(t, e.p("docs/report.md")); st != StatusCloudOnly {
 		t.Errorf("status after free %s", st)
 	}
-	var st syscall.Stat_t
 	eventually(t, "blocks of a freed file", func() bool {
-		syscall.Stat(e.p("docs/report.md"), &st)
+		st := stat(t, e.p("docs/report.md"))
 		return st.Blocks == 0 && st.Size == 9
 	})
 	// Opening a placeholder drops the kernel's cached pages, so the first
