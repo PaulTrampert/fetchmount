@@ -30,6 +30,9 @@ eventually() {
   done
   fail "$what"; return 1
 }
+# focused [app]: its window has the keyboard focus. ydotool's keys go to
+# whichever window has it, so check before sending any.
+focused() { $A active "${1:-$APP}"; }
 shows() { $A has $APP "$1" "$2"; }
 # PACE=<seconds>: wait after each action, for a recording (record.sh).
 pace() { sleep "${PACE:-0}"; }
@@ -56,6 +59,11 @@ if [ "$desktop" = gnome ]; then
 fi
 $S/apps.sh > /dev/null
 eventually 15 "tray item registered" $T info
+# apps.sh waits for the file manager's process, not its window. A window
+# that comes up after the app's covers it and takes the focus, and the keys
+# below would then open files in the file manager (#171).
+[ "$desktop" = gnome ] && fm=org.gnome.Nautilus || fm=dolphin
+eventually 15 "the file manager's window is up" focused $fm
 
 echo "== the window"
 if [ "$desktop" = plasma ]; then
@@ -66,6 +74,7 @@ else
   what="Open fetchmount… opens the window"
 fi
 eventually 10 "$what" shows button "Add Folder…"
+eventually 10 "and gives it the focus" focused
 eventually 10 "it lists the work folder" shows label "work"
 eventually 5 "with its account" shows label "SFTP (SSH) · remote@127.0.0.1 · /data…*"
 # SFTP has no website to show the folder on (#147).
@@ -77,6 +86,7 @@ echo "== about"
 # The window's main menu has one entry, About fetchmount: Down and Enter.
 # Qt doesn't put the open menu on the accessibility bus (see below).
 open_about() {
+  focused || return 1
   ydotool key 42:1 42:0 > /dev/null
   $A do $APP button "Main menu" || return 1
   sleep 1
@@ -138,6 +148,7 @@ key() { ydotool key "$@" > /dev/null; }
 # open menu (or leaves the button pressed a stale one): try again until
 # the dialog is up.
 open_remove() {
+  focused || return 1
   key 42:1 42:0
   $A do $APP button "More actions for gui" || return 1
   sleep 1
