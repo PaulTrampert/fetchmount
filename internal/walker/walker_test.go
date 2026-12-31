@@ -295,7 +295,7 @@ func TestWaitListedRaisesQueuedListing(t *testing.T) {
 		statc <- err
 	}()
 	waitUntil("the other background call to queue", func() bool { return lim.Waiting() == 1 })
-	w := New(db, lim, 1, quiet)
+	w := newWalker(t, db, lim, 1)
 	if err := w.Start(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -315,12 +315,6 @@ func TestWaitListedRaisesQueuedListing(t *testing.T) {
 		t.Error(err)
 	}
 	waitDone(t, w)
-	// Recorded just after Done closes: the test must not end, and close the
-	// database, meanwhile.
-	waitUntil("the walk to be recorded as done", func() bool {
-		v, _ := db.GetMeta(ctx, MetaWalkDone)
-		return v != ""
-	})
 
 	mu.Lock()
 	defer mu.Unlock()
