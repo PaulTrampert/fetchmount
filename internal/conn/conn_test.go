@@ -287,6 +287,95 @@ func testStaleStuckProbeStillHanging(t *testing.T) {
 	close(p.stuck)
 }
 
+// A network change or the user asking to sync doesn't wait for a probe stuck
+// in a dial from the outage: a new one is started, on a new connection
+// (#167). The old one's result, when it comes, changes nothing.
+func TestRetryAbandonsStuckProbe(t *testing.T) {
+	for name, retry := range map[string]func(*Monitor){
+		"NetworkChanged": (*Monitor).NetworkChanged,
+		"Retry":          (*Monitor).Retry,
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) { testRetryAbandonsStuckProbe(t, retry) })
+		})
+	}
+}
+
+func testRetryAbandonsStuckProbe(t *testing.T, retry func(*Monitor)) {
+	p := &fakeProbe{mode: "ok", stuck: make(chan struct{})}
+	var drops atomic.Int32
+	m := start(t, p, Options{OnOffline: func() { drops.Add(1) }})
+	waitState(t, m, Online, time.Second)
+	p.set("stuck")
+	m.Kick()
+	waitState(t, m, Offline, time.Second)
+	p.set("ok") // the network is back; the old probe stays stuck
+	m.Kick()    // not a reason to give up on it
+	time.Sleep(500 * time.Millisecond)
+	if st := m.State(); st != Offline {
+		t.Fatalf("state %v with a stuck probe and no network event", st)
+	}
+	n := drops.Load()
+	retry(m)
+	if d := waitState(t, m, Online, time.Second); d > 150*time.Millisecond {
+		t.Errorf("online %v after the event", d)
+	}
+	if got := drops.Load() - n; got != 1 {
+		t.Errorf("dropped the stuck probe's connection %d times, want 1", got)
+	}
+	close(p.stuck) // it fails now
+	time.Sleep(500 * time.Millisecond)
+	if st := m.State(); st != Online {
+		t.Errorf("state %v after the abandoned probe failed", st)
+	}
+}
+
+// The event can come while the probe is still within its timeout: it gets
+// that long, and is then abandoned at once.
+func TestRetryDuringProbe(t *testing.T) { synctest.Test(t, testRetryDuringProbe) }
+
+func testRetryDuringProbe(t *testing.T) {
+	p := &fakeProbe{mode: "ok", stuck: make(chan struct{})}
+	m := start(t, p, Options{})
+	waitState(t, m, Online, time.Second)
+	p.set("stuck")
+	m.Kick()
+	time.Sleep(150 * time.Millisecond) // 50 ms into the probe
+	p.set("ok")
+	m.NetworkChanged()
+	waitState(t, m, Offline, 100*time.Millisecond)
+	waitState(t, m, Online, 150*time.Millisecond)
+	close(p.stuck)
+}
+
+// A flapping link doesn't pile up stuck probes, and once they return the
+// monitor recovers by itself.
+func TestRetriesAreBounded(t *testing.T) { synctest.Test(t, testRetriesAreBounded) }
+
+func testRetriesAreBounded(t *testing.T) {
+	p := &fakeProbe{mode: "ok", stuck: make(chan struct{})}
+	m := start(t, p, Options{})
+	waitState(t, m, Online, time.Second)
+	n := p.n()
+	p.set("stuck")
+	for range 200 {
+		m.NetworkChanged()
+		time.Sleep(50 * time.Millisecond)
+	}
+	if got := p.n() - n; got != maxProbes {
+		t.Errorf("%d probes stuck after many events, want %d", got, maxProbes)
+	}
+	if st := m.State(); st != Offline {
+		t.Errorf("state %v while the probes are stuck", st)
+	}
+	// One of the old ones returning (not the current one, or not only)
+	// makes room for the probe the last event asked for.
+	p.set("ok")
+	p.stuck <- struct{}{}
+	waitState(t, m, Online, time.Second)
+	close(p.stuck)
+}
+
 func TestSuccessfulRequestMeansOnline(t *testing.T) {
 	synctest.Test(t, testSuccessfulRequestMeansOnline)
 }
