@@ -103,6 +103,7 @@ phase conflict-prep
 link off
 phase conflict-offline
 peer edit               # ... edits the same files meanwhile
+phase conflict-hold     # #167: an outage long enough to leave a probe stuck
 link on
 phase conflict          # both versions kept, a notification, nothing lost
 peer after-conflict
