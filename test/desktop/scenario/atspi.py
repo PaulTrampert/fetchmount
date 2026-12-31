@@ -3,6 +3,7 @@
 
     atspi.py dump <app> [depth]            print the accessible tree
     atspi.py has <app> <role> <name>       exit 0 if a showing element exists
+    atspi.py active <app>                  exit 0 if one of its windows has the keyboard focus
     atspi.py names <app> <role>            names of showing elements with that role
     atspi.py do <app> <role> <name>        run the element's first action (click, press, …)
     atspi.py wait <app> <role> <name> [s]  wait until it shows (default 10 s)
@@ -35,6 +36,21 @@ def showing(acc):
         return acc.getState().contains(pyatspi.STATE_SHOWING)
     except Exception:
         return False
+
+
+def active(appname):
+    """Whether one of the app's top-level windows is the focused one: where
+    ydotool's keys go."""
+    a = app(appname)
+    if a is None:
+        return False
+    for w in a:
+        try:
+            if w.getState().contains(pyatspi.STATE_ACTIVE):
+                return True
+        except Exception:
+            pass
+    return False
 
 
 def walk(acc, depth=0, limit=60):
@@ -87,6 +103,8 @@ def main(argv):
             except Exception:
                 pass
         return 0
+    if cmd == "active":
+        return 0 if active(appname) else 1
     role = argv[3]
     if cmd == "names":
         a = app(appname)
