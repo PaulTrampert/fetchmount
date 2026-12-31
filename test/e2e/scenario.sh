@@ -652,6 +652,23 @@ conflict-offline)
   check "offline outranks the pending edits in the root's profile state" eventually 5 profile_is offline
   ;;
 
+conflict-hold)
+  # Keep the cable out until the daemon has been offline for 8 s (#167). By
+  # then the probe that found the outage is stuck on the dead connection,
+  # and TCP tries that again only about 13 s and 30 s after the daemon went
+  # offline. The network needs a few seconds after the cable is back, so it
+  # misses the first of those, and a daemon that waits for the stuck probe
+  # is still offline when the conflict phase stops waiting. Counted from
+  # going offline, not from the cable, because the outage is noticed at the
+  # next request or probe.
+  went_offline() { journalctl --user -u "$UNIT" -o short-unix --no-pager | grep 'to=offline' | tail -1 | cut -d' ' -f1; }
+  T=$(went_offline)
+  check "the daemon noticed the outage" test -n "$T"
+  while lt "$(elapsed "${T:-0}")" 8; do sleep 0.2; done
+  echo "  offline for $(elapsed "${T:-0}")s"
+  check "still offline" test "$(connectivity)" = offline
+  ;;
+
 conflict)
   # Back online: the client's changes cross the other machine's (M2 exit
   # criterion: a notification, and no data lost).
