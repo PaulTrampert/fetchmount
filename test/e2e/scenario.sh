@@ -197,7 +197,8 @@ case $phase in
 
 fuse-tests)
   # The FUSE frontend's mount tests (go test -tags fuse), against an in-memory remote.
-  cd "$WORK" && /opt/fetchmount/bin/fuse.test -test.v -test.count=1 2>&1 | grep -E '^(=== RUN|--- |PASS|FAIL|ok)'
+  # The file.go:line: messages say why a test failed (#166); the daemon's own log lines are left out.
+  cd "$WORK" && /opt/fetchmount/bin/fuse.test -test.v -test.count=1 2>&1 | grep -E '^(=== RUN|--- |PASS|FAIL|ok)|^ +([A-Za-z0-9_]+\.go:[0-9]+: |--- )'
   check "go FUSE mount tests" test "${PIPESTATUS[0]}" = 0
   ;;
 
