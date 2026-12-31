@@ -256,6 +256,75 @@ func TestWaitedListingIsForeground(t *testing.T) {
 	}
 }
 
+// A background listing queued for the remote's only slot, joined by
+// WaitListed, goes ahead of a background call queued before it (#163).
+func TestWaitListedRaisesQueuedListing(t *testing.T) {
+	db, r := setup(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	lim := remote.NewLimited(r, 1)
+	_, release, err := remote.Hold(ctx, lim)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var mu sync.Mutex
+	var calls []string
+	r.SetFault(func(ctx context.Context, op, p string) error {
+		mu.Lock()
+		defer mu.Unlock()
+		calls = append(calls, op+" "+p)
+		return nil
+	})
+	waitUntil := func(what string, cond func() bool) {
+		t.Helper()
+		for deadline := time.Now().Add(5 * time.Second); !cond(); time.Sleep(time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatalf("timed out waiting for %s", what)
+			}
+		}
+	}
+
+	statc := make(chan error, 1)
+	go func() {
+		_, err := lim.Stat(ctx, "a.txt")
+		statc <- err
+	}()
+	waitUntil("the other background call to queue", func() bool { return lim.Waiting() == 1 })
+	w := New(db, lim, 1, quiet)
+	if err := w.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil("the walk's listing to queue", func() bool { return lim.Waiting() == 2 })
+	listc := make(chan error, 1)
+	go func() { listc <- w.WaitListed(ctx, store.RootID) }()
+	waitUntil("WaitListed to join the listing", func() bool {
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		return len(w.waiters[store.RootID]) == 1
+	})
+	release()
+	if err := <-listc; err != nil {
+		t.Error(err)
+	}
+	if err := <-statc; err != nil {
+		t.Error(err)
+	}
+	waitDone(t, w)
+	// Recorded just after Done closes: the test must not end, and close the
+	// database, meanwhile.
+	waitUntil("the walk to be recorded as done", func() bool {
+		v, _ := db.GetMeta(ctx, MetaWalkDone)
+		return v != ""
+	})
+
+	mu.Lock()
+	defer mu.Unlock()
+	want := []string{remotetest.OpList + " ", remotetest.OpStat + " a.txt"}
+	if len(calls) < 2 || calls[0] != want[0] || calls[1] != want[1] {
+		t.Errorf("remote calls = %q, want them to start with %q", calls, want)
+	}
+}
+
 func TestRetryThenSucceed(t *testing.T) {
 	db, r := setup(t)
 	ctx, cancel := context.WithCancel(context.Background())

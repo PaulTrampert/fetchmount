@@ -51,7 +51,7 @@ type Walker struct {
 	urgent   []int64 // LIFO: most recent request first
 	normal   []int64 // FIFO: breadth-first
 	queued   map[int64]bool
-	inflight map[int64]bool
+	inflight map[int64]context.Context // each listing's context (remote.Raisable)
 	attempts map[int64]int
 	given    map[int64]bool // given up on (counted in failed)
 	retries  map[int64]int  // rounds Retry has given a directory
@@ -77,7 +77,7 @@ func New(db *store.DB, r remote.Remote, workers int, log *slog.Logger) *Walker {
 			return min(time.Second<<a, time.Minute)
 		},
 		queued:   map[int64]bool{},
-		inflight: map[int64]bool{},
+		inflight: map[int64]context.Context{},
 		attempts: map[int64]int{},
 		given:    map[int64]bool{},
 		retries:  map[int64]int{},
@@ -145,7 +145,7 @@ func (w *Walker) Retry() {
 	defer w.mu.Unlock()
 	n, kept := 0, 0
 	for _, id := range ids {
-		if w.queued[id] || w.inflight[id] {
+		if w.queued[id] || w.inflight[id] != nil {
 			continue
 		}
 		if w.given[id] {
@@ -197,7 +197,13 @@ func (w *Walker) WaitListed(ctx context.Context, id int64) error {
 		return errors.New("walker: stopped")
 	}
 	w.waiters[id] = append(w.waiters[id], c)
-	if !w.inflight[id] {
+	if lctx := w.inflight[id]; lctx != nil {
+		// The listing may have been started by the background walk and
+		// still be queued for a slot of the remote's limit. Now someone
+		// waits for it, so it goes ahead of other background work (#163).
+		// It isn't moved back if they give up waiting.
+		remote.Raise(lctx, w.r)
+	} else {
 		w.enqueueLocked(id, true)
 	}
 	w.mu.Unlock()
@@ -234,8 +240,9 @@ func (w *Walker) enqueueLocked(id int64, urgent bool) {
 	w.cond.Signal()
 }
 
-// nextLocked pops the next directory to list, skipping stale queue entries.
-func (w *Walker) nextLocked() (int64, bool) {
+// nextLocked pops the next directory to list, skipping stale queue entries,
+// and returns it with the context to list it with, derived from ctx.
+func (w *Walker) nextLocked(ctx context.Context) (int64, context.Context, bool) {
 	for {
 		var id int64
 		switch {
@@ -246,12 +253,22 @@ func (w *Walker) nextLocked() (int64, bool) {
 			id = w.normal[0]
 			w.normal = w.normal[1:]
 		default:
-			return 0, false
+			return 0, nil, false
 		}
-		if w.queued[id] && !w.inflight[id] {
+		if w.queued[id] && w.inflight[id] == nil {
 			delete(w.queued, id)
-			w.inflight[id] = true
-			return id, true
+			// If someone waits on this listing already (WaitListed: a
+			// program opening the folder through the mount), it goes ahead
+			// of background calls for a slot of the remote's limit, like a
+			// read's download (#137). If someone comes to wait on it later,
+			// WaitListed raises it.
+			lctx := ctx
+			if len(w.waiters[id]) > 0 {
+				lctx = remote.Foreground(lctx)
+			}
+			lctx = remote.Raisable(lctx)
+			w.inflight[id] = lctx
+			return id, lctx, true
 		}
 	}
 }
@@ -260,9 +277,10 @@ func (w *Walker) worker(ctx context.Context) {
 	for {
 		w.mu.Lock()
 		var id int64
+		var lctx context.Context
 		var ok bool
 		for !w.stopped {
-			if id, ok = w.nextLocked(); ok {
+			if id, lctx, ok = w.nextLocked(ctx); ok {
 				break
 			}
 			w.cond.Wait()
@@ -270,13 +288,6 @@ func (w *Walker) worker(ctx context.Context) {
 		if w.stopped {
 			w.mu.Unlock()
 			return
-		}
-		// Someone waits on this listing (WaitListed: a program opening the
-		// folder through the mount), so it goes ahead of background calls
-		// for a slot of the remote's limit, like a read's download (#137).
-		lctx := ctx
-		if len(w.waiters[id]) > 0 {
-			lctx = remote.Foreground(ctx)
 		}
 		w.mu.Unlock()
 
@@ -316,7 +327,7 @@ func (w *Walker) worker(ctx context.Context) {
 					w.mu.Lock()
 					defer w.mu.Unlock()
 					w.pending-- // re-counted by enqueue (unless already queued)
-					if !w.queued[id] && !w.inflight[id] {
+					if !w.queued[id] && w.inflight[id] == nil {
 						w.enqueueLocked(id, false)
 					}
 					w.checkDoneLocked(ctx)
@@ -374,7 +385,7 @@ func (w *Walker) listDir(ctx context.Context, id int64) error {
 	}
 	w.mu.Lock()
 	for _, k := range kids {
-		if k.IsDir() && !k.Listed && !w.queued[k.ID] && !w.inflight[k.ID] {
+		if k.IsDir() && !k.Listed && !w.queued[k.ID] && w.inflight[k.ID] == nil {
 			w.enqueueLocked(k.ID, false)
 		}
 	}
